@@ -12,7 +12,9 @@ import androidx.core.app.NotificationCompat
 import com.example.core.domain.model.AmbientSoundscape
 import com.example.core.domain.model.FocusMode
 import com.example.core.domain.model.FocusSession
+import com.example.core.domain.model.FocusWidgetSnapshot
 import com.example.core.domain.repository.FocusRepository
+import com.example.core.domain.repository.FocusWidgetSnapshotStore
 import com.example.core.domain.repository.WidgetRefreshNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +55,8 @@ data class LiveFocusState(
 class FocusTimerController @Inject constructor(
   private val focusRepository: FocusRepository,
   private val soundEngine: AmbientSoundEngine,
-  private val widgetRefreshNotifier: WidgetRefreshNotifier
+  private val widgetRefreshNotifier: WidgetRefreshNotifier,
+  private val widgetSnapshotStore: FocusWidgetSnapshotStore
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val _state = MutableStateFlow(LiveFocusState())
@@ -76,7 +79,7 @@ class FocusTimerController @Inject constructor(
         strictMode = strictMode ?: cur.strictMode
       )
     }
-    widgetRefreshNotifier.notifyDataChanged("FOCUS")
+    publishFocusSnapshot()
   }
 
   fun setSoundscape(soundscape: AmbientSoundscape) {
@@ -102,7 +105,7 @@ class FocusTimerController @Inject constructor(
     }
     startForegroundServiceSafe(context)
     startTicker()
-    widgetRefreshNotifier.notifyDataChanged("FOCUS")
+    publishFocusSnapshot()
   }
 
   fun pause() {
@@ -110,7 +113,7 @@ class FocusTimerController @Inject constructor(
     _state.update { it.copy(isPaused = true) }
     tickerJob?.cancel()
     soundEngine.stop()
-    widgetRefreshNotifier.notifyDataChanged("FOCUS")
+    publishFocusSnapshot()
   }
 
   fun addOvertime(extraMinutes: Int = 5) {
@@ -120,7 +123,7 @@ class FocusTimerController @Inject constructor(
         overtimeSeconds = it.overtimeSeconds + extraMinutes * 60
       )
     }
-    widgetRefreshNotifier.notifyDataChanged("FOCUS")
+    publishFocusSnapshot()
   }
 
   fun recordDistraction() {
@@ -166,6 +169,24 @@ class FocusTimerController @Inject constructor(
       )
     }
     context.stopService(Intent(context, FocusTimerService::class.java))
+    publishFocusSnapshot()
+  }
+
+  /**
+   * Pushes the current session into the shared widget snapshot and asks the widgets to refresh.
+   * Called on every meaningful transition and every 15th ticker second, which is what makes the
+   * Focus Timer widget live without a second foreground alarm.
+   */
+  private fun publishFocusSnapshot() {
+    val snap = _state.value
+    widgetSnapshotStore.update(
+      FocusWidgetSnapshot(
+        isRunning = snap.isRunning,
+        isPaused = snap.isPaused,
+        remainingSeconds = snap.remainingSeconds,
+        linkedTaskTitle = snap.linkedTaskTitle
+      )
+    )
     widgetRefreshNotifier.notifyDataChanged("FOCUS")
   }
 
@@ -179,7 +200,7 @@ class FocusTimerController @Inject constructor(
           cur.copy(elapsedSeconds = nextElapsed)
         }
         if (_state.value.elapsedSeconds % 15 == 0) {
-          widgetRefreshNotifier.notifyDataChanged("FOCUS")
+          publishFocusSnapshot()
         }
       }
     }

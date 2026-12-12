@@ -103,7 +103,9 @@ internal fun PlanScreen(
   onSelectView: (PlanView) -> Unit,
   pendingOpenTaskId: String?,
   onPendingTaskHandled: () -> Unit,
-  onLaunchFocusForTask: (String) -> Unit
+  onLaunchFocusForTask: (String) -> Unit,
+  pendingAction: String? = null,
+  onPendingActionHandled: () -> Unit = {}
 ) {
   Column(modifier = Modifier.fillMaxSize()) {
     // FlowRow instead of a horizontal scroller: with more filters than fit on one line, a LazyRow
@@ -132,7 +134,9 @@ internal fun PlanScreen(
       PlanView.TASKS -> TasksFeatureRoute(
         onLaunchFocusForTask = onLaunchFocusForTask,
         initialTaskId = pendingOpenTaskId,
-        onInitialTaskHandled = onPendingTaskHandled
+        onInitialTaskHandled = onPendingTaskHandled,
+        initialAction = pendingAction,
+        onInitialActionHandled = onPendingActionHandled
       )
       PlanView.CALENDAR -> CalendarFeatureRoute()
       PlanView.MATRIX -> MatrixFeatureRoute()

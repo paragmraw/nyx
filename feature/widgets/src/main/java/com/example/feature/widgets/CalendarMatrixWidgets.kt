@@ -42,7 +42,7 @@ import java.util.Locale
 class CalendarTodaySplitWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.CALENDAR_TODAY_SPLIT)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val todayTasks = loadTasksForWidget(context, config).take(6)
     val cal = Calendar.getInstance()
     val monthLabel = SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(cal.time)
@@ -100,7 +100,7 @@ class CalendarTodaySplitWidgetReceiver : GlanceAppWidgetReceiver() {
 class CalendarTimelineWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.CALENDAR_TIMELINE)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
     val start = FilterEvaluator.startOfDay(now)
@@ -144,10 +144,14 @@ class CalendarTimelineWidgetReceiver : GlanceAppWidgetReceiver() {
 class CalendarWeeklyWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.CALENDAR_WEEKLY)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
     val startOfToday = FilterEvaluator.startOfDay(now)
+    // Anchor to the Monday of the current week. This used to be a rolling 7 days starting today,
+    // which made the "This Week" title wrong.
+    val dayOfWeek = Calendar.getInstance().apply { timeInMillis = startOfToday }.get(Calendar.DAY_OF_WEEK)
+    val weekStart = startOfToday - ((dayOfWeek - Calendar.MONDAY + 7) % 7) * 86_400_000L
     val tasks = ep.taskRepository().observeSmartList(SmartListType.NEXT_7_DAYS, now).firstOrNull().orEmpty()
     val fmt = SimpleDateFormat("EEE", Locale.getDefault())
 
@@ -164,7 +168,7 @@ class CalendarWeeklyWidget : GlanceAppWidget() {
         Spacer(GlanceModifier.height(6.dp))
         Row(modifier = GlanceModifier.fillMaxSize()) {
           (0..6).forEach { offset ->
-            val dayStart = startOfToday + offset * 86_400_000L
+            val dayStart = weekStart + offset * 86_400_000L
             val dayEnd = FilterEvaluator.endOfDay(dayStart)
             val count = tasks.count { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd }
             Column(
@@ -195,11 +199,17 @@ class CalendarWeeklyWidgetReceiver : GlanceAppWidgetReceiver() {
 class CalendarMonthlyGridWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.CALENDAR_MONTHLY_GRID)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val cal = Calendar.getInstance()
     val monthTitle = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(cal.time)
     val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
     val todayDom = cal.get(Calendar.DAY_OF_MONTH)
+    // Leading blanks so day 1 sits under its real weekday. The old code chunked 1..daysInMonth
+    // from the first cell and took only five rows, so the grid was never weekday-aligned and a
+    // six-week month silently lost its last days.
+    val firstOffset = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.MONDAY + 7) % 7
+    val totalCells = ((firstOffset + daysInMonth + 6) / 7) * 7
+    val monthRows = (0 until totalCells).chunked(7)
 
     provideContent {
       Column(
@@ -215,9 +225,14 @@ class CalendarMonthlyGridWidget : GlanceAppWidget() {
           Text("+", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold), modifier = GlanceModifier.clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD")))
         }
         Spacer(GlanceModifier.height(6.dp))
-        (1..daysInMonth).chunked(7).take(5).forEach { week ->
+        monthRows.forEach { week ->
           Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            week.forEach { d ->
+            week.forEach { cellIdx ->
+              val d = cellIdx - firstOffset + 1
+              if (d !in 1..daysInMonth) {
+                Box(modifier = GlanceModifier.defaultWeight()) {}
+                return@forEach
+              }
               Box(
                 modifier = GlanceModifier
                   .defaultWeight()
@@ -247,13 +262,20 @@ class CalendarMonthlyGridWidgetReceiver : GlanceAppWidgetReceiver() {
 class EisenhowerMatrixWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.EISENHOWER_MATRIX)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
     val matrix = ep.filterMatrixDao().observeMatrixViews().firstOrNull().orEmpty().firstOrNull()?.toDomain()
     val allTasks = ep.taskRepository().observeSmartList(SmartListType.ALL, now).firstOrNull().orEmpty()
     val quadrants = matrix?.quadrants?.sortedBy { it.quadrant.position }.orEmpty()
     val qColors = listOf(Color(0xFFEF4444), Color(0xFFF59E0B), Color(0xFF3B82F6), Color(0xFF10B981))
+    // Quadrant rule sets overlap by design (quad_2 is a superset of quad_1), so evaluating each
+    // one independently rendered the same task in two quadrants. Assign exclusively instead.
+    val assigned = ep.filterEvaluator().assignQuadrants(
+      allTasks,
+      quadrants.map { it.quadrant to it.ruleSet },
+      now
+    )
 
     provideContent {
       Column(
@@ -268,7 +290,7 @@ class EisenhowerMatrixWidget : GlanceAppWidget() {
           Row(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
             pair.forEachIndexed { colIdx, q ->
               val qColor = qColors.getOrElse(rowIdx * 2 + colIdx) { style.accentColor }
-              val matches = ep.filterEvaluator().evaluate(allTasks, q.ruleSet, now).take(3)
+              val matches = assigned[q.quadrant].orEmpty().take(3)
               Column(
                 modifier = GlanceModifier
                   .defaultWeight()

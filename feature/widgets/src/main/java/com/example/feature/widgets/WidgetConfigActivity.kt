@@ -3,6 +3,7 @@ package com.example.feature.widgets
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -78,6 +79,13 @@ class WidgetConfigActivity : ComponentActivity() {
       AppWidgetManager.INVALID_APPWIDGET_ID
     ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
 
+    // Launched without a widget id there is nothing to configure, and the old `else 1001`
+    // fallback wrote a bogus config row for a widget that does not exist.
+    if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+      finish()
+      return
+    }
+
     val requestedTypeName = intent?.getStringExtra("widget_type")
     val initialType = runCatching { WidgetType.valueOf(requestedTypeName.orEmpty()) }
       .getOrDefault(WidgetType.TASKS_STANDARD_LIST)
@@ -89,13 +97,17 @@ class WidgetConfigActivity : ComponentActivity() {
         var config by remember {
           mutableStateOf(
             WidgetConfig(
-              appWidgetId = if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) appWidgetId else 1001,
+              appWidgetId = appWidgetId,
               widgetType = initialType
             )
           )
         }
         val scope = rememberCoroutineScope()
-        val resolved = resolveWidgetStyle(config)
+        val resolved = resolveWidgetStyle(
+          config,
+          (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        )
 
         Scaffold(
           topBar = {
@@ -211,7 +223,6 @@ class WidgetConfigActivity : ComponentActivity() {
                 ToggleLine("Show Completed Items", config.showCompleted) { config = config.copy(showCompleted = it) }
                 ToggleLine("Show Overdue Tasks", config.showOverdue) { config = config.copy(showOverdue = it) }
                 ToggleLine("Show Due Dates", config.showDates) { config = config.copy(showDates = it) }
-                ToggleLine("Show Inline Checklists", config.showChecklists) { config = config.copy(showChecklists = it) }
               }
             }
 

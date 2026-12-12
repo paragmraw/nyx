@@ -36,6 +36,7 @@ import com.example.core.domain.model.WidgetSortBy
 import com.example.core.domain.model.WidgetThemeMode
 import com.example.core.domain.model.WidgetType
 import com.example.core.domain.repository.CountdownRepository
+import com.example.core.domain.repository.FocusWidgetSnapshotStore
 import com.example.core.domain.repository.HabitRepository
 import com.example.core.domain.repository.TaskRepository
 import dagger.hilt.EntryPoint
@@ -59,10 +60,15 @@ interface WidgetEntryPoint {
   fun habitRepository(): HabitRepository
   fun countdownRepository(): CountdownRepository
   fun filterEvaluator(): FilterEvaluator
+  fun focusWidgetSnapshotStore(): FocusWidgetSnapshotStore
 }
 
 internal fun widgetEntryPoint(context: Context): WidgetEntryPoint =
   EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
+
+internal fun Context.isSystemDark(): Boolean =
+  (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+    android.content.res.Configuration.UI_MODE_NIGHT_YES
 
 internal data class ResolvedWidgetStyle(
   val bgColor: Color,
@@ -77,11 +83,16 @@ internal data class ResolvedWidgetStyle(
   val cornerRadius: Dp
 )
 
-internal fun resolveWidgetStyle(config: WidgetConfig): ResolvedWidgetStyle {
+internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = false): ResolvedWidgetStyle {
   val accent = runCatching { Color(android.graphics.Color.parseColor(config.accentColorHex)) }
     .getOrDefault(Color(0xFFD97706))
   val alpha = config.backgroundOpacity.coerceIn(0f, 1f)
-  val isDark = config.themeMode == WidgetThemeMode.DARK || config.themeMode == WidgetThemeMode.SYSTEM
+  // SYSTEM used to be folded into DARK, so "Match system" was permanently dark on a light device.
+  val isDark = when (config.themeMode) {
+    WidgetThemeMode.DARK -> true
+    WidgetThemeMode.LIGHT, WidgetThemeMode.CUSTOM_ACCENT -> false
+    WidgetThemeMode.SYSTEM -> systemDark
+  }
   val bgBase = when (config.themeMode) {
     WidgetThemeMode.LIGHT -> Color(0xFFFAF9F5)
     WidgetThemeMode.DARK, WidgetThemeMode.SYSTEM -> Color(0xFF0F172A)
@@ -106,7 +117,7 @@ internal fun resolveWidgetStyle(config: WidgetConfig): ResolvedWidgetStyle {
     cardColor = cardBase.copy(alpha = (alpha * 0.92f).coerceIn(0.15f, 1f)),
     textColor = text,
     mutedTextColor = muted,
-    accentColor = if (isDark) accent else accent,
+    accentColor = accent,
     titleSize = titleSp,
     bodySize = bodySp,
     captionSize = captionSp,

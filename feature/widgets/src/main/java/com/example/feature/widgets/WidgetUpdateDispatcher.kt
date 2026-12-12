@@ -1,6 +1,8 @@
 package com.example.feature.widgets
 
 import android.content.Context
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.updateAll
 import com.example.core.domain.repository.WidgetRefreshNotifier
 import dagger.Binds
@@ -11,6 +13,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -26,28 +29,55 @@ class WidgetUpdateDispatcher @Inject constructor(
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-  override fun notifyDataChanged(scopeName: String) {
+  /** Conflated: a burst of Room writes collapses into one refresh pass instead of N. */
+  private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
+
+  private val allWidgets: List<GlanceAppWidget> = listOf(
+    TasksStandardListWidget(),
+    TasksCompactMinimalWidget(),
+    TasksQuickAddShortcutWidget(),
+    TasksCompletionStatsWidget(),
+    CalendarTodaySplitWidget(),
+    CalendarTimelineWidget(),
+    CalendarWeeklyWidget(),
+    CalendarMonthlyGridWidget(),
+    EisenhowerMatrixWidget(),
+    HabitsTodayWidget(),
+    HabitsWeeklyWidget(),
+    HabitsMonthlyHeatmapWidget(),
+    FocusLivePomodoroWidget(),
+    FocusTodaySummaryWidget(),
+    FocusWeeklyDistributionWidget(),
+    CountdownWidget(),
+    QuickActionsBarWidget()
+  )
+
+  init {
     scope.launch {
-      val widgets = listOf(
-        TasksStandardListWidget(),
-        TasksCompactMinimalWidget(),
-        TasksQuickAddShortcutWidget(),
-        TasksCompletionStatsWidget(),
-        CalendarTodaySplitWidget(),
-        CalendarTimelineWidget(),
-        CalendarWeeklyWidget(),
-        CalendarMonthlyGridWidget(),
-        EisenhowerMatrixWidget(),
-        HabitsTodayWidget(),
-        HabitsWeeklyWidget(),
-        HabitsMonthlyHeatmapWidget(),
-        FocusLivePomodoroWidget(),
-        FocusTodaySummaryWidget(),
-        FocusWeeklyDistributionWidget(),
-        CountdownWidget(),
-        QuickActionsBarWidget()
-      )
-      widgets.forEach { widget ->
+      for (unused in refreshRequests) {
+        runCatching { refreshBoundWidgets() }
+      }
+    }
+  }
+
+  override fun notifyDataChanged(scopeName: String) {
+    refreshRequests.trySend(Unit)
+  }
+
+  /**
+   * Only rebuilds widget classes that actually have bound instances.
+   *
+   * The previous implementation called `updateAll()` on all 17 classes for every Room write, so a
+   * single task edit rebuilt up to 17 widget trees — each of which re-queried the database and
+   * produced a RemoteViews — even for widget types the user had never placed.
+   */
+  private suspend fun refreshBoundWidgets() {
+    val manager = GlanceAppWidgetManager(context)
+    allWidgets.forEach { widget ->
+      val hasInstances = runCatching {
+        manager.getGlanceIds(widget.javaClass).isNotEmpty()
+      }.getOrDefault(false)
+      if (hasInstances) {
         runCatching { widget.updateAll(context) }
       }
     }

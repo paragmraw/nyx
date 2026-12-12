@@ -91,6 +91,8 @@ fun TasksFeatureRoute(
   onLaunchFocusForTask: (String) -> Unit = {},
   initialTaskId: String? = null,
   onInitialTaskHandled: () -> Unit = {},
+  initialAction: String? = null,
+  onInitialActionHandled: () -> Unit = {},
   viewModel: TasksViewModel = hiltViewModel()
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -132,6 +134,23 @@ fun TasksFeatureRoute(
       putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak tasks with dates, tags (#tag), or priorities (!high)...")
     }
     runCatching { voiceLauncher.launch(intent) }
+  }
+
+  // Actions handed over from a home-screen widget or a reminder notification. `daycraft_action`
+  // was written by both but never read, so every widget button just opened the app.
+  LaunchedEffect(initialAction) {
+    when (initialAction?.uppercase()) {
+      "QUICK_ADD" -> {
+        quickAddSectionId = null
+        showQuickAdd = true
+      }
+      "VOICE_ADD" -> {
+        quickAddSectionId = null
+        showQuickAdd = true
+        launchVoiceCapture()
+      }
+    }
+    if (initialAction != null) onInitialActionHandled()
   }
 
   Scaffold(

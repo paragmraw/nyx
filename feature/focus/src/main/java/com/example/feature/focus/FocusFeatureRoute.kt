@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -156,6 +157,8 @@ class FocusViewModel @Inject constructor(
 @Composable
 fun FocusFeatureRoute(
   modifier: Modifier = Modifier,
+  startOnOpen: Boolean = false,
+  onStartHandled: () -> Unit = {},
   viewModel: FocusViewModel = hiltViewModel()
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -173,6 +176,19 @@ fun FocusFeatureRoute(
     if (startSessionAfterGrant) {
       startSessionAfterGrant = false
       viewModel.controller.startOrResume(context)
+    }
+  }
+
+  // Reached from the Focus widget or a reminder notification's "START_FOCUS" action.
+  LaunchedEffect(startOnOpen) {
+    if (!startOnOpen) return@LaunchedEffect
+    if (NotificationPermission.isGranted(context)) {
+      viewModel.controller.startOrResume(context)
+      onStartHandled()
+    } else {
+      startSessionAfterGrant = true
+      requestNotificationPermission()
+      onStartHandled()
     }
   }
 

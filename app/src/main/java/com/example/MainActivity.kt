@@ -24,6 +24,7 @@ import dagger.hilt.android.AndroidEntryPoint
 class MainActivity : FragmentActivity() {
 
   private val pendingDeepLinkRoute = mutableStateOf<String?>(null)
+  private val pendingDeepLinkAction = mutableStateOf<String?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -57,7 +58,9 @@ class MainActivity : FragmentActivity() {
           MeridianAppShell(
             viewModel = appViewModel,
             deepLinkRoute = pendingDeepLinkRoute.value,
-            onDeepLinkConsumed = { pendingDeepLinkRoute.value = null }
+            deepLinkAction = pendingDeepLinkAction.value,
+            onDeepLinkConsumed = { pendingDeepLinkRoute.value = null },
+            onDeepLinkActionConsumed = { pendingDeepLinkAction.value = null }
           )
         }
       }
@@ -74,6 +77,12 @@ class MainActivity : FragmentActivity() {
     val route = intent?.getStringExtra("daycraft_route")
     if (!route.isNullOrBlank()) {
       pendingDeepLinkRoute.value = route
+    }
+    // Widgets and reminder notifications both attach `daycraft_action`; nothing used to read it,
+    // so every widget button and notification action was silently dropped.
+    val action = intent?.getStringExtra("daycraft_action")
+    if (!action.isNullOrBlank()) {
+      pendingDeepLinkAction.value = action
     }
   }
 }

@@ -86,7 +86,9 @@ import com.example.navigation.WidgetsRoute
 fun MeridianAppShell(
   viewModel: MeridianAppViewModel,
   deepLinkRoute: String? = null,
-  onDeepLinkConsumed: () -> Unit = {}
+  deepLinkAction: String? = null,
+  onDeepLinkConsumed: () -> Unit = {},
+  onDeepLinkActionConsumed: () -> Unit = {}
 ) {
   val preferences by viewModel.preferences.collectAsStateWithLifecycle()
   val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -100,6 +102,9 @@ fun MeridianAppShell(
   var planView by rememberSaveable { mutableStateOf(PlanView.TASKS) }
   // Set when a search result is tapped so the task can open once the list is on screen.
   var pendingOpenTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+  // Set by a widget / notification action (QUICK_ADD, VOICE_ADD) once we reach the task list.
+  var pendingTaskAction by rememberSaveable { mutableStateOf<String?>(null) }
+  var focusAutoStart by rememberSaveable { mutableStateOf(false) }
 
   val onPrimaryTab = primaryTabs.any { currentDestination?.hasRoute(it.route::class) == true }
   val isSecondaryScreen = !onPrimaryTab
@@ -167,6 +172,21 @@ fun MeridianAppShell(
       }
       onDeepLinkConsumed()
     }
+  }
+
+  LaunchedEffect(deepLinkAction) {
+    when (deepLinkAction?.uppercase()) {
+      "QUICK_ADD", "VOICE_ADD" -> {
+        pendingTaskAction = deepLinkAction.uppercase()
+        planView = PlanView.TASKS
+        navigateToTab(PlanRoute)
+      }
+      "START_FOCUS" -> {
+        focusAutoStart = true
+        navigateToTab(FocusRoute)
+      }
+    }
+    if (deepLinkAction != null) onDeepLinkActionConsumed()
   }
 
   MeridianAmbientBackground(modifier = Modifier.fillMaxSize()) {
@@ -305,10 +325,17 @@ fun MeridianAppShell(
                 onLaunchFocusForTask = { taskId ->
                   viewModel.launchFocusForTask(taskId)
                   navigateToTab(FocusRoute)
-                }
+                },
+                pendingAction = pendingTaskAction,
+                onPendingActionHandled = { pendingTaskAction = null }
               )
             }
-            composable<FocusRoute> { FocusFeatureRoute() }
+            composable<FocusRoute> {
+              FocusFeatureRoute(
+                startOnOpen = focusAutoStart,
+                onStartHandled = { focusAutoStart = false }
+              )
+            }
             composable<HabitsRoute> { HabitsFeatureRoute() }
             composable<CountdownRoute> { CountdownFeatureRoute() }
             composable<SearchRoute> {

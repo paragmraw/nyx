@@ -28,6 +28,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.example.core.domain.engine.FilterEvaluator
+import com.example.core.domain.model.CountdownDisplayUnit
 import com.example.core.domain.model.CountdownMode
 import com.example.core.domain.model.WidgetType
 import kotlinx.coroutines.flow.firstOrNull
@@ -37,7 +38,10 @@ import kotlin.math.abs
 class FocusLivePomodoroWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.FOCUS_LIVE_POMODORO)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
+    // Reads the live session published by FocusTimerController. This used to be a literal
+    // "25:00", so the widget advertised a timer it never actually displayed.
+    val snapshot = widgetEntryPoint(context).focusWidgetSnapshotStore().snapshot.value
 
     provideContent {
       Column(
@@ -49,9 +53,23 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Text("POMODORO FOCUS", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold))
+        Text(
+          text = "POMODORO · ${snapshot.statusLabel}",
+          style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
+        )
         Spacer(GlanceModifier.height(4.dp))
-        Text("25:00", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+        Text(
+          text = snapshot.formattedRemaining,
+          style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold)
+        )
+        if (snapshot.linkedTaskTitle.isNotBlank()) {
+          Spacer(GlanceModifier.height(2.dp))
+          Text(
+            text = snapshot.linkedTaskTitle,
+            style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize),
+            maxLines = 1
+          )
+        }
         Spacer(GlanceModifier.height(8.dp))
         Row {
           Box(
@@ -61,7 +79,10 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
               .padding(horizontal = 12.dp, vertical = 6.dp)
               .clickable(deepLinkAppAction(context, "FOCUS", "START_FOCUS"))
           ) {
-            Text("Start / Control", style = TextStyle(color = ColorProvider(Color.White), fontSize = style.captionSize, fontWeight = FontWeight.Bold))
+            Text(
+              text = if (snapshot.isRunning) "Open" else "Start / Control",
+              style = TextStyle(color = ColorProvider(Color.White), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
+            )
           }
         }
       }
@@ -77,7 +98,7 @@ class FocusLivePomodoroWidgetReceiver : GlanceAppWidgetReceiver() {
 class FocusTodaySummaryWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.FOCUS_TODAY_SUMMARY)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
     val start = FilterEvaluator.startOfDay(now)
@@ -111,7 +132,7 @@ class FocusTodaySummaryWidgetReceiver : GlanceAppWidgetReceiver() {
 class FocusWeeklyDistributionWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.FOCUS_WEEKLY_DISTRIBUTION)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
     val weekStart = FilterEvaluator.startOfDay(now) - 6 * 86_400_000L
@@ -119,7 +140,7 @@ class FocusWeeklyDistributionWidget : GlanceAppWidget() {
     val buckets = (0..6).map { off ->
       val dStart = weekStart + off * 86_400_000L
       val dEnd = FilterEvaluator.endOfDay(dStart)
-      sessions.filter { it.startMillis in dStart..dEnd }.sumOf { it.actualDurationSeconds } / 60
+      sessions.filter { it.startMillis in dStart..dEnd }.sumOf { it.actualDurationSeconds + it.overtimeSeconds } / 60
     }
     val maxMin = (buckets.maxOrNull() ?: 30).coerceAtLeast(30)
 
@@ -156,7 +177,7 @@ class FocusWeeklyDistributionWidgetReceiver : GlanceAppWidgetReceiver() {
 class CountdownWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.COUNTDOWN)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val pinned = ep.countdownRepository().observeCountdowns().firstOrNull().orEmpty().take(3)
 
@@ -177,6 +198,20 @@ class CountdownWidget : GlanceAppWidget() {
           pinned.forEach { cd ->
             val diff = (cd.targetEpochMillis - System.currentTimeMillis()) / 86_400_000L
             val days = if (cd.mode == CountdownMode.COUNT_UP) abs(diff) else diff
+            // The tap action cycles displayUnit but the value was hardcoded to days, so tapping
+            // appeared to do nothing.
+            val amount = when (cd.displayUnit) {
+              CountdownDisplayUnit.DAYS -> days
+              CountdownDisplayUnit.WEEKS -> days / 7
+              CountdownDisplayUnit.MONTHS -> days / 30
+              CountdownDisplayUnit.YEARS -> days / 365
+            }
+            val suffix = when (cd.displayUnit) {
+              CountdownDisplayUnit.DAYS -> "d"
+              CountdownDisplayUnit.WEEKS -> "w"
+              CountdownDisplayUnit.MONTHS -> "mo"
+              CountdownDisplayUnit.YEARS -> "y"
+            }
             Row(
               modifier = GlanceModifier
                 .fillMaxWidth()
@@ -188,7 +223,7 @@ class CountdownWidget : GlanceAppWidget() {
               verticalAlignment = Alignment.CenterVertically
             ) {
               Text(cd.title, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize), modifier = GlanceModifier.defaultWeight(), maxLines = 1)
-              Text("${days}d", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+              Text("$amount$suffix", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
             }
           }
         }
@@ -205,7 +240,7 @@ class CountdownWidgetReceiver : GlanceAppWidgetReceiver() {
 class QuickActionsBarWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.QUICK_ACTIONS_BAR)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val buttons = listOf(
       Triple("+Task", "TASKS", "QUICK_ADD"),
       Triple("Voice", "TASKS", "VOICE_ADD"),

@@ -43,7 +43,7 @@ import java.util.Locale
 class TasksStandardListWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.TASKS_STANDARD_LIST)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val tasks = loadTasksForWidget(context, config)
     val dateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
 
@@ -134,7 +134,7 @@ class TasksStandardListWidgetReceiver : GlanceAppWidgetReceiver() {
 class TasksCompactMinimalWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.TASKS_COMPACT_MINIMAL)
-    val style = resolveWidgetStyle(config.copy(backgroundOpacity = config.backgroundOpacity.coerceAtMost(0.55f)))
+    val style = resolveWidgetStyle(config.copy(backgroundOpacity = config.backgroundOpacity.coerceAtMost(0.55f)), context.isSystemDark())
     val tasks = loadTasksForWidget(context, config).take(6)
 
     provideContent {
@@ -183,7 +183,7 @@ class TasksCompactMinimalWidgetReceiver : GlanceAppWidgetReceiver() {
 class TasksQuickAddShortcutWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.TASKS_QUICK_ADD_SHORTCUT)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
 
     provideContent {
       Row(
@@ -231,14 +231,17 @@ class TasksQuickAddShortcutWidgetReceiver : GlanceAppWidgetReceiver() {
 class TasksCompletionStatsWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.TASKS_COMPLETION_STATS)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
     val todayStart = FilterEvaluator.startOfDay(now)
     val todayDone = ep.taskDao().observeCompletedCountInRange(todayStart, now).firstOrNull() ?: 0
-    val active = ep.taskDao().observeActiveTaskCount().firstOrNull() ?: 0
     val thirtyDayDone = ep.taskDao().observeCompletedCountInRange(todayStart - 29 * 86_400_000L, now).firstOrNull() ?: 0
-    val totalToday = (todayDone + active).coerceAtLeast(1)
+    // The denominator must be today-scoped. It used to add the *global* active-task count, so the
+    // percentage collapsed as soon as the user had any backlog anywhere.
+    val openToday = ep.taskRepository().observeSmartList(SmartListType.TODAY, now).firstOrNull()
+      .orEmpty().count { it.status == TaskStatus.ACTIVE }
+    val totalToday = (todayDone + openToday).coerceAtLeast(1)
     val pct = (todayDone * 100) / totalToday
 
     provideContent {

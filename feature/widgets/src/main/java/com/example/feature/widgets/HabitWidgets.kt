@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.firstOrNull
 class HabitsTodayWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.HABITS_TODAY)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val today = System.currentTimeMillis() / 86_400_000L
     val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty().take(5)
@@ -94,7 +94,7 @@ class HabitsTodayWidgetReceiver : GlanceAppWidgetReceiver() {
 class HabitsWeeklyWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.HABITS_WEEKLY)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val today = System.currentTimeMillis() / 86_400_000L
     val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty().take(4)
@@ -139,7 +139,7 @@ class HabitsWeeklyWidgetReceiver : GlanceAppWidgetReceiver() {
 class HabitsMonthlyHeatmapWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.HABITS_MONTHLY_HEATMAP)
-    val style = resolveWidgetStyle(config)
+    val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val today = System.currentTimeMillis() / 86_400_000L
     val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty()
