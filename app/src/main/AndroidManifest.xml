@@ -78,7 +78,7 @@
         <receiver
             android:name="com.example.feature.widgets.TasksStandardListWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Tasks List">
+            android:label="Tasks List">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -91,7 +91,7 @@
         <receiver
             android:name="com.example.feature.widgets.TasksCompactMinimalWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Compact Tasks">
+            android:label="Compact Tasks">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -104,7 +104,7 @@
         <receiver
             android:name="com.example.feature.widgets.TasksQuickAddShortcutWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Quick Add">
+            android:label="Quick Add">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -117,7 +117,7 @@
         <receiver
             android:name="com.example.feature.widgets.TasksCompletionStatsWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Task Stats">
+            android:label="Task Stats">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -130,7 +130,7 @@
         <receiver
             android:name="com.example.feature.widgets.CalendarTodaySplitWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Today Split">
+            android:label="Today Split">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -143,7 +143,7 @@
         <receiver
             android:name="com.example.feature.widgets.CalendarTimelineWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Timeline">
+            android:label="Timeline">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -156,7 +156,7 @@
         <receiver
             android:name="com.example.feature.widgets.CalendarWeeklyWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Weekly">
+            android:label="Weekly">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -169,7 +169,7 @@
         <receiver
             android:name="com.example.feature.widgets.CalendarMonthlyGridWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Monthly Grid">
+            android:label="Monthly Grid">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -182,7 +182,7 @@
         <receiver
             android:name="com.example.feature.widgets.EisenhowerMatrixWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Matrix">
+            android:label="Matrix">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -195,7 +195,7 @@
         <receiver
             android:name="com.example.feature.widgets.HabitsTodayWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Today Habits">
+            android:label="Today Habits">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -208,7 +208,7 @@
         <receiver
             android:name="com.example.feature.widgets.HabitsWeeklyWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Weekly Habits">
+            android:label="Weekly Habits">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -221,7 +221,7 @@
         <receiver
             android:name="com.example.feature.widgets.HabitsMonthlyHeatmapWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Habit Heatmap">
+            android:label="Habit Heatmap">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -234,7 +234,7 @@
         <receiver
             android:name="com.example.feature.widgets.FocusLivePomodoroWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Focus Timer">
+            android:label="Focus Timer">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -247,7 +247,7 @@
         <receiver
             android:name="com.example.feature.widgets.FocusTodaySummaryWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Focus Today">
+            android:label="Focus Today">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -260,7 +260,7 @@
         <receiver
             android:name="com.example.feature.widgets.FocusWeeklyDistributionWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Focus Week">
+            android:label="Focus Week">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -273,7 +273,7 @@
         <receiver
             android:name="com.example.feature.widgets.CountdownWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Countdowns">
+            android:label="Countdowns">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -286,7 +286,7 @@
         <receiver
             android:name="com.example.feature.widgets.QuickActionsBarWidgetReceiver"
             android:exported="true"
-            android:label="Daycraft: Quick Actions">
+            android:label="Quick Actions">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

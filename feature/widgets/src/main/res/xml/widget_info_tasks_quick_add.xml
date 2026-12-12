@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:configure="com.example.feature.widgets.WidgetConfigActivity"
+    android:description="@string/widget_desc_tasks_quick_add"
+    android:previewLayout="@layout/preview_bar"
     android:minWidth="180dp"
     android:minHeight="48dp"
     android:minResizeWidth="110dp"
