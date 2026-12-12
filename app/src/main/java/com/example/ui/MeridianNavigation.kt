@@ -2,6 +2,8 @@ package com.example.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -94,7 +96,7 @@ internal val overflowEntries = listOf(
  * One destination that holds the three lenses over the task collection.
  * Switching views does not create new nav destinations, so the back stack stays shallow.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun PlanScreen(
   selectedView: PlanView,
@@ -104,12 +106,16 @@ internal fun PlanScreen(
   onLaunchFocusForTask: (String) -> Unit
 ) {
   Column(modifier = Modifier.fillMaxSize()) {
-    LazyRow(
-      modifier = Modifier.fillMaxWidth(),
-      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    // FlowRow instead of a horizontal scroller: with more filters than fit on one line, a LazyRow
+    // clipped the trailing chip mid-word with no affordance that more existed.
+    FlowRow(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      items(PlanView.entries.toList()) { view ->
+      PlanView.entries.forEach { view ->
         FilterChip(
           selected = view == selectedView,
           onClick = { onSelectView(view) },

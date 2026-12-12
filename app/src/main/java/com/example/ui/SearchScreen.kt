@@ -21,8 +21,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -40,6 +44,10 @@ fun SearchScreen(
   onOpenTask: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
+  // Search exists for one purpose, so focus the field on entry instead of making the user tap it.
+  val focusRequester = remember { FocusRequester() }
+  LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -51,6 +59,7 @@ fun SearchScreen(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 16.dp, vertical = 12.dp)
+        .focusRequester(focusRequester)
         .testTag("fts_search_input"),
       placeholder = { Text("Search tasks and notes") },
       leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },

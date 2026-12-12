@@ -60,6 +60,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,7 +169,15 @@ fun TaskListCard(
           Checkbox(
             checked = task.status == TaskStatus.COMPLETED,
             onCheckedChange = { onToggleComplete() },
-            modifier = Modifier.testTag("task_checkbox_${task.id}")
+            modifier = Modifier
+              .testTag("task_checkbox_${task.id}")
+              // Without a name this was an unlabelled checkbox: TalkBack announced a control with
+              // no idea which task it belonged to. This is the app's most-used control.
+              .semantics {
+                contentDescription = "Complete ${task.title}"
+                stateDescription =
+                  if (task.status == TaskStatus.COMPLETED) "Completed" else "Not completed"
+              }
           )
         }
 

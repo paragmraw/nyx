@@ -56,7 +56,7 @@ data class AnalyticsUiState(
   val rankTitle: String = "Apprentice",
   val levelProgress: Float = 0f,
   val completedTasks30d: Int = 0,
-  val onTimeCompletionRate: Int = 100,
+  val onTimeCompletionRate: Int? = null,
   val focusMinutes7d: Int = 0,
   val habitCheckIns7d: Int = 0,
   val dailyCompletions30d: List<Int> = List(30) { 0 },
@@ -98,7 +98,9 @@ class AnalyticsViewModel @Inject constructor(
     val completed30d = daily30.sum()
     val withDue = completed.filter { it.dueMillis != null && it.completedAtMillis != null }
     val onTime = withDue.count { (it.completedAtMillis ?: Long.MAX_VALUE) <= (it.dueMillis ?: 0L) + 86_400_000L }
-    val onTimeRate = if (withDue.isEmpty()) 100 else (onTime * 100) / withDue.size
+    // With nothing completed *and* due there is no rate to report. Defaulting to 100% claimed a
+  // perfect record the user had not earned.
+  val onTimeRate = if (withDue.isEmpty()) null else (onTime * 100) / withDue.size
 
     val dailyFocus7 = (0..6).map { offset ->
       val dStart = sevenDaysAgo + offset * 86_400_000L
@@ -188,7 +190,7 @@ fun AnalyticsScreen(
           }
           MeridianMetricPill(
             label = "On-Time",
-            value = "${state.onTimeCompletionRate}%",
+            value = state.onTimeCompletionRate?.let { "$it%" } ?: "—",
             icon = Icons.Rounded.Verified
           )
         }
@@ -196,7 +198,9 @@ fun AnalyticsScreen(
         LinearProgressIndicator(
           progress = { state.levelProgress },
           modifier = Modifier.fillMaxWidth().height(8.dp),
-          strokeCap = StrokeCap.Round
+          strokeCap = StrokeCap.Round,
+          // M3 draws a full-width track, which at 0 points read as a completed bar.
+          trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
         Spacer(Modifier.height(6.dp))
         Text(
@@ -243,12 +247,18 @@ fun AnalyticsScreen(
       Spacer(Modifier.height(8.dp))
       MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         val maxVal = (state.dailyCompletions30d.maxOrNull() ?: 1).coerceAtLeast(1)
-        Canvas(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(140.dp)
-            .testTag("analytics_30d_chart")
-        ) {
+        if (state.dailyCompletions30d.none { it > 0 }) {
+          ChartEmptyState(
+            message = "No completions in the last 30 days yet. Finish a task to start your trend.",
+            testTag = "analytics_30d_chart"
+          )
+        } else {
+          Canvas(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(140.dp)
+              .testTag("analytics_30d_chart")
+          ) {
           val count = state.dailyCompletions30d.size
           val gap = 4.dp.toPx()
           val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
@@ -263,6 +273,7 @@ fun AnalyticsScreen(
               cornerRadius = CornerRadius(4f, 4f)
             )
           }
+          }
         }
       }
     }
@@ -276,12 +287,18 @@ fun AnalyticsScreen(
       Spacer(Modifier.height(8.dp))
       MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         val maxFocus = (state.dailyFocusMinutes7d.maxOrNull() ?: 30).coerceAtLeast(30)
-        Canvas(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(120.dp)
-            .testTag("analytics_focus_7d_chart")
-        ) {
+        if (state.dailyFocusMinutes7d.none { it > 0 }) {
+          ChartEmptyState(
+            message = "No focus sessions logged this week. Start a timer to see your rhythm.",
+            testTag = "analytics_focus_7d_chart"
+          )
+        } else {
+          Canvas(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(120.dp)
+              .testTag("analytics_focus_7d_chart")
+          ) {
           val count = state.dailyFocusMinutes7d.size
           val gap = 12.dp.toPx()
           val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(8f)
@@ -295,6 +312,7 @@ fun AnalyticsScreen(
               size = Size(barWidth, barH),
               cornerRadius = CornerRadius(10f, 10f)
             )
+          }
           }
         }
       }
@@ -343,5 +361,27 @@ fun AnalyticsScreen(
         }
       }
     }
+  }
+}
+
+/**
+ * Placeholder for a chart with nothing to plot. Without it an empty series rendered as a large
+ * blank card containing only a baseline, which read as a broken chart rather than "no data".
+ */
+@Composable
+private fun ChartEmptyState(message: String, testTag: String) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(120.dp)
+      .testTag(testTag),
+    verticalArrangement = Arrangement.Center,
+    horizontalAlignment = Alignment.CenterHorizontally
+  ) {
+    Text(
+      text = message,
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
   }
 }

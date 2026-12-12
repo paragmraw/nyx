@@ -10,12 +10,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -99,7 +103,7 @@ import java.util.UUID
 import javax.inject.Inject
 
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CalendarFeatureRoute(
   modifier: Modifier = Modifier,
@@ -127,12 +131,16 @@ fun CalendarFeatureRoute(
   val dayEvents = state.externalEvents.filter { it.startMillis <= selectedDayEnd && it.endMillis >= selectedDayStart }
 
   Column(modifier = modifier.fillMaxSize()) {
-    // View Mode Chips
-    LazyRow(
-      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    // FlowRow rather than a horizontal scroller so all six modes stay readable instead of the
+    // last one being clipped mid-word.
+    FlowRow(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 6.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-      items(CalendarViewMode.entries) { mode ->
+      CalendarViewMode.entries.forEach { mode ->
         FilterChip(
           selected = state.viewMode == mode,
           onClick = { viewModel.setViewMode(mode) },
@@ -378,58 +386,73 @@ private fun MonthlyCalendarSection(
   val firstOffset = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.MONDAY + 7) % 7
   val selectedDom = Calendar.getInstance().apply { timeInMillis = selectedDayStart }.get(Calendar.DAY_OF_MONTH)
 
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-      listOf("M", "T", "W", "T", "F", "S", "S").forEach { d ->
-        Text(
-          text = d,
-          modifier = Modifier.weight(1f),
-          textAlign = TextAlign.Center,
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+  // Row height used to be derived from the cell width via aspectRatio(1.1f). Because `weight`
+  // sizes the width, wide windows produced 130-165dp tall cells, so the week rows overflowed the
+  // container and painted over each other (reproduced on tablets and in landscape). Cap the grid
+  // width and drive the row height explicitly so the month always fits, at any aspect ratio.
+  BoxWithConstraints(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    contentAlignment = Alignment.TopCenter
+  ) {
+    val gridWidth = minOf(maxWidth, 420.dp)
+    val cellHeight = ((gridWidth - 12.dp) / 7) / 1.1f
+
+    Column(modifier = Modifier.width(gridWidth)) {
+      Row(modifier = Modifier.fillMaxWidth()) {
+        listOf("M", "T", "W", "T", "F", "S", "S").forEach { d ->
+          Text(
+            text = d,
+            modifier = Modifier.weight(1f),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
       }
-    }
-    Spacer(Modifier.height(6.dp))
-    val totalCells = ((firstOffset + daysInMonth + 6) / 7) * 7
-    val rows = (0 until totalCells).chunked(7)
-    rows.forEach { week ->
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        week.forEach { cellIdx ->
-          val dom = cellIdx - firstOffset + 1
-          if (dom in 1..daysInMonth) {
-            val dayStart = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, dom) }.timeInMillis
-            val dayEnd = FilterEvaluator.endOfDay(dayStart)
-            val hasItems = tasks.any { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd } ||
-              events.any { it.startMillis <= dayEnd && it.endMillis >= dayStart }
-            val isSelected = dom == selectedDom
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .aspectRatio(1.1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                .clickable { onSelectDay(dayStart) },
-              contentAlignment = Alignment.Center
-            ) {
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                  text = dom.toString(),
-                  style = MaterialTheme.typography.bodySmall.copy(fontFamily = MeridianMonoFont),
-                  color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                )
-                if (hasItems) {
-                  Box(
-                    modifier = Modifier
-                      .size(5.dp)
-                      .clip(CircleShape)
-                      .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+      Spacer(Modifier.height(6.dp))
+      val totalCells = ((firstOffset + daysInMonth + 6) / 7) * 7
+      val rows = (0 until totalCells).chunked(7)
+      rows.forEach { week ->
+        Row(
+          modifier = Modifier.fillMaxWidth().height(cellHeight),
+          horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+          week.forEach { cellIdx ->
+            val dom = cellIdx - firstOffset + 1
+            if (dom in 1..daysInMonth) {
+              val dayStart = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, dom) }.timeInMillis
+              val dayEnd = FilterEvaluator.endOfDay(dayStart)
+              val hasItems = tasks.any { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd } ||
+                events.any { it.startMillis <= dayEnd && it.endMillis >= dayStart }
+              val isSelected = dom == selectedDom
+              Box(
+                modifier = Modifier
+                  .weight(1f)
+                  .fillMaxHeight()
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                  .clickable { onSelectDay(dayStart) },
+                contentAlignment = Alignment.Center
+              ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                  Text(
+                    text = dom.toString(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MeridianMonoFont),
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                   )
+                  if (hasItems) {
+                    Box(
+                      modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+                    )
+                  }
                 }
               }
+            } else {
+              Spacer(Modifier.weight(1f).fillMaxHeight())
             }
-          } else {
-            Spacer(Modifier.weight(1f))
           }
         }
       }

@@ -355,7 +355,9 @@ fun HabitsFeatureRoute(
               FilterChip(selected = section == s, onClick = { section = s }, label = { Text(s.displayName) })
             }
           }
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          // FlowRow so "Numeric Target" wraps to its own line instead of breaking mid-label
+          // inside a chip and leaving the two chips at different heights.
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = goalType == HabitGoalType.BINARY, onClick = { goalType = HabitGoalType.BINARY }, label = { Text("Done / Not Done") })
             FilterChip(selected = goalType == HabitGoalType.NUMERIC, onClick = { goalType = HabitGoalType.NUMERIC }, label = { Text("Numeric Target") })
           }

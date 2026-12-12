@@ -127,6 +127,19 @@ fun MeridianAppShell(
     }
   }
 
+  /**
+   * Push a secondary destination without stacking duplicates.
+   *
+   * The toolbar Search action and the overflow menu used to call navigate() unconditionally, so
+   * tapping Search while already on Search pushed a second Search entry and Back appeared to do
+   * nothing. Bail out when the destination is already the current one, and keep launchSingleTop
+   * as a second line of defence for rapid double taps.
+   */
+  fun navigateTo(route: Any) {
+    if (currentDestination?.hasRoute(route::class) == true) return
+    navController.navigate(route) { launchSingleTop = true }
+  }
+
   fun openTaskFromSearch(taskId: String) {
     pendingOpenTaskId = taskId
     planView = PlanView.TASKS
@@ -145,12 +158,12 @@ fun MeridianAppShell(
         "MATRIX" -> { planView = PlanView.MATRIX; navigateToTab(PlanRoute) }
         "FOCUS" -> navigateToTab(FocusRoute)
         "HABITS" -> navigateToTab(HabitsRoute)
-        "COUNTDOWN" -> navController.navigate(CountdownRoute)
-        "SEARCH" -> navController.navigate(SearchRoute)
-        "WIDGETS" -> navController.navigate(WidgetsRoute)
-        "ANALYTICS" -> navController.navigate(AnalyticsRoute)
-        "ASSISTANT" -> navController.navigate(AssistantRoute)
-        "SETTINGS" -> navController.navigate(SettingsRoute)
+        "COUNTDOWN" -> navigateTo(CountdownRoute)
+        "SEARCH" -> navigateTo(SearchRoute)
+        "WIDGETS" -> navigateTo(WidgetsRoute)
+        "ANALYTICS" -> navigateTo(AnalyticsRoute)
+        "ASSISTANT" -> navigateTo(AssistantRoute)
+        "SETTINGS" -> navigateTo(SettingsRoute)
       }
       onDeepLinkConsumed()
     }
@@ -187,7 +200,7 @@ fun MeridianAppShell(
             },
             actions = {
               IconButton(
-                onClick = { navController.navigate(SearchRoute) },
+                onClick = { navigateTo(SearchRoute) },
                 modifier = Modifier.testTag("topbar_search_button")
               ) {
                 Icon(Icons.Outlined.Search, contentDescription = "Search")
@@ -210,7 +223,7 @@ fun MeridianAppShell(
                     leadingIcon = { Icon(entry.icon, contentDescription = null) },
                     onClick = {
                       showOverflowMenu = false
-                      navController.navigate(entry.route)
+                      navigateTo(entry.route)
                     },
                     modifier = Modifier.testTag(entry.testTag)
                   )

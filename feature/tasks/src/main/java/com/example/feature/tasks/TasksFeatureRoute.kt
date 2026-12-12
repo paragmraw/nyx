@@ -200,12 +200,16 @@ fun TasksFeatureRoute(
         }
       }
 
-      // Smart Lists & User Lists Horizontal Switcher
-      LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      // FlowRow rather than a horizontal scroller: there are ten smart lists plus user lists and
+      // saved filters, so a LazyRow always clipped the trailing chip mid-word.
+      FlowRow(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        items(SmartListType.entries) { smart ->
+        SmartListType.entries.forEach { smart ->
           FilterChip(
             selected = state.destination == TaskDestination.Smart(smart),
             onClick = { viewModel.selectDestination(TaskDestination.Smart(smart)) },
@@ -213,7 +217,7 @@ fun TasksFeatureRoute(
             modifier = Modifier.testTag("smart_list_${smart.name.lowercase()}")
           )
         }
-        items(state.lists, key = { it.id }) { list ->
+        state.lists.forEach { list ->
           FilterChip(
             selected = state.destination == TaskDestination.UserList(list.id),
             onClick = { viewModel.selectDestination(TaskDestination.UserList(list.id)) },
@@ -223,7 +227,7 @@ fun TasksFeatureRoute(
             }
           )
         }
-        items(state.customFilters, key = { it.id }) { filter ->
+        state.customFilters.forEach { filter ->
           FilterChip(
             selected = state.destination == TaskDestination.SavedFilter(filter.id),
             onClick = { viewModel.selectDestination(TaskDestination.SavedFilter(filter.id)) },
