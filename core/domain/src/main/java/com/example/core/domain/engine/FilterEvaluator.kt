@@ -3,6 +3,7 @@ package com.example.core.domain.engine
 import com.example.core.domain.model.BooleanOperator
 import com.example.core.domain.model.FilterDateScope
 import com.example.core.domain.model.FilterRuleSet
+import com.example.core.domain.model.MatrixQuadrantIndex
 import com.example.core.domain.model.TaskItem
 import com.example.core.domain.model.TaskStatus
 import java.util.Calendar
@@ -19,6 +20,35 @@ class FilterEvaluator @Inject constructor() {
     nowMillis: Long = System.currentTimeMillis(),
     timeZone: TimeZone = TimeZone.getDefault()
   ): List<TaskItem> = tasks.filter { matches(it, ruleSet, nowMillis, timeZone) }
+
+  /**
+   * Assigns each task to at most one Eisenhower quadrant.
+   *
+   * Quadrant rules are user-editable, so they can be made to overlap. Evaluating each rule
+   * independently renders the same task in several quadrants at once. Walking the quadrants in
+   * ascending [MatrixQuadrantIndex.position] and claiming each task the first time it matches
+   * keeps the four columns mutually exclusive regardless of how the rules are configured.
+   * The lowest [MatrixQuadrantIndex.position] wins on a tie (Urgent & Important first).
+   */
+  fun assignQuadrants(
+    tasks: List<TaskItem>,
+    quadrants: List<Pair<MatrixQuadrantIndex, FilterRuleSet>>,
+    nowMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault()
+  ): Map<MatrixQuadrantIndex, List<TaskItem>> {
+    val claimed = HashSet<String>(tasks.size)
+    val result = LinkedHashMap<MatrixQuadrantIndex, MutableList<TaskItem>>()
+    quadrants.sortedBy { it.first.position }.forEach { (index, ruleSet) ->
+      val bucket = result.getOrPut(index) { mutableListOf() }
+      tasks.forEach { task ->
+        if (task.id !in claimed && matches(task, ruleSet, nowMillis, timeZone)) {
+          claimed.add(task.id)
+          bucket.add(task)
+        }
+      }
+    }
+    return result
+  }
 
   fun matches(
     task: TaskItem,
@@ -84,7 +114,10 @@ class FilterEvaluator @Inject constructor() {
       FilterDateScope.OVERDUE -> dueMillis < startOfToday
       FilterDateScope.TODAY -> dueMillis <= endOfToday
       FilterDateScope.TOMORROW -> dueMillis in (endOfToday + 1)..(endOfToday + dayMillis)
-      FilterDateScope.NEXT_7_DAYS -> dueMillis <= endOfToday + 7 * dayMillis
+      // Lower-bounded so a task overdue by weeks no longer counts as "next 7 days".
+      // Without this, forward-looking scopes become a superset of TODAY and any two
+      // rule sets built on them overlap (see Matrix assignQuadrants).
+      FilterDateScope.NEXT_7_DAYS -> dueMillis in startOfToday..(endOfToday + 7 * dayMillis)
       FilterDateScope.THIS_WEEK -> dueMillis in startOfToday..(endOfToday + 6 * dayMillis)
       FilterDateScope.THIS_MONTH -> dueMillis in startOfToday..(endOfToday + 30 * dayMillis)
       FilterDateScope.CUSTOM_RANGE -> {

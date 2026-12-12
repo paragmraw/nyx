@@ -96,9 +96,12 @@ class MatrixViewModel @Inject constructor(
   ) { views, selectedId, allTasks ->
     val active = views.firstOrNull { it.id == selectedId } ?: views.firstOrNull()
     val now = System.currentTimeMillis()
-    val grouped = active?.quadrants?.associate { q ->
-      q.quadrant to filterEvaluator.evaluate(allTasks, q.ruleSet, now)
-    }.orEmpty()
+    // Quadrants are user-editable filters, so they can overlap. Assign exclusively instead of
+    // evaluating each rule independently, otherwise one task renders in several quadrants.
+    val grouped = active?.quadrants
+      ?.map { it.quadrant to it.ruleSet }
+      ?.let { filterEvaluator.assignQuadrants(allTasks, it, now) }
+      .orEmpty()
     MatrixUiState(views = views, selectedViewId = active?.id, tasksByQuadrant = grouped)
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MatrixUiState())
 
