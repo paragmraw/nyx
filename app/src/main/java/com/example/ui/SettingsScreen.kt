@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,14 +67,24 @@ import com.example.core.designsystem.components.MeridianSurfaceCard
 import com.example.core.domain.model.AccentPalette
 import com.example.core.domain.model.AppThemeMode
 import com.example.core.domain.model.UserPreferences
+import com.example.core.network.auth.AuthState
 import com.example.core.platform.ExactAlarmPermission
 import com.example.core.platform.NotificationPermission
+import com.example.core.sync.CloudSyncState
+import com.example.core.sync.CloudSyncStatus
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
   preferences: UserPreferences,
   backupStatus: String?,
+  authState: AuthState,
+  cloudSyncState: CloudSyncState,
+  onGoogleSignIn: (Context) -> Unit,
+  onGoogleSignOut: () -> Unit,
+  onSyncNow: () -> Unit,
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectAccent: (AccentPalette) -> Unit,
   onToggleDynamicColor: (Boolean) -> Unit,
@@ -312,6 +323,110 @@ fun SettingsScreen(
           ) {
             Text("Change Fallback PIN")
           }
+        }
+      }
+    }
+
+    // Cloud authentication and offline-first sync. Backup export below remains independent.
+    item {
+      MeridianSectionHeader(
+        title = "Cloud & Offline Sync",
+        subtitle = "Google sign-in, multi-device sync and conflict preservation"
+      )
+      Spacer(Modifier.height(10.dp))
+      MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        if (authState.configurationMessage != null) {
+          Text(
+            text = "Cloud setup required: ${authState.configurationMessage}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("cloud_configuration_message")
+          )
+          Spacer(Modifier.height(10.dp))
+        }
+
+        if (authState.isSignedIn) {
+          Text(
+            text = authState.email ?: "Signed in with Google",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.testTag("cloud_account_email")
+          )
+          Spacer(Modifier.height(6.dp))
+          Text(
+            text = when (cloudSyncState.status) {
+              CloudSyncStatus.IDLE -> "Local changes are stored offline and ready to sync."
+              CloudSyncStatus.SYNCING -> "Syncing local and cloud changes…"
+              CloudSyncStatus.SUCCESS -> "Cloud sync is up to date."
+              CloudSyncStatus.OFFLINE -> "Offline. Changes will sync when a connection returns."
+              CloudSyncStatus.ERROR -> "Cloud sync needs attention. Local data is safe."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("cloud_sync_status")
+          )
+          cloudSyncState.lastSyncAtMillis?.let { timestamp ->
+            Spacer(Modifier.height(4.dp))
+            Text(
+              text = "Last synced ${DateFormat.getDateTimeInstance().format(Date(timestamp))}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+          if (cloudSyncState.conflicts.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+              text = "${cloudSyncState.conflicts.size} conflict(s) preserved for review; no losing task was discarded.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.tertiary,
+              modifier = Modifier.testTag("cloud_conflict_count")
+            )
+          }
+          Spacer(Modifier.height(12.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Button(
+              onClick = onSyncNow,
+              enabled = cloudSyncState.status != CloudSyncStatus.SYNCING,
+              modifier = Modifier.testTag("cloud_sync_now_button")
+            ) { Text("Sync now") }
+            OutlinedButton(
+              onClick = onGoogleSignOut,
+              enabled = !authState.isBusy,
+              modifier = Modifier.testTag("cloud_sign_out_button")
+            ) { Text("Sign out") }
+          }
+        } else {
+          Text(
+            text = "Sign in to sync across devices. Signing out never deletes local Daycraft data.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(Modifier.height(10.dp))
+          Button(
+            onClick = { onGoogleSignIn(context) },
+            enabled = !authState.isBusy && authState.configurationMessage == null,
+            modifier = Modifier.testTag("cloud_google_sign_in_button")
+          ) { Text(if (authState.isBusy) "Signing in…" else "Sign in with Google") }
+        }
+        authState.error?.let { message ->
+          Spacer(Modifier.height(8.dp))
+          Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("cloud_auth_error")
+          )
+        }
+        cloudSyncState.error?.let { message ->
+          Spacer(Modifier.height(8.dp))
+          Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("cloud_sync_error")
+          )
         }
       }
     }

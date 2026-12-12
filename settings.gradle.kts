@@ -27,6 +27,8 @@ rootProject.name = "Daycraft"
 include(":app")
 include(":core:domain")
 include(":core:database")
+include(":core:network")
+include(":core:sync")
 include(":core:designsystem")
 include(":core:platform")
 include(":feature:tasks")

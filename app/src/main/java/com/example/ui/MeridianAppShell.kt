@@ -94,6 +94,8 @@ fun MeridianAppShell(
   val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+  val authState by viewModel.authState.collectAsStateWithLifecycle()
+  val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentDestination = backStackEntry?.destination
@@ -353,6 +355,11 @@ fun MeridianAppShell(
               SettingsScreen(
                 preferences = preferences,
                 backupStatus = backupStatus,
+                authState = authState,
+                cloudSyncState = cloudSyncState,
+                onGoogleSignIn = viewModel::signInWithGoogle,
+                onGoogleSignOut = viewModel::signOutOfCloud,
+                onSyncNow = viewModel::syncCloudNow,
                 onSelectThemeMode = viewModel::setThemeMode,
                 onSelectAccent = viewModel::setAccentPalette,
                 onToggleDynamicColor = viewModel::setUseDynamicColor,

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -5,6 +7,38 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.hilt.android)
 }
+
+val cloudLocalProperties = Properties()
+val cloudLocalPropertiesFile = rootProject.file("local.properties")
+if (cloudLocalPropertiesFile.exists()) {
+  cloudLocalPropertiesFile.inputStream().use(cloudLocalProperties::load)
+}
+
+fun cloudValue(propertyName: String): String {
+  return (project.findProperty(propertyName) as? String)?.takeUnless { it.isBlank() }
+    ?: System.getenv(propertyName)?.takeUnless { it.isBlank() }
+    ?: cloudLocalProperties.getProperty(propertyName)?.takeUnless { it.isBlank() }
+    .orEmpty()
+}
+
+fun buildConfigString(value: String): String = buildString {
+  append('"')
+  value.forEach { character ->
+    when (character) {
+      '\\' -> append("\\\\")
+      '"' -> append("\\\"")
+      '\n' -> append("\\n")
+      '\r' -> append("\\r")
+      else -> append(character)
+    }
+  }
+  append('"')
+}
+
+val cloudApiBaseUrl = cloudValue("API_BASE_URL").ifBlank {
+  "https://daycraft-production-9067a4c5.up.railway.app"
+}
+val cloudGoogleWebClientId = cloudValue("GOOGLE_WEB_CLIENT_ID")
 
 android {
   namespace = "com.example"
@@ -18,6 +52,8 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "API_BASE_URL", buildConfigString(cloudApiBaseUrl))
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", buildConfigString(cloudGoogleWebClientId))
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -75,6 +111,8 @@ android {
 dependencies {
   implementation(project(":core:domain"))
   implementation(project(":core:database"))
+  implementation(project(":core:network"))
+  implementation(project(":core:sync"))
   implementation(project(":core:designsystem"))
   implementation(project(":core:platform"))
   implementation(project(":feature:tasks"))

@@ -1,0 +1,1 @@
+"""Daycraft backend application."""

@@ -1,0 +1,67 @@
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.config import Settings
+from app.database import Database
+from app.logging_config import configure_logging
+from app.middleware import (
+    RequestBodyLimitExceeded,
+    SecurityAndBodyLimitMiddleware,
+    body_limit_exception_handler,
+)
+from app.routers import auth, sync, ws
+from app.schemas import HealthResponse
+from app.websocket import ConnectionHub
+
+logger = logging.getLogger("daycraft.health")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    configure_logging(settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        await app.state.database.dispose()
+
+    app = FastAPI(
+        title="Daycraft API",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.database = Database(settings)
+    app.state.hub = ConnectionHub()
+    app.add_middleware(
+        SecurityAndBodyLimitMiddleware,
+        max_body_bytes=settings.max_request_bytes,
+        production=settings.environment == "production",
+    )
+    app.add_exception_handler(RequestBodyLimitExceeded, body_limit_exception_handler)
+    app.include_router(auth.router)
+    app.include_router(sync.router)
+    app.include_router(ws.router)
+
+    @app.get("/health", response_model=HealthResponse, tags=["health"])
+    async def health(request: Request) -> JSONResponse:
+        try:
+            async with request.app.state.database.sessions() as session:
+                await session.execute(text("SELECT 1"))
+            content = HealthResponse(status="ok", database="ready")
+            status_code = 200
+        except Exception:
+            # Keep driver, host, and connection details out of the public response.
+            logger.warning("Database readiness failed", extra={"event": "health_degraded"})
+            content = HealthResponse(status="degraded", database="unavailable")
+            status_code = 503
+        return JSONResponse(status_code=status_code, content=content.model_dump())
+
+    return app
+
+
+app = create_app()

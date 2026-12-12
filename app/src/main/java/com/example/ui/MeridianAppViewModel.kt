@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.database.dao.TaskDao
@@ -10,6 +11,11 @@ import com.example.core.domain.model.TaskItem
 import com.example.core.domain.model.UserPreferences
 import com.example.core.domain.repository.BackupRepository
 import com.example.core.domain.repository.PreferencesRepository
+import com.example.core.network.auth.AuthRepository
+import com.example.core.network.auth.AuthState
+import com.example.core.sync.CloudSyncState
+import com.example.core.sync.SyncEngine
+import com.example.core.sync.SyncScheduler
 import com.example.feature.focus.FocusTimerController
 import com.example.system.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -31,8 +37,14 @@ class MeridianAppViewModel @Inject constructor(
   private val taskDao: TaskDao,
   private val backupRepository: BackupRepository,
   private val reminderScheduler: ReminderScheduler,
-  private val focusTimerController: FocusTimerController
+  private val focusTimerController: FocusTimerController,
+  private val authRepository: AuthRepository,
+  private val syncEngine: SyncEngine,
+  private val syncScheduler: SyncScheduler
 ) : ViewModel() {
+
+  val authState: StateFlow<AuthState> = authRepository.state
+  val cloudSyncState: StateFlow<CloudSyncState> = syncEngine.state
 
   val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
     .stateIn(
@@ -118,6 +130,20 @@ class MeridianAppViewModel @Inject constructor(
 
   fun launchFocusForTask(taskId: String, taskTitle: String = "") {
     focusTimerController.configure(taskId = taskId, taskTitle = taskTitle.ifBlank { "Task Focus" })
+  }
+
+  fun signInWithGoogle(activityContext: Context) {
+    viewModelScope.launch {
+      authRepository.signIn(activityContext).onSuccess { syncScheduler.requestImmediate() }
+    }
+  }
+
+  fun signOutOfCloud() {
+    viewModelScope.launch { authRepository.signOut() }
+  }
+
+  fun syncCloudNow() {
+    viewModelScope.launch { syncEngine.syncNow() }
   }
 
   fun exportBackupJson(onPayloadReady: (String) -> Unit) {
