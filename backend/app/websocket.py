@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
-logger = logging.getLogger("daycraft.websocket")
+logger = logging.getLogger("nyx.websocket")
 
 
 class ConnectionHub:

@@ -27,7 +27,7 @@ from app.security import (
 )
 
 router = APIRouter(prefix="/v1/auth", tags=["authentication"])
-logger = logging.getLogger("daycraft.auth")
+logger = logging.getLogger("nyx.auth")
 
 
 def utc_now() -> datetime:

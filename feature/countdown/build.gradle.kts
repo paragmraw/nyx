@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-  namespace = "com.example.feature.countdown"
+  namespace = "com.nyx.feature.countdown"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig { minSdk = 24 }

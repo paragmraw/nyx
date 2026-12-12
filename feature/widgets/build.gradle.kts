@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-  namespace = "com.example.feature.widgets"
+  namespace = "com.nyx.feature.widgets"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig { minSdk = 24 }

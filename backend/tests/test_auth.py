@@ -41,7 +41,7 @@ async def test_google_login_persists_by_subject_and_returns_camel_case(
     assert body["user"] == {
         "id": body["user"]["id"],
         "email": "person@example.com",
-        "displayName": "Daycraft User",
+        "displayName": "Nyx User",
         "avatarUrl": "https://example.com/avatar.png",
     }
 
@@ -251,7 +251,7 @@ def test_production_requires_postgresql_and_normalizes_railway_url() -> None:
             jwt_secret=TEST_JWT_SECRET,
         )
     settings = Settings(
-        database_url="postgres://user:password@example.com/daycraft",
+        database_url="postgres://user:password@example.com/nyx",
         jwt_secret=TEST_JWT_SECRET,
     )
-    assert settings.database_url == "postgresql+asyncpg://user:password@example.com/daycraft"
+    assert settings.database_url == "postgresql+asyncpg://user:password@example.com/nyx"

@@ -1,6 +1,6 @@
-# Daycraft backend
+# Nyx backend
 
-FastAPI authentication and offline-first multi-device sync for Daycraft. Production uses Python 3.12, async SQLAlchemy 2, asyncpg, and PostgreSQL. Room column maps are stored as opaque JSONB objects; the backend does not define per-entity REST schemas.
+FastAPI authentication and offline-first multi-device sync for Nyx. Production uses Python 3.12, async SQLAlchemy 2, asyncpg, and PostgreSQL. Room column maps are stored as opaque JSONB objects; the backend does not define per-entity REST schemas.
 
 ## Local setup
 
@@ -49,6 +49,8 @@ pytest
 | `ENVIRONMENT` | No | Use `production` in production. Enables HSTS and PostgreSQL validation. |
 | `LOG_LEVEL` | No | `INFO`. Application logs are JSON and omit credentials/entity payloads. |
 | `MAX_REQUEST_BYTES` | No | `1048576`; applies to HTTP request bodies, including chunked bodies. |
+
+Access and refresh JWTs use issuer `nyx` and audience `nyx-api`; the signing algorithm remains `HS256`. Tokens issued with the previous issuer or audience are rejected after the backend cutover, so existing users must authenticate again. Refresh-token rotation and reuse revocation are unchanged.
 
 No CORS middleware or wildcard origins are enabled. The Docker container runs `python -m alembic upgrade head` before starting Uvicorn, so a failed migration prevents startup; `railway.json` checks `/health`. The container runs as a non-root user and expands Railway's `PORT` in its shell-form command.
 

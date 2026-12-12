@@ -35,17 +35,15 @@ fun buildConfigString(value: String): String = buildString {
   append('"')
 }
 
-val cloudApiBaseUrl = cloudValue("API_BASE_URL").ifBlank {
-  "https://daycraft-production-9067a4c5.up.railway.app"
-}
+val cloudApiBaseUrl = cloudValue("API_BASE_URL")
 val cloudGoogleWebClientId = cloudValue("GOOGLE_WEB_CLIENT_ID")
 
 android {
-  namespace = "com.example"
+  namespace = "com.nyx"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.meridian.vktrnx"
+    applicationId = "com.nyx"
     minSdk = 24
     targetSdk = 36
     versionCode = 1

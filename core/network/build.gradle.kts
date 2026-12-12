@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-  namespace = "com.example.core.network"
+  namespace = "com.nyx.core.network"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {

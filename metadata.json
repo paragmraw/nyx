@@ -1,6 +1,6 @@
 {
-  "name": "Daycraft",
-  "description": "Offline-first personal productivity suite uniting tasks, calendar time-blocking, Pomodoro focus timer, habits, Eisenhower Matrix, countdowns and 17 interactive home screen widgets. All data stays on device; intelligence is local and deterministic.",
+  "name": "Nyx",
+  "description": "Offline-first personal productivity suite uniting tasks, calendar time-blocking, Pomodoro focus, habits, Eisenhower Matrix, countdowns and 17 interactive home screen widgets. Data is stored locally on device, with optional account-based cloud sync for supported data across devices; intelligence is local and deterministic.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-  namespace = "com.example.feature.focus"
+  namespace = "com.nyx.feature.focus"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig { minSdk = 24 }

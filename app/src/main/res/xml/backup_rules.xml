@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <!-- Keystore keys are device-bound; restored encrypted tokens would be unusable. -->
-    <exclude domain="sharedpref" path="daycraft_secure_session.xml" />
+    <exclude domain="sharedpref" path="nyx_secure_session.xml" />
     <!-- The legacy app-lock PIN must never leave the device in plaintext Auto Backup. -->
-    <exclude domain="sharedpref" path="daycraft_lock.xml" />
+    <exclude domain="sharedpref" path="nyx_lock.xml" />
 </full-backup-content>

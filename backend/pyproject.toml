@@ -3,9 +3,9 @@ requires = ["setuptools>=75.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "daycraft-backend"
+name = "nyx-backend"
 version = "1.0.0"
-description = "Daycraft authentication and multi-device sync API"
+description = "Nyx authentication and multi-device sync API"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]

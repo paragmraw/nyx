@@ -1,1 +1,1 @@
-"""Daycraft backend application."""
+"""Nyx backend application."""

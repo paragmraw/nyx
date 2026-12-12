@@ -22,7 +22,7 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Daycraft"
+rootProject.name = "Nyx"
 
 include(":app")
 include(":core:domain")

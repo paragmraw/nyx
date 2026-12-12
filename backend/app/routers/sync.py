@@ -16,7 +16,7 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/v1/sync", tags=["sync"])
-logger = logging.getLogger("daycraft.sync")
+logger = logging.getLogger("nyx.sync")
 
 
 def remote_change(row: SyncEntity) -> RemoteChange:

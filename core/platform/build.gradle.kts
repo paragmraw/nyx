@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-  namespace = "com.example.core.platform"
+  namespace = "com.nyx.core.platform"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig { minSdk = 24 }

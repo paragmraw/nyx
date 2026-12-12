@@ -19,7 +19,7 @@ class JsonFormatter(logging.Formatter):
 
 
 def configure_logging(level: str) -> None:
-    logger = logging.getLogger("daycraft")
+    logger = logging.getLogger("nyx")
     logger.setLevel(level.upper())
     logger.propagate = False
     if not logger.handlers:

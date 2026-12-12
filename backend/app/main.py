@@ -17,7 +17,7 @@ from app.routers import auth, sync, ws
 from app.schemas import HealthResponse
 from app.websocket import ConnectionHub
 
-logger = logging.getLogger("daycraft.health")
+logger = logging.getLogger("nyx.health")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,7 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await app.state.database.dispose()
 
     app = FastAPI(
-        title="Daycraft API",
+        title="Nyx API",
         version="1.0.0",
         lifespan=lifespan,
     )

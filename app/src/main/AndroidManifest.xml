@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
-        android:name=".MeridianApplication"
+        android:name=".NyxApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -30,7 +30,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
+        android:theme="@style/Theme.Nyx">
 
         <!-- WorkManager is initialized on demand with the Hilt worker factory. -->
         <provider
@@ -48,7 +48,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.Nyx">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -62,20 +62,20 @@
             android:launchMode="singleInstance"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:theme="@style/Theme.MyApplication" />
+            android:theme="@style/Theme.Nyx" />
 
         <activity
-            android:name="com.example.feature.widgets.WidgetConfigActivity"
+            android:name="com.nyx.feature.widgets.WidgetConfigActivity"
             android:exported="true"
             android:label="@string/widget_config_title"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.Nyx">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
 
         <service
-            android:name="com.example.feature.focus.FocusTimerService"
+            android:name="com.nyx.feature.focus.FocusTimerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
@@ -91,7 +91,7 @@
 
         <!-- 1. Tasks Standard Scrollable List -->
         <receiver
-            android:name="com.example.feature.widgets.TasksStandardListWidgetReceiver"
+            android:name="com.nyx.feature.widgets.TasksStandardListWidgetReceiver"
             android:exported="true"
             android:label="Tasks List">
             <intent-filter>
@@ -104,7 +104,7 @@
 
         <!-- 2. Tasks Compact Minimal -->
         <receiver
-            android:name="com.example.feature.widgets.TasksCompactMinimalWidgetReceiver"
+            android:name="com.nyx.feature.widgets.TasksCompactMinimalWidgetReceiver"
             android:exported="true"
             android:label="Compact Tasks">
             <intent-filter>
@@ -117,7 +117,7 @@
 
         <!-- 3. Tasks Quick-Add & Voice Shortcut -->
         <receiver
-            android:name="com.example.feature.widgets.TasksQuickAddShortcutWidgetReceiver"
+            android:name="com.nyx.feature.widgets.TasksQuickAddShortcutWidgetReceiver"
             android:exported="true"
             android:label="Quick Add">
             <intent-filter>
@@ -130,7 +130,7 @@
 
         <!-- 4. Tasks Completion Statistics -->
         <receiver
-            android:name="com.example.feature.widgets.TasksCompletionStatsWidgetReceiver"
+            android:name="com.nyx.feature.widgets.TasksCompletionStatsWidgetReceiver"
             android:exported="true"
             android:label="Task Stats">
             <intent-filter>
@@ -143,7 +143,7 @@
 
         <!-- 5. Calendar Today Split -->
         <receiver
-            android:name="com.example.feature.widgets.CalendarTodaySplitWidgetReceiver"
+            android:name="com.nyx.feature.widgets.CalendarTodaySplitWidgetReceiver"
             android:exported="true"
             android:label="Today Split">
             <intent-filter>
@@ -156,7 +156,7 @@
 
         <!-- 6. Calendar Daily / 3-Day Timeline -->
         <receiver
-            android:name="com.example.feature.widgets.CalendarTimelineWidgetReceiver"
+            android:name="com.nyx.feature.widgets.CalendarTimelineWidgetReceiver"
             android:exported="true"
             android:label="Timeline">
             <intent-filter>
@@ -169,7 +169,7 @@
 
         <!-- 7. Calendar Weekly -->
         <receiver
-            android:name="com.example.feature.widgets.CalendarWeeklyWidgetReceiver"
+            android:name="com.nyx.feature.widgets.CalendarWeeklyWidgetReceiver"
             android:exported="true"
             android:label="Weekly">
             <intent-filter>
@@ -182,7 +182,7 @@
 
         <!-- 8. Calendar Monthly Grid -->
         <receiver
-            android:name="com.example.feature.widgets.CalendarMonthlyGridWidgetReceiver"
+            android:name="com.nyx.feature.widgets.CalendarMonthlyGridWidgetReceiver"
             android:exported="true"
             android:label="Monthly Grid">
             <intent-filter>
@@ -195,7 +195,7 @@
 
         <!-- 9. Eisenhower Matrix -->
         <receiver
-            android:name="com.example.feature.widgets.EisenhowerMatrixWidgetReceiver"
+            android:name="com.nyx.feature.widgets.EisenhowerMatrixWidgetReceiver"
             android:exported="true"
             android:label="Matrix">
             <intent-filter>
@@ -208,7 +208,7 @@
 
         <!-- 10. Habits Today -->
         <receiver
-            android:name="com.example.feature.widgets.HabitsTodayWidgetReceiver"
+            android:name="com.nyx.feature.widgets.HabitsTodayWidgetReceiver"
             android:exported="true"
             android:label="Today Habits">
             <intent-filter>
@@ -221,7 +221,7 @@
 
         <!-- 11. Habits Weekly -->
         <receiver
-            android:name="com.example.feature.widgets.HabitsWeeklyWidgetReceiver"
+            android:name="com.nyx.feature.widgets.HabitsWeeklyWidgetReceiver"
             android:exported="true"
             android:label="Weekly Habits">
             <intent-filter>
@@ -234,7 +234,7 @@
 
         <!-- 12. Habits Monthly Heatmap -->
         <receiver
-            android:name="com.example.feature.widgets.HabitsMonthlyHeatmapWidgetReceiver"
+            android:name="com.nyx.feature.widgets.HabitsMonthlyHeatmapWidgetReceiver"
             android:exported="true"
             android:label="Habit Heatmap">
             <intent-filter>
@@ -247,7 +247,7 @@
 
         <!-- 13. Focus Live Pomodoro -->
         <receiver
-            android:name="com.example.feature.widgets.FocusLivePomodoroWidgetReceiver"
+            android:name="com.nyx.feature.widgets.FocusLivePomodoroWidgetReceiver"
             android:exported="true"
             android:label="Focus Timer">
             <intent-filter>
@@ -260,7 +260,7 @@
 
         <!-- 14. Focus Today Summary -->
         <receiver
-            android:name="com.example.feature.widgets.FocusTodaySummaryWidgetReceiver"
+            android:name="com.nyx.feature.widgets.FocusTodaySummaryWidgetReceiver"
             android:exported="true"
             android:label="Focus Today">
             <intent-filter>
@@ -273,7 +273,7 @@
 
         <!-- 15. Focus Weekly Distribution -->
         <receiver
-            android:name="com.example.feature.widgets.FocusWeeklyDistributionWidgetReceiver"
+            android:name="com.nyx.feature.widgets.FocusWeeklyDistributionWidgetReceiver"
             android:exported="true"
             android:label="Focus Week">
             <intent-filter>
@@ -286,7 +286,7 @@
 
         <!-- 16. Countdown -->
         <receiver
-            android:name="com.example.feature.widgets.CountdownWidgetReceiver"
+            android:name="com.nyx.feature.widgets.CountdownWidgetReceiver"
             android:exported="true"
             android:label="Countdowns">
             <intent-filter>
@@ -299,7 +299,7 @@
 
         <!-- 17. Quick Actions / Assistant Bar -->
         <receiver
-            android:name="com.example.feature.widgets.QuickActionsBarWidgetReceiver"
+            android:name="com.nyx.feature.widgets.QuickActionsBarWidgetReceiver"
             android:exported="true"
             android:label="Quick Actions">
             <intent-filter>

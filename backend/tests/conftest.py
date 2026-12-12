@@ -1,7 +1,7 @@
 import os
 
 # app.main creates the Uvicorn application at import time. These are test-only values.
-os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./daycraft-import.db")
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./nyx-import.db")
 os.environ.setdefault("JWT_SECRET", "test-import-secret-with-at-least-32-bytes")
 os.environ.setdefault("GOOGLE_CLIENT_IDS", "test-client-id")
 
@@ -50,7 +50,7 @@ def mock_google_verification(monkeypatch: pytest.MonkeyPatch) -> None:
 async def app(tmp_path) -> AsyncIterator:
     settings = Settings(
         environment="test",
-        database_url=f"sqlite+aiosqlite:///{tmp_path / 'daycraft-test.db'}",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'nyx-test.db'}",
         jwt_secret=TEST_JWT_SECRET,
         google_client_ids=GOOGLE_CLIENT_ID,
         access_token_minutes=30,
@@ -77,7 +77,7 @@ def signed_google_token(
     audience: str = GOOGLE_CLIENT_ID,
     issuer: str = "https://accounts.google.com",
     expires_in: int = 300,
-    name: str | None = "Daycraft User",
+    name: str | None = "Nyx User",
     picture: str | None = "https://example.com/avatar.png",
 ) -> str:
     now = int(time.time())

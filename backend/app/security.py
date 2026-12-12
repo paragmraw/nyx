@@ -15,8 +15,8 @@ from jwt.exceptions import PyJWTError
 
 from app.config import Settings
 
-JWT_ISSUER = "daycraft"
-JWT_AUDIENCE = "daycraft-api"
+JWT_ISSUER = "nyx"
+JWT_AUDIENCE = "nyx-api"
 GOOGLE_ISSUERS = frozenset({"accounts.google.com", "https://accounts.google.com"})
 
 
