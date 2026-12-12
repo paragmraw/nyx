@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.designsystem.theme.LocalMeridianColors
@@ -49,14 +50,23 @@ fun MeridianSurfaceCard(
   val semantic = LocalMeridianColors.current
   val baseModifier = modifier
     .clip(shape)
-    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    .then(
+      if (onClick != null) {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+      } else {
+        Modifier
+      }
+    )
 
   Surface(
     modifier = baseModifier,
     shape = shape,
-    color = semantic.surfaceTranslucent,
-    border = BorderStroke(1.dp, semantic.surfaceTranslucentBorder),
-    tonalElevation = if (semantic.isAmoled) 0.dp else 2.dp
+    color = semantic.cardSurface,
+    border = BorderStroke(1.dp, semantic.cardBorder),
+    // Cards previously had no shadow and only a 1px border against a near-identical
+    // background. A soft lift in light theme separates the card from the page.
+    shadowElevation = if (semantic.isDark) 0.dp else 2.dp,
+    tonalElevation = 0.dp
   ) {
     Column(
       modifier = Modifier.padding(contentPadding),
@@ -72,30 +82,24 @@ fun MeridianAmbientBackground(
 ) {
   val semantic = LocalMeridianColors.current
   val backgroundColor = MaterialTheme.colorScheme.background
-  val secondaryTint = MaterialTheme.colorScheme.secondary.copy(alpha = if (semantic.isAmoled) 0.06f else 0.09f)
 
   Box(
     modifier = modifier
       .background(backgroundColor)
       .drawBehind {
         if (!semantic.isAmoled) {
+          // A single soft wash anchored bottom-left. The previous top-right glow sat
+          // behind the app bar and tinted it brown, which read as a rendering fault.
+          val center = Offset(size.width * 0.18f, size.height * 0.92f)
+          val radius = size.maxDimension * 0.6f
           drawCircle(
             brush = Brush.radialGradient(
-              colors = listOf(semantic.accentGlow, Color.Transparent),
-              center = Offset(size.width * 0.85f, size.height * 0.08f),
-              radius = size.maxDimension * 0.55f
+              colors = listOf(semantic.ambientGlow, Color.Transparent),
+              center = center,
+              radius = radius
             ),
-            radius = size.maxDimension * 0.55f,
-            center = Offset(size.width * 0.85f, size.height * 0.08f)
-          )
-          drawCircle(
-            brush = Brush.radialGradient(
-              colors = listOf(secondaryTint, Color.Transparent),
-              center = Offset(size.width * 0.12f, size.height * 0.88f),
-              radius = size.maxDimension * 0.45f
-            ),
-            radius = size.maxDimension * 0.45f,
-            center = Offset(size.width * 0.12f, size.height * 0.88f)
+            radius = radius,
+            center = center
           )
         }
       }
@@ -109,31 +113,36 @@ fun PriorityBadge(
   priority: TaskPriority,
   modifier: Modifier = Modifier
 ) {
+  // "No priority" is the absence of a badge, not a badge saying "NONE".
+  if (priority == TaskPriority.NONE) return
+
   val semantic = LocalMeridianColors.current
-  val (label, color) = when (priority) {
-    TaskPriority.HIGH -> "HIGH" to semantic.priorityHigh
-    TaskPriority.MEDIUM -> "MED" to semantic.priorityMedium
-    TaskPriority.LOW -> "LOW" to semantic.priorityLow
-    TaskPriority.NONE -> "NONE" to semantic.priorityNone
+  val accent = when (priority) {
+    TaskPriority.HIGH -> semantic.priorityHigh
+    TaskPriority.MEDIUM -> semantic.priorityMedium
+    TaskPriority.LOW -> semantic.priorityLow
+    TaskPriority.NONE -> semantic.priorityNone
   }
   Row(
     modifier = modifier
       .clip(RoundedCornerShape(8.dp))
-      .background(color.copy(alpha = 0.14f))
-      .padding(horizontal = 8.dp, vertical = 4.dp),
+      .background(accent.copy(alpha = 0.12f))
+      .padding(horizontal = 8.dp, vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(5.dp)
   ) {
+    // Colour is carried by the dot; the label uses an on-surface tone so it stays
+    // legible. The previous accent-on-accent-wash pairing measured ~2.1:1 (amber).
     Box(
       modifier = Modifier
         .size(6.dp)
         .clip(CircleShape)
-        .background(color)
+        .background(accent)
     )
     Text(
-      text = label,
+      text = priority.displayName,
       style = MaterialTheme.typography.labelSmall,
-      color = color
+      color = MaterialTheme.colorScheme.onSurfaceVariant
     )
   }
 }

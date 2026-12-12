@@ -17,6 +17,7 @@ import com.example.core.domain.model.WidgetConfig
 import com.example.core.domain.model.WidgetThemeMode
 import com.example.core.domain.model.WidgetType
 import com.example.core.domain.repository.WidgetRefreshNotifier
+import com.example.core.domain.scheduling.AlarmScheduling
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -38,6 +39,12 @@ class ExampleRobolectricTest {
     override fun notifyDataChanged(scope: String) {
       refreshEvents.add(scope)
     }
+  }
+
+  private val fakeAlarmScheduling = object : AlarmScheduling {
+    override suspend fun scheduleTaskReminders(task: TaskItem) = Unit
+    override suspend fun cancelReminders(reminderIds: Collection<String>) = Unit
+    override suspend fun reconcileAll() = Unit
   }
 
   @Before
@@ -63,7 +70,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun `room repository persists tasks, triggers widget refresh, and supports FTS search`() = runBlocking {
-    val taskRepo = TaskRepositoryImpl(db.taskDao(), RecurrenceCalculator(), fakeNotifier)
+    val taskRepo = TaskRepositoryImpl(db.taskDao(), RecurrenceCalculator(), fakeNotifier, fakeAlarmScheduling)
     val task = TaskItem(
       id = "task-1",
       title = "Architect offline sync engine",
@@ -104,7 +111,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun `backup repository exports JSON, CSV, iCal and restores JSON round-trip`() = runBlocking {
-    val taskRepo = TaskRepositoryImpl(db.taskDao(), RecurrenceCalculator(), fakeNotifier)
+    val taskRepo = TaskRepositoryImpl(db.taskDao(), RecurrenceCalculator(), fakeNotifier, fakeAlarmScheduling)
     val habitRepo = HabitRepositoryImpl(db.habitDao(), fakeNotifier)
     val focusRepo = FocusRepositoryImpl(db.focusDao(), fakeNotifier)
     val countdownRepo = CountdownRepositoryImpl(db.countdownDao(), fakeNotifier)

@@ -2,18 +2,20 @@
 .gradle
 .kotlin
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
 .DS_Store
-/build
 /captures
 .externalNativeBuild
 .cxx
 local.properties
 .env
-debug.keystore
 .android-preview/
+
+# Build output — every module, not just the root and :app
+**/build/
+
+# IDE state (the shared project files in .idea/ are tracked selectively)
+.idea/
+
+# Signing material must never enter version control
+*.jks
+*.keystore

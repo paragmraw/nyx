@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,10 +18,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -218,13 +220,29 @@ fun MatrixFeatureRoute(
       onDismissRequest = { addTargetQuadrant = null },
       title = { Text("Add to ${target.title}") },
       text = {
-        OutlinedTextField(
-          value = title,
-          onValueChange = { title = it },
-          label = { Text("Task title (auto-applies priority & due date)") },
-          singleLine = true,
-          modifier = Modifier.testTag("matrix_quick_add_input")
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("Task title") },
+            singleLine = true,
+            modifier = Modifier.testTag("matrix_quick_add_input")
+          )
+          // Make the invisible auto-assign rules visible before the user commits.
+          val effects = buildList {
+            target.autoAssignPriority?.let { add("${it.displayName} priority") }
+            target.autoAssignDueOffsetDays?.let { days ->
+              add(if (days == 1) "due in 1 day" else "due in $days days")
+            }
+          }
+          if (effects.isNotEmpty()) {
+            Text(
+              text = "Will set " + effects.joinToString(" · "),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+        }
       },
       confirmButton = {
         TextButton(onClick = {
@@ -276,8 +294,9 @@ private fun QuadrantCard(
   modifier: Modifier = Modifier
 ) {
   MeridianSurfaceCard(
+    // Capped so the 2x2 grid still fits on a phone without scrolling.
     modifier = modifier
-      .height(260.dp)
+      .heightIn(min = 190.dp, max = 270.dp)
       .testTag("matrix_quadrant_${quadrant.quadrant.position}"),
     contentPadding = PaddingValues(10.dp)
   ) {
@@ -288,14 +307,35 @@ private fun QuadrantCard(
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
         Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(accent))
-        Text(quadrant.title, style = MaterialTheme.typography.titleSmall, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(quadrant.title, style = MaterialTheme.typography.titleSmall, color = accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
       }
       Row {
-        IconButton(onClick = onEditRuleClick, modifier = Modifier.size(28.dp)) {
-          Icon(Icons.Outlined.Edit, contentDescription = "Edit quadrant rule", modifier = Modifier.size(16.dp))
-        }
-        IconButton(onClick = onAddClick, modifier = Modifier.size(28.dp)) {
-          Icon(Icons.Rounded.Add, contentDescription = "Add task to quadrant", modifier = Modifier.size(18.dp))
+        var showHeaderMenu by remember { mutableStateOf(false) }
+        Box {
+          IconButton(onClick = { showHeaderMenu = true }, modifier = Modifier.size(48.dp)) {
+            Icon(
+              Icons.Rounded.MoreVert,
+              contentDescription = "${quadrant.title} options",
+              modifier = Modifier.size(20.dp),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+          DropdownMenu(expanded = showHeaderMenu, onDismissRequest = { showHeaderMenu = false }) {
+            DropdownMenuItem(
+              text = { Text("Add task") },
+              onClick = {
+                showHeaderMenu = false
+                onAddClick()
+              }
+            )
+            DropdownMenuItem(
+              text = { Text("Edit quadrant rule") },
+              onClick = {
+                showHeaderMenu = false
+                onEditRuleClick()
+              }
+            )
+          }
         }
       }
     }
@@ -312,17 +352,35 @@ private fun QuadrantCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Checkbox(
-              checked = false,
-              onCheckedChange = { onCompleteTask(task.id) },
-              modifier = Modifier.size(28.dp)
-            )
-            TextButton(
-              onClick = { showMoveMenu = true },
-              contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-              modifier = Modifier.weight(1f)
+            // A real actionable control instead of a checkbox that could never be checked.
+            IconButton(
+              onClick = { onCompleteTask(task.id) },
+              modifier = Modifier.size(48.dp).testTag("matrix_complete_${task.id}")
             ) {
-              Text(task.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Icon(
+                imageVector = Icons.Outlined.CheckCircleOutline,
+                contentDescription = "Complete ${task.title}",
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+            Text(
+              text = task.title,
+              style = MaterialTheme.typography.bodySmall,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+            IconButton(
+              onClick = { showMoveMenu = true },
+              modifier = Modifier.size(48.dp)
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Move ${task.title} to another quadrant",
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+              )
             }
             DropdownMenu(expanded = showMoveMenu, onDismissRequest = { showMoveMenu = false }) {
               allQuadrants.filter { it.id != quadrant.id }.forEach { dest ->
@@ -336,6 +394,14 @@ private fun QuadrantCard(
               }
             }
           }
+        }
+        if (tasks.size > 5) {
+          Text(
+            text = "+${tasks.size - 5} more",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+          )
         }
       }
     }

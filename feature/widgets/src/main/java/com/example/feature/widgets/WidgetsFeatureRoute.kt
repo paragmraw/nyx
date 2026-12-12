@@ -5,11 +5,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Icon
@@ -19,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -27,9 +37,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.example.core.database.dao.WidgetConfigDao
+import com.example.core.designsystem.components.MeridianEmptyState
 import com.example.core.designsystem.components.MeridianSectionHeader
 import com.example.core.designsystem.components.MeridianSurfaceCard
-import com.example.core.designsystem.theme.MeridianMonoFont
+import com.example.core.domain.model.WidgetGroup
 import com.example.core.domain.model.WidgetType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,6 +58,15 @@ class WidgetCatalogViewModel @Inject constructor(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 }
 
+private fun groupIcon(group: WidgetGroup): ImageVector = when (group) {
+  WidgetGroup.TASKS -> Icons.Outlined.CheckCircle
+  WidgetGroup.CALENDAR -> Icons.Outlined.CalendarMonth
+  WidgetGroup.HABITS -> Icons.Outlined.LocalFireDepartment
+  WidgetGroup.FOCUS -> Icons.Outlined.Timer
+  WidgetGroup.COUNTDOWN -> Icons.Outlined.HourglassTop
+  WidgetGroup.QUICK_ACTIONS -> Icons.Outlined.Widgets
+}
+
 @Composable
 fun WidgetsFeatureRoute(
   modifier: Modifier = Modifier,
@@ -56,60 +76,93 @@ fun WidgetsFeatureRoute(
   val context = LocalContext.current
 
   LazyColumn(
-    modifier = modifier.fillMaxSize(),
+    modifier = modifier
+      .fillMaxSize()
+      .wrapContentWidth(Alignment.CenterHorizontally)
+      .widthIn(max = 640.dp),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     item {
       MeridianSectionHeader(
-        title = "Daycraft Home Screen Widgets",
-        subtitle = "All 17 Jetpack Glance widgets ready • $configuredCount customized"
+        title = "Widgets",
+        subtitle = if (configuredCount == 0) {
+          "Add Daycraft to your home screen"
+        } else {
+          "$configuredCount customised"
+        }
       )
     }
 
-    itemsIndexed(WidgetType.entries) { index, widgetType ->
-      MeridianSurfaceCard(
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("widget_catalog_item_${widgetType.name.lowercase()}"),
-        onClick = {
-          context.startActivity(
-            Intent(context, WidgetConfigActivity::class.java).apply {
-              putExtra("widget_type", widgetType.name)
-            }
+    if (configuredCount == 0) {
+      item {
+        MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+          MeridianEmptyState(
+            icon = Icons.Outlined.Widgets,
+            title = "Nothing added yet",
+            subtitle = "Pick a widget below to see its options, then add it from your home screen."
           )
         }
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f)
-          ) {
-            Icon(Icons.Outlined.Widgets, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Column {
-              Text(
-                text = widgetType.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.titleMedium
-              )
-              Text(
-                text = "Tap to customize Opacity (0–100%), Theme, Font & Filter",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+      }
+    }
+
+    // Grouped by the feature each widget belongs to, so the list has structure
+    // and each row carries a description of what it actually shows.
+    WidgetGroup.entries.forEach { group ->
+      val widgets = WidgetType.entries.filter { it.group == group }
+      if (widgets.isNotEmpty()) {
+        item {
+          Spacer(Modifier.height(4.dp))
+          Text(
+            text = group.displayName,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary
+          )
+        }
+        items(widgets.size) { index ->
+          val widgetType = widgets[index]
+          MeridianSurfaceCard(
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("widget_catalog_item_${widgetType.name.lowercase()}"),
+            onClick = {
+              context.startActivity(
+                Intent(context, WidgetConfigActivity::class.java).apply {
+                  putExtra("widget_type", widgetType.name)
+                }
               )
             }
-          }
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-              text = "#${(index + 1).toString().padStart(2, '0')}",
-              style = MaterialTheme.typography.labelLarge.copy(fontFamily = MeridianMonoFont),
-              color = MaterialTheme.colorScheme.primary
-            )
-            Icon(Icons.Outlined.Tune, contentDescription = "Configure widget", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+              ) {
+                Icon(
+                  imageVector = groupIcon(group),
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                  Text(text = widgetType.displayName, style = MaterialTheme.typography.titleMedium)
+                  Text(
+                    text = widgetType.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                  )
+                }
+              }
+              Icon(
+                Icons.Outlined.Tune,
+                contentDescription = "Customise",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
           }
         }
       }

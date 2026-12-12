@@ -196,9 +196,6 @@ interface TaskDao {
   @Query("SELECT * FROM task_reminders WHERE isEnabled = 1 AND triggerAtMillis IS NOT NULL")
   fun observeActiveTimedReminders(): Flow<List<TaskReminderEntity>>
 
-  @Query("SELECT * FROM task_reminders WHERE isEnabled = 1 AND geofenceLatitude IS NOT NULL")
-  fun observeActiveGeofenceReminders(): Flow<List<TaskReminderEntity>>
-
   @Upsert
   suspend fun upsertReminders(reminders: List<TaskReminderEntity>)
 

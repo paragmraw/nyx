@@ -13,12 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- Voice Capture, Location-Based Geofence Reminders, Calendar Sync, Biometric Lock -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Device calendar import & biometric app lock -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
@@ -75,10 +71,6 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
-
-        <receiver
-            android:name=".system.GeofenceBroadcastReceiver"
-            android:exported="false" />
 
         <!-- ==================== 17 JETPACK GLANCE WIDGET PROVIDERS ==================== -->
 

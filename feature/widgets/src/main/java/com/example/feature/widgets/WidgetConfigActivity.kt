@@ -124,13 +124,13 @@ class WidgetConfigActivity : ComponentActivity() {
                     .padding(14.dp)
                 ) {
                   Text(
-                    text = config.widgetType.name.replace('_', ' '),
+                    text = config.widgetType.displayName,
                     color = resolved.textColor,
                     style = MaterialTheme.typography.titleMedium
                   )
                   Spacer(Modifier.height(6.dp))
                   Text(
-                    text = "Opacity ${(config.backgroundOpacity * 100).toInt()}% • ${config.fontScale.name} • ${config.density.name}",
+                    text = "Opacity ${(config.backgroundOpacity * 100).toInt()}% • ${config.fontScale.displayName} • ${config.density.displayName}",
                     color = resolved.mutedTextColor,
                     style = MaterialTheme.typography.bodySmall
                   )
@@ -148,7 +148,7 @@ class WidgetConfigActivity : ComponentActivity() {
                     FilterChip(
                       selected = config.themeMode == mode,
                       onClick = { config = config.copy(themeMode = mode) },
-                      label = { Text(mode.name.replace('_', ' ')) }
+                      label = { Text(mode.displayName) }
                     )
                   }
                 }
@@ -175,13 +175,13 @@ class WidgetConfigActivity : ComponentActivity() {
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   WidgetFontScale.entries.forEach { fs ->
-                    FilterChip(selected = config.fontScale == fs, onClick = { config = config.copy(fontScale = fs) }, label = { Text(fs.name) })
+                    FilterChip(selected = config.fontScale == fs, onClick = { config = config.copy(fontScale = fs) }, label = { Text(fs.displayName) })
                   }
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   WidgetDensity.entries.forEach { d ->
-                    FilterChip(selected = config.density == d, onClick = { config = config.copy(density = d) }, label = { Text(d.name) })
+                    FilterChip(selected = config.density == d, onClick = { config = config.copy(density = d) }, label = { Text(d.displayName) })
                   }
                 }
               }
@@ -197,14 +197,14 @@ class WidgetConfigActivity : ComponentActivity() {
                     FilterChip(
                       selected = config.sourceKind == WidgetDataSourceKind.SMART_LIST && config.sourceId == sl.name,
                       onClick = { config = config.copy(sourceKind = WidgetDataSourceKind.SMART_LIST, sourceId = sl.name) },
-                      label = { Text(sl.name.replace('_', ' ')) }
+                      label = { Text(sl.displayName) }
                     )
                   }
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                   WidgetSortBy.entries.forEach { s ->
-                    FilterChip(selected = config.sortBy == s, onClick = { config = config.copy(sortBy = s) }, label = { Text(s.name.replace('_', ' ')) })
+                    FilterChip(selected = config.sortBy == s, onClick = { config = config.copy(sortBy = s) }, label = { Text(s.displayName) })
                   }
                 }
                 Spacer(Modifier.height(8.dp))

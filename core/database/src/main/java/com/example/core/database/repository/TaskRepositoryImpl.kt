@@ -22,6 +22,7 @@ import com.example.core.domain.model.TaskStatus
 import com.example.core.domain.model.TaskTemplate
 import com.example.core.domain.repository.TaskRepository
 import com.example.core.domain.repository.WidgetRefreshNotifier
+import com.example.core.domain.scheduling.AlarmScheduling
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -33,7 +34,8 @@ import javax.inject.Singleton
 class TaskRepositoryImpl @Inject constructor(
   private val taskDao: TaskDao,
   private val recurrenceCalculator: RecurrenceCalculator,
-  private val widgetRefreshNotifier: WidgetRefreshNotifier
+  private val widgetRefreshNotifier: WidgetRefreshNotifier,
+  private val alarmScheduling: AlarmScheduling
 ) : TaskRepository {
 
   override fun observeFolders(): Flow<List<Folder>> =
@@ -184,6 +186,9 @@ class TaskRepositoryImpl @Inject constructor(
       )
     }
 
+    // Arm the OS alarms for the reminders that were just persisted.
+    alarmScheduling.scheduleTaskReminders(updated)
+
     widgetRefreshNotifier.notifyDataChanged("TASKS")
   }
 
@@ -192,6 +197,12 @@ class TaskRepositoryImpl @Inject constructor(
     val existing = taskDao.observeTaskById(taskId).firstOrNull()?.toDomain()
     val completedAt = if (status == TaskStatus.COMPLETED) now else null
     taskDao.updateTasksStatus(listOf(taskId), status, completedAt, now)
+
+    // A completed or trashed task must stop ringing.
+    if (status == TaskStatus.COMPLETED || status == TaskStatus.TRASHED) {
+      val reminderIds = existing?.reminders.orEmpty().map { it.id }
+      if (reminderIds.isNotEmpty()) alarmScheduling.cancelReminders(reminderIds)
+    }
 
     // Spawn next recurring occurrence automatically when completing a recurring task
     if (status == TaskStatus.COMPLETED && existing?.recurrenceRule != null) {
@@ -234,6 +245,8 @@ class TaskRepositoryImpl @Inject constructor(
   }
 
   override suspend fun deleteTaskPermanently(taskId: String) {
+    val reminderIds = taskDao.observeTaskById(taskId).firstOrNull()?.toDomain()?.reminders.orEmpty().map { it.id }
+    if (reminderIds.isNotEmpty()) alarmScheduling.cancelReminders(reminderIds)
     taskDao.deleteTaskPermanently(taskId)
     widgetRefreshNotifier.notifyDataChanged("TASKS")
   }

@@ -250,7 +250,7 @@ class FocusTimerService : Service() {
       .setContentText(
         buildString {
           append(st.linkedTaskTitle.ifBlank { st.mode.name })
-          if (st.soundscape != AmbientSoundscape.NONE) append(" • ${st.soundscape.name.replace('_', ' ')}")
+          if (st.soundscape != AmbientSoundscape.NONE) append(" • ${st.soundscape.displayName}")
         }
       )
       .setOngoing(true)

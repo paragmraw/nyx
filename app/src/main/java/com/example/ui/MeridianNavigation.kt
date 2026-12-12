@@ -1,0 +1,135 @@
+package com.example.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.feature.calendar.CalendarFeatureRoute
+import com.example.feature.matrix.MatrixFeatureRoute
+import com.example.feature.tasks.TasksFeatureRoute
+import com.example.navigation.AnalyticsRoute
+import com.example.navigation.AssistantRoute
+import com.example.navigation.CountdownRoute
+import com.example.navigation.FocusRoute
+import com.example.navigation.HabitsRoute
+import com.example.navigation.PlanRoute
+import com.example.navigation.SettingsRoute
+import com.example.navigation.WidgetsRoute
+
+/**
+ * The three lenses over the task collection. Calendar and Matrix are views of the same
+ * data as the task list, so they live inside one "Plan" destination instead of each
+ * taking a top-level nav slot.
+ */
+internal enum class PlanView(val label: String, val icon: ImageVector) {
+  TASKS("Tasks", Icons.Outlined.CheckCircle),
+  CALENDAR("Calendar", Icons.Outlined.CalendarMonth),
+  MATRIX("Matrix", Icons.Outlined.GridView)
+}
+
+internal data class PrimaryTabMeta(
+  val label: String,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val route: Any,
+  val testTag: String
+)
+
+internal val primaryTabs = listOf(
+  PrimaryTabMeta("Plan", Icons.Filled.CheckCircle, Icons.Outlined.CheckCircle, PlanRoute, "bottom_tab_plan"),
+  PrimaryTabMeta("Focus", Icons.Filled.Timer, Icons.Outlined.Timer, FocusRoute, "bottom_tab_focus"),
+  PrimaryTabMeta(
+    "Habits",
+    Icons.Filled.LocalFireDepartment,
+    Icons.Outlined.LocalFireDepartment,
+    HabitsRoute,
+    "bottom_tab_habits"
+  )
+)
+
+/** Utilities that used to be four unlabeled app-bar icons. */
+internal data class OverflowEntry(
+  val label: String,
+  val icon: ImageVector,
+  val route: Any,
+  val testTag: String
+)
+
+internal val overflowEntries = listOf(
+  OverflowEntry("Countdowns", Icons.Outlined.HourglassTop, CountdownRoute, "overflow_countdown"),
+  OverflowEntry("Insights", Icons.Outlined.Analytics, AnalyticsRoute, "overflow_analytics"),
+  OverflowEntry("Assistant", Icons.Outlined.AutoAwesome, AssistantRoute, "overflow_assistant"),
+  OverflowEntry("Widgets", Icons.Outlined.Widgets, WidgetsRoute, "overflow_widgets"),
+  OverflowEntry("Settings", Icons.Outlined.Settings, SettingsRoute, "overflow_settings")
+)
+
+/**
+ * One destination that holds the three lenses over the task collection.
+ * Switching views does not create new nav destinations, so the back stack stays shallow.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PlanScreen(
+  selectedView: PlanView,
+  onSelectView: (PlanView) -> Unit,
+  pendingOpenTaskId: String?,
+  onPendingTaskHandled: () -> Unit,
+  onLaunchFocusForTask: (String) -> Unit
+) {
+  Column(modifier = Modifier.fillMaxSize()) {
+    LazyRow(
+      modifier = Modifier.fillMaxWidth(),
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      items(PlanView.entries.toList()) { view ->
+        FilterChip(
+          selected = view == selectedView,
+          onClick = { onSelectView(view) },
+          label = { Text(view.label) },
+          leadingIcon = {
+            Icon(view.icon, contentDescription = null, modifier = Modifier.padding(0.dp))
+          },
+          modifier = Modifier.testTag("plan_view_${view.name.lowercase()}")
+        )
+      }
+    }
+
+    when (selectedView) {
+      PlanView.TASKS -> TasksFeatureRoute(
+        onLaunchFocusForTask = onLaunchFocusForTask,
+        initialTaskId = pendingOpenTaskId,
+        onInitialTaskHandled = onPendingTaskHandled
+      )
+      PlanView.CALENDAR -> CalendarFeatureRoute()
+      PlanView.MATRIX -> MatrixFeatureRoute()
+    }
+  }
+}

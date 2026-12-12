@@ -3,22 +3,22 @@ package com.example.core.domain.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class BooleanOperator {
-  AND,
-  OR
+enum class BooleanOperator(val displayName: String) {
+  AND("Match all"),
+  OR("Match any")
 }
 
 @Serializable
-enum class FilterDateScope {
-  ANY,
-  TODAY,
-  TOMORROW,
-  NEXT_7_DAYS,
-  OVERDUE,
-  NO_DATE,
-  THIS_WEEK,
-  THIS_MONTH,
-  CUSTOM_RANGE
+enum class FilterDateScope(val displayName: String) {
+  ANY("Any date"),
+  TODAY("Today"),
+  TOMORROW("Tomorrow"),
+  NEXT_7_DAYS("Next 7 days"),
+  OVERDUE("Overdue"),
+  NO_DATE("No date"),
+  THIS_WEEK("This week"),
+  THIS_MONTH("This month"),
+  CUSTOM_RANGE("Custom range")
 }
 
 @Serializable

@@ -98,187 +98,6 @@ import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
-data class CalendarUiState(
-  val viewMode: CalendarViewMode = CalendarViewMode.MONTHLY,
-  val selectedDateMillis: Long = FilterEvaluator.startOfDay(System.currentTimeMillis()),
-  val tasks: List<TaskItem> = emptyList(),
-  val unscheduledTasks: List<TaskItem> = emptyList(),
-  val habits: List<Habit> = emptyList(),
-  val countdowns: List<CountdownItem> = emptyList(),
-  val externalEvents: List<ExternalCalendarEvent> = emptyList(),
-  val syncedAccountCount: Int = 0,
-  val syncBanner: String? = null
-)
-
-@HiltViewModel
-class CalendarViewModel @Inject constructor(
-  private val taskRepository: TaskRepository,
-  private val habitRepository: HabitRepository,
-  private val countdownRepository: CountdownRepository,
-  private val calendarRepository: CalendarRepository
-) : ViewModel() {
-
-  private val _viewMode = MutableStateFlow(CalendarViewMode.MONTHLY)
-  private val _selectedDateMillis = MutableStateFlow(FilterEvaluator.startOfDay(System.currentTimeMillis()))
-  private val _syncBanner = MutableStateFlow<String?>(null)
-
-  private val coreDataFlow = combine(
-    taskRepository.observeSmartList(SmartListType.ALL, System.currentTimeMillis()),
-    habitRepository.observeActiveHabits(),
-    countdownRepository.observeCountdowns(),
-    calendarRepository.observeExternalEvents(0L, Long.MAX_VALUE),
-    calendarRepository.observeExternalAccounts()
-  ) { tasks, habits, countdowns, extEvents, accounts ->
-    CalBundle(tasks, habits, countdowns, extEvents, accounts.size)
-  }
-
-  val uiState: StateFlow<CalendarUiState> = combine(
-    _viewMode,
-    _selectedDateMillis,
-    coreDataFlow,
-    _syncBanner
-  ) { mode, selectedDate, bundle, banner ->
-    CalendarUiState(
-      viewMode = mode,
-      selectedDateMillis = selectedDate,
-      tasks = bundle.tasks.filter { !it.isNote },
-      unscheduledTasks = bundle.tasks.filter { !it.isNote && (it.dueMillis == null || it.isAllDay) },
-      habits = bundle.habits.filter { it.showInCalendar },
-      countdowns = bundle.countdowns.filter { it.showInCalendar },
-      externalEvents = bundle.extEvents,
-      syncedAccountCount = bundle.accountCount,
-      syncBanner = banner
-    )
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarUiState())
-
-  fun setViewMode(mode: CalendarViewMode) { _viewMode.value = mode }
-  fun selectDate(dayStartMillis: Long) { _selectedDateMillis.value = FilterEvaluator.startOfDay(dayStartMillis) }
-
-  fun shiftPeriod(delta: Int) {
-    val cal = Calendar.getInstance().apply { timeInMillis = _selectedDateMillis.value }
-    when (_viewMode.value) {
-      CalendarViewMode.MONTHLY -> cal.add(Calendar.MONTH, delta)
-      CalendarViewMode.WEEKLY -> cal.add(Calendar.WEEK_OF_YEAR, delta)
-      CalendarViewMode.MULTI_DAY -> cal.add(Calendar.DAY_OF_YEAR, delta * 3)
-      CalendarViewMode.YEARLY -> cal.add(Calendar.YEAR, delta)
-      else -> cal.add(Calendar.DAY_OF_YEAR, delta)
-    }
-    _selectedDateMillis.value = FilterEvaluator.startOfDay(cal.timeInMillis)
-  }
-
-  fun timeBlockTask(task: TaskItem, dayStartMillis: Long, hourOfDay: Int, durationMinutes: Int) {
-    viewModelScope.launch {
-      val cal = Calendar.getInstance().apply {
-        timeInMillis = dayStartMillis
-        set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-      }
-      val start = cal.timeInMillis
-      val end = start + durationMinutes * 60_000L
-      taskRepository.upsertTask(
-        task.copy(
-          startMillis = start,
-          dueMillis = end,
-          durationMinutes = durationMinutes,
-          isAllDay = false
-        )
-      )
-    }
-  }
-
-  fun adjustTaskDuration(task: TaskItem, deltaMinutes: Int) {
-    val currentDur = task.durationMinutes ?: 30
-    val nextDur = (currentDur + deltaMinutes).coerceIn(15, 480)
-    val start = task.startMillis ?: task.dueMillis ?: return
-    viewModelScope.launch {
-      taskRepository.upsertTask(
-        task.copy(
-          durationMinutes = nextDur,
-          dueMillis = start + nextDur * 60_000L,
-          isAllDay = false
-        )
-      )
-    }
-  }
-
-  fun syncFromAndroidCalendarProvider(context: Context) {
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-      _syncBanner.value = "Calendar permission required to sync device calendars"
-      return
-    }
-    viewModelScope.launch {
-      val syncedCount = withContext(Dispatchers.IO) {
-        val accountId = "android_local_calendar"
-        calendarRepository.upsertAccount(
-          ExternalCalendarAccount(
-            id = accountId,
-            providerType = CalendarProviderType.LOCAL_ANDROID_PROVIDER,
-            displayName = "Device Calendars",
-            accountIdentifier = "android_provider",
-            lastSyncedMillis = System.currentTimeMillis()
-          )
-        )
-        val now = System.currentTimeMillis()
-        val windowStart = now - 30L * 86_400_000L
-        val windowEnd = now + 90L * 86_400_000L
-        val imported = mutableListOf<ExternalCalendarEvent>()
-        val projection = arrayOf(
-          CalendarContract.Events._ID,
-          CalendarContract.Events.TITLE,
-          CalendarContract.Events.DESCRIPTION,
-          CalendarContract.Events.EVENT_LOCATION,
-          CalendarContract.Events.DTSTART,
-          CalendarContract.Events.DTEND,
-          CalendarContract.Events.ALL_DAY
-        )
-        runCatching {
-          context.contentResolver.query(
-            CalendarContract.Events.CONTENT_URI,
-            projection,
-            "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?",
-            arrayOf(windowStart.toString(), windowEnd.toString()),
-            "${CalendarContract.Events.DTSTART} ASC"
-          )?.use { cursor ->
-            while (cursor.moveToNext() && imported.size < 150) {
-              val extId = cursor.getString(0) ?: UUID.randomUUID().toString()
-              val title = cursor.getString(1) ?: "(No title)"
-              val desc = cursor.getString(2).orEmpty()
-              val loc = cursor.getString(3).orEmpty()
-              val start = cursor.getLong(4)
-              val end = cursor.getLong(5).takeIf { it > start } ?: (start + 3_600_000L)
-              val allDay = cursor.getInt(6) == 1
-              imported.add(
-                ExternalCalendarEvent(
-                  id = "ext_$extId",
-                  accountId = accountId,
-                  externalEventId = extId,
-                  title = title,
-                  description = desc,
-                  location = loc,
-                  startMillis = start,
-                  endMillis = end,
-                  isAllDay = allDay
-                )
-              )
-            }
-          }
-        }
-        if (imported.isNotEmpty()) calendarRepository.upsertEvents(imported)
-        imported.size
-      }
-      _syncBanner.value = "Synced $syncedCount events from device calendars"
-    }
-  }
-
-  private data class CalBundle(
-    val tasks: List<TaskItem>,
-    val habits: List<Habit>,
-    val countdowns: List<CountdownItem>,
-    val extEvents: List<ExternalCalendarEvent>,
-    val accountCount: Int
-  )
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -317,7 +136,7 @@ fun CalendarFeatureRoute(
         FilterChip(
           selected = state.viewMode == mode,
           onClick = { viewModel.setViewMode(mode) },
-          label = { Text(mode.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }) },
+          label = { Text(mode.displayName) },
           modifier = Modifier.testTag("calendar_mode_${mode.name.lowercase()}")
         )
       }
@@ -498,7 +317,7 @@ fun CalendarFeatureRoute(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Text(task.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                Text("Schedule →", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text("Schedule â†’", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
               }
             }
           }
@@ -691,11 +510,11 @@ private fun MultiDayColumnsView(
         Text(fmt.format(Date(dayStart)), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(8.dp))
         colTasks.forEach { t ->
-          Text("• ${t.title}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+          Text("â€¢ ${t.title}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
           Spacer(Modifier.height(4.dp))
         }
         colEvents.forEach { e ->
-          Text("◦ ${e.title}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = 2)
+          Text("â—¦ ${e.title}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = 2)
           Spacer(Modifier.height(4.dp))
         }
         if (colTasks.isEmpty() && colEvents.isEmpty()) {

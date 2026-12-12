@@ -15,21 +15,28 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.MainActivity
 import com.example.R
+import com.example.core.database.dao.TaskDao
 import com.example.core.domain.model.TaskItem
 import com.example.core.domain.model.TaskReminder
+import com.example.core.domain.model.TaskStatus
+import com.example.core.domain.scheduling.AlarmScheduling
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.firstOrNull
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class ReminderScheduler @Inject constructor(
-  @ApplicationContext private val context: Context
-) {
+  @ApplicationContext private val context: Context,
+  private val taskDao: TaskDao
+) : AlarmScheduling {
   private val alarmManager: AlarmManager
     get() = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-  fun scheduleTaskReminders(task: TaskItem) {
+  override suspend fun scheduleTaskReminders(task: TaskItem) {
+    // Re-arming must be idempotent: drop alarms left over from a previous edit first.
+    task.reminders.forEach { cancelReminder(it.id) }
     task.reminders.filter { it.isEnabled }.take(5).forEach { reminder ->
       val triggerAt = resolveTriggerMillis(task, reminder) ?: return@forEach
       if (triggerAt > System.currentTimeMillis() - 5_000L) {
@@ -96,6 +103,33 @@ class ReminderScheduler @Inject constructor(
     if (pendingIntent != null) {
       alarmManager.cancel(pendingIntent)
       pendingIntent.cancel()
+    }
+  }
+
+  override suspend fun cancelReminders(reminderIds: Collection<String>) {
+    reminderIds.forEach { cancelReminder(it) }
+  }
+
+  /**
+   * Re-arms every enabled reminder still in the future. Runs on each process start so
+   * reminders created before this scheduler was wired, or lost to a reboot, still fire.
+   */
+  override suspend fun reconcileAll() {
+    val now = System.currentTimeMillis()
+    taskDao.observeActiveTimedReminders().firstOrNull().orEmpty().forEach { reminder ->
+      val trigger = reminder.triggerAtMillis ?: return@forEach
+      if (trigger <= now) return@forEach
+      val task = taskDao.observeTaskById(reminder.taskId).firstOrNull()?.task ?: return@forEach
+      if (task.status != TaskStatus.ACTIVE) return@forEach
+      scheduleExactAlarm(
+        reminderId = reminder.id,
+        taskId = task.id,
+        taskTitle = task.title,
+        triggerAtMillis = trigger,
+        isConstantNagging = reminder.isConstantNagging,
+        naggingIntervalMinutes = reminder.naggingIntervalMinutes.coerceAtLeast(1),
+        isFullScreenAlarm = reminder.isFullScreenAlarm
+      )
     }
   }
 

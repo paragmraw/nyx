@@ -30,6 +30,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.example.core.domain.engine.FilterEvaluator
+import com.example.core.domain.model.SmartListType
 import com.example.core.domain.model.TaskPriority
 import com.example.core.domain.model.TaskStatus
 import com.example.core.domain.model.WidgetType
@@ -59,7 +60,7 @@ class TasksStandardListWidget : GlanceAppWidget() {
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            text = "Daycraft • ${config.sourceId.replace('_', ' ')}",
+            text = "Daycraft • ${SmartListType.entries.firstOrNull { it.name == config.sourceId }?.displayName ?: "Tasks"}",
             style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold),
             modifier = GlanceModifier.defaultWeight().clickable(deepLinkAppAction(context, "TASKS"))
           )

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,8 +24,11 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -132,9 +136,12 @@ fun CountdownFeatureRoute(
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = Color.Transparent,
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
     floatingActionButton = {
       FloatingActionButton(
         onClick = { showCreateDialog = true },
+        containerColor = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
         modifier = Modifier.testTag("countdown_add_fab")
       ) { Icon(Icons.Rounded.Add, contentDescription = "Add countdown") }
     }
@@ -149,8 +156,8 @@ fun CountdownFeatureRoute(
           MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
             MeridianEmptyState(
               icon = Icons.Outlined.HourglassTop,
-              title = "Track Milestones & Anniversaries",
-              subtitle = "Create countdowns or count-up anniversaries with custom cover photos. Tap any counter to cycle Days, Weeks, Months, or Years.",
+              title = "Track what matters",
+              subtitle = "Count down to events, or count up from anniversaries.",
               actionLabel = "Add Countdown",
               onAction = { showCreateDialog = true }
             )
@@ -175,7 +182,8 @@ fun CountdownFeatureRoute(
                   )
                 )
               )
-              .clickable { viewModel.cycleUnit(cd) }
+              // No longer clickable as a whole card: tapping used to silently cycle the
+              // display unit with no affordance and no undo. Unit switching is now explicit.
               .testTag("countdown_card_${cd.id}")
           ) {
             if (!cd.coverImageUri.isNullOrBlank()) {
@@ -205,7 +213,19 @@ fun CountdownFeatureRoute(
                 Text(cd.title, style = MaterialTheme.typography.headlineSmall, color = textColor)
                 Text(dateFmt.format(Date(cd.targetEpochMillis)), style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
                 Spacer(Modifier.height(8.dp))
-                Text("Tap to cycle unit", style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.7f))
+                AssistChip(
+                  onClick = { viewModel.cycleUnit(cd) },
+                  label = { Text("Show in ${nextUnitName(cd.displayUnit)}") },
+                  leadingIcon = { Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  colors = AssistChipDefaults.assistChipColors(
+                    labelColor = textColor,
+                    leadingIconContentColor = textColor
+                  ),
+                  border = AssistChipDefaults.assistChipBorder(
+                    enabled = true,
+                    borderColor = textColor.copy(alpha = 0.4f)
+                  )
+                )
               }
               Column(horizontalAlignment = Alignment.End) {
                 Row {
@@ -276,6 +296,11 @@ fun CountdownFeatureRoute(
       dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") } }
     )
   }
+}
+
+private fun nextUnitName(current: CountdownDisplayUnit): String {
+  val units = CountdownDisplayUnit.entries
+  return units[(units.indexOf(current) + 1) % units.size].displayName
 }
 
 private fun formatCountdownUnit(days: Long, unit: CountdownDisplayUnit): Pair<String, String> = when (unit) {

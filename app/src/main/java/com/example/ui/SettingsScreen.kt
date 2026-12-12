@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -54,11 +56,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.core.designsystem.components.MeridianSectionHeader
 import com.example.core.designsystem.components.MeridianSurfaceCard
 import com.example.core.domain.model.AccentPalette
-import com.example.core.domain.model.AppModuleTab
 import com.example.core.domain.model.AppThemeMode
 import com.example.core.domain.model.UserPreferences
 
@@ -72,18 +77,12 @@ fun SettingsScreen(
   onToggleDynamicColor: (Boolean) -> Unit,
   onToggleTranslucent: (Boolean) -> Unit,
   onToggleBiometricLock: (Boolean) -> Unit,
-  onSelectStartOfWeek: (Int) -> Unit,
-  onToggle24HourFormat: (Boolean) -> Unit,
   onToggleDailyBriefings: (Boolean) -> Unit,
   onToggleQuickAddNotification: (Boolean) -> Unit,
-  onToggleTab: (AppModuleTab) -> Unit,
   onExportJson: ((String) -> Unit) -> Unit,
   onExportCsv: ((String) -> Unit) -> Unit,
   onExportICal: ((String) -> Unit) -> Unit,
   onImportJson: (String) -> Unit,
-  onOpenAnalytics: () -> Unit,
-  onOpenAssistant: () -> Unit,
-  onOpenWidgetsStudio: () -> Unit,
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
@@ -149,89 +148,74 @@ fun SettingsScreen(
   LazyColumn(
     modifier = modifier
       .fillMaxSize()
-      .widthIn(max = 720.dp),
+      .wrapContentWidth(Alignment.CenterHorizontally)
+      .widthIn(max = 640.dp),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
-    // Quick Access Studios
-    item {
-      MeridianSectionHeader(
-        title = "Daycraft Power Tools",
-        subtitle = "Insights, AI Assistant & 17 Home Screen Widgets"
-      )
-      Spacer(Modifier.height(8.dp))
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingsNavCard(
-          icon = Icons.Outlined.Analytics,
-          title = "Productivity Insights & Analytics",
-          subtitle = "Achievement score, 30-day completion chart & focus trends",
-          testTag = "open_analytics_card",
-          onClick = onOpenAnalytics
-        )
-        SettingsNavCard(
-          icon = Icons.Outlined.AutoAwesome,
-          title = "Productivity Assistant",
-          subtitle = "Break down projects into subtasks, daily plan & transcript extractor",
-          testTag = "open_assistant_card",
-          onClick = onOpenAssistant
-        )
-        SettingsNavCard(
-          icon = Icons.Outlined.Widgets,
-          title = "Home Screen Widgets Suite",
-          subtitle = "Preview & configure all 17 Jetpack Glance widgets",
-          testTag = "open_widgets_studio_card",
-          onClick = onOpenWidgetsStudio
-        )
-      }
-    }
-
     // Appearance & Theme
     item {
       MeridianSectionHeader(
-        title = "Appearance & Surfaces",
-        subtitle = "Light, Dark, AMOLED Black, custom accents & translucent glass"
+        title = "Appearance",
+        subtitle = "Theme, accent colour and surface style"
       )
       Spacer(Modifier.height(10.dp))
       MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Text(text = "Theme Mode", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(AppThemeMode.entries) { mode ->
+        // FlowRow instead of LazyRow: four long labels overflowed the card and the last
+        // chip was clipped mid-word by the rounded corner.
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          AppThemeMode.entries.forEach { mode ->
             FilterChip(
               selected = preferences.themeMode == mode,
               onClick = { onSelectThemeMode(mode) },
-              label = { Text(mode.name.replace('_', ' ')) },
+              label = { Text(mode.displayName) },
               modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
             )
           }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Text(text = "Accent Palette", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(10.dp))
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(12.dp)
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           AccentPalette.entries.forEach { palette ->
-            val selected = !preferences.useDynamicColor && preferences.accentPalette == palette
+            val isSelected = !preferences.useDynamicColor && preferences.accentPalette == palette
             val swatchColor = Color(palette.primaryHex)
             Box(
               modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
+                .clip(CircleShape)
+                // Ring drawn as a padded background so the selected swatch stays a
+                // clean circle rather than gaining a square halo.
+                .then(
+                  if (isSelected) {
+                    Modifier.background(MaterialTheme.colorScheme.onSurface, CircleShape)
+                  } else {
+                    Modifier
+                  }
+                )
+                .padding(if (isSelected) 3.dp else 0.dp)
                 .clip(CircleShape)
                 .background(swatchColor)
-                .then(
-                  if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                  else Modifier
-                )
-                .clickable { onSelectAccent(palette) }
+                .clickable(role = Role.RadioButton) { onSelectAccent(palette) }
+                .semantics {
+                  contentDescription = palette.displayName
+                  selected = isSelected
+                }
                 .testTag("accent_swatch_${palette.name.lowercase()}"),
               contentAlignment = Alignment.Center
             ) {
-              if (selected) {
+              if (isSelected) {
                 Icon(
                   imageVector = Icons.Rounded.Check,
-                  contentDescription = palette.displayName,
+                  contentDescription = null,
                   tint = Color.White,
                   modifier = Modifier.size(20.dp)
                 )
@@ -241,16 +225,16 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(16.dp))
         PreferenceSwitchRow(
-          title = "Translucent Glass Surfaces",
-          subtitle = "Layered translucent cards with ambient atmospheric glow",
+          title = "Translucent glass surfaces",
+          subtitle = "See-through cards. Turn off for the crispest text.",
           checked = preferences.translucentSurfaces,
           onCheckedChange = onToggleTranslucent,
           testTag = "toggle_translucent_surfaces"
         )
         Spacer(Modifier.height(10.dp))
         PreferenceSwitchRow(
-          title = "Material You Dynamic Color",
-          subtitle = "Derive tones from Android wallpaper (Android 12+)",
+          title = "Use wallpaper colours",
+          subtitle = "Match Daycraft to your wallpaper",
           checked = preferences.useDynamicColor,
           onCheckedChange = onToggleDynamicColor,
           testTag = "toggle_dynamic_color"
@@ -261,44 +245,14 @@ fun SettingsScreen(
     // Notifications, Briefings & Regional
     item {
       MeridianSectionHeader(
-        title = "Schedule, Briefings & Security",
-        subtitle = "Daily summaries, status-bar quick capture & Biometric/PIN App Lock"
+        title = "Notifications & Security",
+        subtitle = "Briefings, reminders and app lock"
       )
       Spacer(Modifier.height(10.dp))
       MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Text("Start of Week", style = MaterialTheme.typography.titleSmall)
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-              selected = preferences.startOfWeek == 1,
-              onClick = { onSelectStartOfWeek(1) },
-              label = { Text("Monday") },
-              modifier = Modifier.testTag("start_week_mon")
-            )
-            FilterChip(
-              selected = preferences.startOfWeek == 7,
-              onClick = { onSelectStartOfWeek(7) },
-              label = { Text("Sunday") },
-              modifier = Modifier.testTag("start_week_sun")
-            )
-          }
-        }
-        Spacer(Modifier.height(10.dp))
-        PreferenceSwitchRow(
-          title = "24-Hour Clock",
-          subtitle = "Display schedule timelines & reminders in 24h format",
-          checked = preferences.use24HourFormat,
-          onCheckedChange = onToggle24HourFormat,
-          testTag = "toggle_24h_clock"
-        )
-        Spacer(Modifier.height(10.dp))
         PreferenceSwitchRow(
           title = "Morning & Evening Briefings",
-          subtitle = "Automatic WorkManager daily schedule summaries (8:00 AM / 9:00 PM)",
+          subtitle = "A summary of your day at 8:00 AM and 9:00 PM",
           checked = preferences.morningBriefingMinutes != null,
           onCheckedChange = onToggleDailyBriefings,
           testTag = "toggle_daily_briefings"
@@ -335,7 +289,7 @@ fun SettingsScreen(
       }
     }
 
-    // Backup, Export & Import (SAF - Zero Storage Permissions)
+    // Backup, Export & Import
     item {
       MeridianSectionHeader(
         title = "Offline Backup, Export & Import",
@@ -392,31 +346,6 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary
           )
-        }
-      }
-    }
-
-    // Modular Navigation Bar
-    item {
-      MeridianSectionHeader(
-        title = "Modular Navigation Bar",
-        subtitle = "Toggle modules on or off to keep your workspace focused"
-      )
-      Spacer(Modifier.height(10.dp))
-      MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-        AppModuleTab.entries.forEachIndexed { index, tab ->
-          val enabled = tab in preferences.enabledTabs
-          PreferenceSwitchRow(
-            title = tab.label,
-            subtitle = if (tab == AppModuleTab.TASKS) "Primary anchor module (always visible)" else "Show ${tab.label} in navigation bar",
-            checked = enabled,
-            enabled = tab != AppModuleTab.TASKS,
-            onCheckedChange = { onToggleTab(tab) },
-            testTag = "toggle_tab_${tab.name.lowercase()}"
-          )
-          if (index < AppModuleTab.entries.lastIndex) {
-            Spacer(Modifier.height(10.dp))
-          }
         }
       }
     }

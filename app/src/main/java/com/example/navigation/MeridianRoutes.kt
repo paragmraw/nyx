@@ -2,9 +2,7 @@ package com.example.navigation
 
 import kotlinx.serialization.Serializable
 
-@Serializable data object TasksRoute
-@Serializable data object CalendarRoute
-@Serializable data object MatrixRoute
+@Serializable data object PlanRoute
 @Serializable data object FocusRoute
 @Serializable data object HabitsRoute
 @Serializable data object CountdownRoute

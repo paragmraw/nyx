@@ -318,8 +318,8 @@ fun FocusFeatureRoute(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column {
-            Text("Strict Mode Distraction Tracker", style = MaterialTheme.typography.titleSmall)
-            Text("Logs whenever you leave the app mid-session", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Distraction tracking", style = MaterialTheme.typography.titleSmall)
+            Text("Counts when you leave the app mid-session", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           Switch(checked = live.strictMode, onCheckedChange = { viewModel.controller.configure(strictMode = it) })
         }
@@ -345,14 +345,14 @@ fun FocusFeatureRoute(
 
     // Built-In Procedural Ambient White Noise Generator
     item {
-      MeridianSectionHeader(title = "Built-In White Noise Generator", subtitle = "Offline loopable soundscapes")
+      MeridianSectionHeader(title = "Ambient sound", subtitle = "Looping audio that plays offline")
       Spacer(Modifier.height(8.dp))
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AmbientSoundscape.entries.forEach { sound ->
           FilterChip(
             selected = live.soundscape == sound,
             onClick = { viewModel.controller.setSoundscape(sound) },
-            label = { Text(sound.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }) }
+            label = { Text(sound.displayName) }
           )
         }
       }

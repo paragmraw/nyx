@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -42,10 +44,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +62,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,12 +89,22 @@ import com.example.core.domain.model.TaskPriority
 fun TasksFeatureRoute(
   modifier: Modifier = Modifier,
   onLaunchFocusForTask: (String) -> Unit = {},
+  initialTaskId: String? = null,
+  onInitialTaskHandled: () -> Unit = {},
   viewModel: TasksViewModel = hiltViewModel()
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val editingTask by viewModel.editingTask.collectAsStateWithLifecycle()
   val editingSubtasks by viewModel.editingSubtasks.collectAsStateWithLifecycle()
   val editingComments by viewModel.editingComments.collectAsStateWithLifecycle()
+
+  // Opens a task that arrived from search, then clears the hand-off signal.
+  LaunchedEffect(initialTaskId) {
+    if (initialTaskId != null) {
+      viewModel.openTaskDetail(initialTaskId)
+      onInitialTaskHandled()
+    }
+  }
 
   var showQuickAdd by remember { mutableStateOf(false) }
   var quickAddSectionId by remember { mutableStateOf<String?>(null) }
@@ -96,6 +113,8 @@ fun TasksFeatureRoute(
   var showCreateFilterDialog by remember { mutableStateOf(false) }
   var showCreateSectionDialog by remember { mutableStateOf(false) }
   var showTemplatesDialog by remember { mutableStateOf(false) }
+  var showViewModeMenu by remember { mutableStateOf(false) }
+  var showListMenu by remember { mutableStateOf(false) }
 
   val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
     if (result.resultCode == Activity.RESULT_OK) {
@@ -118,44 +137,24 @@ fun TasksFeatureRoute(
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = Color.Transparent,
+    // The host shell has already consumed the system bar insets; re-applying them here
+    // produced a dead ~40dp band above the smart-list chips.
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
     floatingActionButton = {
-      // Tap for Smart NLP Quick Capture, Long-press for Voice Capture!
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.secondaryContainer,
-          tonalElevation = 4.dp,
-          modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .combinedClickable(onClick = { launchVoiceCapture() })
-            .testTag("tasks_voice_capture_button")
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Mic, contentDescription = "Voice capture task", tint = MaterialTheme.colorScheme.onSecondaryContainer)
-          }
-        }
-        Surface(
-          shape = MaterialTheme.shapes.medium,
-          color = MaterialTheme.colorScheme.primary,
-          contentColor = MaterialTheme.colorScheme.onPrimary,
-          tonalElevation = 6.dp,
-          modifier = Modifier
-            .size(56.dp)
-            .clip(MaterialTheme.shapes.medium)
-            .combinedClickable(
-              onClick = {
-                quickAddSectionId = null
-                showQuickAdd = true
-              },
-              onLongClick = { launchVoiceCapture() }
-            )
-            .testTag("tasks_quick_add_fab")
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Add, contentDescription = "Quick add task (long-press for voice)")
-          }
-        }
+      // One FAB. Voice capture moved into the capture dialog as a visible mic button,
+      // instead of hiding behind a long-press on a second, near-identical button.
+      FloatingActionButton(
+        onClick = {
+          quickAddSectionId = null
+          showQuickAdd = true
+        },
+        // Explicit primary fill: the default primaryContainer is a dark brown against a
+        // dark page, so the FAB looked disabled next to the bright yellow primary button.
+        containerColor = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        modifier = Modifier.testTag("tasks_quick_add_fab")
+      ) {
+        Icon(Icons.Rounded.Add, contentDescription = "New task")
       }
     }
   ) { innerPadding ->
@@ -210,7 +209,7 @@ fun TasksFeatureRoute(
           FilterChip(
             selected = state.destination == TaskDestination.Smart(smart),
             onClick = { viewModel.selectDestination(TaskDestination.Smart(smart)) },
-            label = { Text(smart.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }) },
+            label = { Text(smart.displayName) },
             modifier = Modifier.testTag("smart_list_${smart.name.lowercase()}")
           )
         }
@@ -234,47 +233,60 @@ fun TasksFeatureRoute(
         }
       }
 
-      // View Mode Switcher + Undo/Redo + Create List / Filter / Templates Row
+      // Compact toolbar: layout picker + overflow. Was five icon buttons plus
+      // conditional undo/redo that shifted the row as you worked.
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 2.dp),
+          .padding(start = 16.dp, end = 8.dp, top = 0.dp, bottom = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-          IconButton(
-            onClick = { viewModel.setViewMode(ListViewMode.LIST) },
-            modifier = Modifier.testTag("view_mode_list")
-          ) {
-            Icon(
-              Icons.AutoMirrored.Outlined.ListAlt,
-              contentDescription = "List view",
-              tint = if (state.viewMode == ListViewMode.LIST) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          }
-          IconButton(
-            onClick = { viewModel.setViewMode(ListViewMode.KANBAN) },
-            modifier = Modifier.testTag("view_mode_kanban")
-          ) {
-            Icon(
-              Icons.Outlined.ViewKanban,
-              contentDescription = "Kanban board view",
-              tint = if (state.viewMode == ListViewMode.KANBAN) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          }
-          IconButton(
-            onClick = { viewModel.setViewMode(ListViewMode.TIMELINE) },
-            modifier = Modifier.testTag("view_mode_timeline")
-          ) {
-            Icon(
-              Icons.Rounded.Timeline,
-              contentDescription = "Timeline Gantt view",
-              tint = if (state.viewMode == ListViewMode.TIMELINE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          }
-        }
         Row(verticalAlignment = Alignment.CenterVertically) {
+          Box {
+            TextButton(
+              onClick = { showViewModeMenu = true },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+              modifier = Modifier.testTag("view_mode_menu_button")
+            ) {
+              Icon(
+                imageVector = when (state.viewMode) {
+                  ListViewMode.LIST -> Icons.AutoMirrored.Outlined.ListAlt
+                  ListViewMode.KANBAN -> Icons.Outlined.ViewKanban
+                  ListViewMode.TIMELINE -> Icons.Rounded.Timeline
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = when (state.viewMode) {
+                  ListViewMode.LIST -> "List"
+                  ListViewMode.KANBAN -> "Board"
+                  ListViewMode.TIMELINE -> "Timeline"
+                },
+                style = MaterialTheme.typography.labelLarge
+              )
+            }
+            DropdownMenu(
+              expanded = showViewModeMenu,
+              onDismissRequest = { showViewModeMenu = false }
+            ) {
+              listOf(
+                ListViewMode.LIST to "List",
+                ListViewMode.KANBAN to "Board",
+                ListViewMode.TIMELINE to "Timeline"
+              ).forEach { (mode, label) ->
+                DropdownMenuItem(
+                  text = { Text(label) },
+                  onClick = {
+                    viewModel.setViewMode(mode)
+                    showViewModeMenu = false
+                  }
+                )
+              }
+            }
+          }
           if (state.canUndo) {
             IconButton(onClick = viewModel::undo) {
               Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
@@ -285,14 +297,43 @@ fun TasksFeatureRoute(
               Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
             }
           }
-          IconButton(onClick = { showCreateListDialog = true }) {
-            Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New list or note list")
+        }
+        Box {
+          IconButton(
+            onClick = { showListMenu = true },
+            modifier = Modifier.testTag("lists_overflow_button")
+          ) {
+            Icon(Icons.Rounded.MoreVert, contentDescription = "List options")
           }
-          IconButton(onClick = { showCreateFilterDialog = true }) {
-            Icon(Icons.Outlined.FilterList, contentDescription = "New custom filter")
-          }
-          if (state.templates.isNotEmpty()) {
-            AssistChip(onClick = { showTemplatesDialog = true }, label = { Text("Templates") })
+          DropdownMenu(
+            expanded = showListMenu,
+            onDismissRequest = { showListMenu = false }
+          ) {
+            DropdownMenuItem(
+              text = { Text("New list") },
+              leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+              onClick = {
+                showListMenu = false
+                showCreateListDialog = true
+              }
+            )
+            DropdownMenuItem(
+              text = { Text("New saved filter") },
+              leadingIcon = { Icon(Icons.Outlined.FilterList, contentDescription = null) },
+              onClick = {
+                showListMenu = false
+                showCreateFilterDialog = true
+              }
+            )
+            if (state.templates.isNotEmpty()) {
+              DropdownMenuItem(
+                text = { Text("Templates") },
+                onClick = {
+                  showListMenu = false
+                  showTemplatesDialog = true
+                }
+              )
+            }
           }
         }
       }
@@ -300,7 +341,10 @@ fun TasksFeatureRoute(
       // Main Content Area
       if (state.destination == TaskDestination.Smart(SmartListType.SUMMARY)) {
         LazyColumn(
-          modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+          modifier = Modifier
+            .fillMaxSize()
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 720.dp),
           contentPadding = PaddingValues(16.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -313,15 +357,18 @@ fun TasksFeatureRoute(
               Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 MeridianEmptyState(
                   icon = Icons.Outlined.CheckCircle,
-                  title = "Nothing scheduled here",
-                  subtitle = "Tap + to capture using natural language like \"Submit report tomorrow at 9am every weekday #work !high\", or long-press + for voice capture.",
-                  actionLabel = "Quick Capture",
+                  title = "Nothing here yet",
+                  subtitle = "Add your first task. You can type naturally, like \"Call Sam tomorrow at 9am\".",
+                  actionLabel = "Add a task",
                   onAction = { showQuickAdd = true }
                 )
               }
             } else {
               LazyColumn(
-                modifier = Modifier.fillMaxSize().widthIn(max = 760.dp),
+                modifier = Modifier
+                  .fillMaxSize()
+                  .wrapContentWidth(Alignment.CenterHorizontally)
+                  .widthIn(max = 720.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
               ) {
@@ -377,11 +424,12 @@ fun TasksFeatureRoute(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Smart Capture")
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("NLP", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.width(4.dp))
-            Switch(checked = state.nlpEnabled, onCheckedChange = viewModel::setNlpEnabled)
+          Text("New task")
+          IconButton(
+            onClick = { launchVoiceCapture() },
+            modifier = Modifier.testTag("quick_add_voice_button")
+          ) {
+            Icon(Icons.Outlined.Mic, contentDescription = "Capture by voice")
           }
         }
       },
@@ -390,7 +438,7 @@ fun TasksFeatureRoute(
           OutlinedTextField(
             value = draftInput,
             onValueChange = { draftInput = it },
-            label = { Text("e.g. Design review tomorrow 2pm-4pm #work !high") },
+            placeholder = { Text("Design review tomorrow 2pm #work !high") },
             modifier = Modifier.fillMaxWidth().testTag("quick_add_task_input")
           )
           if (liveParsed.detectedBadges.isNotEmpty()) {

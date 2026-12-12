@@ -1,14 +1,19 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.designsystem.theme.LocalMeridianColors
 import com.example.core.designsystem.theme.MeridianTheme
 import com.example.ui.BiometricLockGate
 import com.example.ui.MeridianAppShell
@@ -35,6 +40,19 @@ class MainActivity : FragmentActivity() {
         useDynamicColor = preferences.useDynamicColor,
         translucentSurfaces = preferences.translucentSurfaces
       ) {
+        // enableEdgeToEdge() only follows the *system* dark-mode flag. When the user picks
+        // an in-app theme that disagrees with the system (e.g. Light mode on a dark device),
+        // the status bar kept its light icons and became invisible on a light background.
+        val isDark = LocalMeridianColors.current.isDark
+        val view = LocalView.current
+        SideEffect {
+          val window = (view.context as? Activity)?.window ?: return@SideEffect
+          WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+          }
+        }
+
         BiometricLockGate(isLockEnabled = preferences.biometricLockEnabled) {
           MeridianAppShell(
             viewModel = appViewModel,

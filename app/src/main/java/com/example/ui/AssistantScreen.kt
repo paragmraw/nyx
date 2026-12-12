@@ -9,11 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -99,7 +100,7 @@ class AssistantViewModel @Inject constructor(
         TaskItem(
           id = parentId,
           title = goal,
-          markdownBody = "Generated via Daycraft Productivity Assistant."
+          markdownBody = "Created with the Daycraft assistant."
         )
       )
       steps.forEachIndexed { idx, step ->
@@ -131,7 +132,7 @@ class AssistantViewModel @Inject constructor(
       val focusMin = focusRepository.observeFocusSessions(weekStart, now).firstOrNull().orEmpty()
         .sumOf { it.actualDurationSeconds } / 60
       val plan = assistant.recommendDailySchedule(tasks, habits, focusMin).getOrDefault("")
-      _state.update { it.copy(dailyScheduleRecommendation = plan, statusMessage = "Daily schedule refreshed from Room data.") }
+      _state.update { it.copy(dailyScheduleRecommendation = plan, statusMessage = "Your plan for today is ready.") }
     }
   }
 
@@ -170,15 +171,16 @@ fun AssistantScreen(
   LazyColumn(
     modifier = modifier
       .fillMaxSize()
-      .widthIn(max = 840.dp)
+      .wrapContentWidth(Alignment.CenterHorizontally)
+      .widthIn(max = 720.dp)
       .testTag("assistant_screen"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
     item {
       MeridianSectionHeader(
-        title = "Productivity Assistant",
-        subtitle = "Offline-first smart planning engine with modular LLM backend interface"
+        title = "Assistant",
+        subtitle = "Turn a goal into a plan, or plan your day"
       )
     }
 
@@ -219,7 +221,7 @@ fun AssistantScreen(
               onClick = viewModel::saveBreakdownAsProject,
               modifier = Modifier.testTag("assistant_save_breakdown_button")
             ) {
-              Icon(Icons.Rounded.PlaylistAdd, contentDescription = null)
+              Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
               Text(" Save as Subtasks")
             }
           }

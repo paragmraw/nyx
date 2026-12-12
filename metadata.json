@@ -1,6 +1,6 @@
 {
   "name": "Daycraft",
-  "description": "Offline-first personal productivity suite uniting tasks, calendar time-blocking, Pomodoro focus timer, habits, Eisenhower Matrix, countdowns, notes, and 17 interactive home screen widgets.",
+  "description": "Offline-first personal productivity suite uniting tasks, calendar time-blocking, Pomodoro focus timer, habits, Eisenhower Matrix, countdowns and 17 interactive home screen widgets. All data stays on device; intelligence is local and deterministic.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

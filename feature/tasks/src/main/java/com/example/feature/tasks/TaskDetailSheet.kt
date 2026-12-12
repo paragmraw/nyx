@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -59,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import com.example.core.domain.engine.FilterEvaluator
 import com.example.core.domain.model.AttachmentType
 import com.example.core.domain.model.ChecklistItem
-import com.example.core.domain.model.GeofenceTransition
 import com.example.core.domain.model.RecurrenceBasis
 import com.example.core.domain.model.RecurrenceFrequency
 import com.example.core.domain.model.RecurrenceRule
@@ -88,8 +88,7 @@ fun TaskDetailBottomSheet(
   onDuplicate: () -> Unit,
   onSaveTemplate: () -> Unit,
   onAiBreakdown: () -> Unit,
-  onDelete: () -> Unit,
-  onScheduleGeofence: (Double, Double, String) -> Unit = { _, _, _ -> }
+  onDelete: () -> Unit
 ) {
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -98,6 +97,7 @@ fun TaskDetailBottomSheet(
   var newSubtaskText by remember { mutableStateOf("") }
   var newCommentText by remember { mutableStateOf("") }
   var showMarkdownPreview by remember { mutableStateOf(false) }
+  var showDeleteConfirm by remember { mutableStateOf(false) }
 
   val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
     if (uri != null) {
@@ -111,10 +111,9 @@ fun TaskDetailBottomSheet(
   }
 
   ModalBottomSheet(
-    onDismissRequest = {
-      onSave(draft)
-      onDismiss()
-    },
+    // Swiping down or pressing back DISCARDS the draft. Editing only persists via
+    // the explicit "Save Changes" button, so an accidental edit can never be committed.
+    onDismissRequest = { onDismiss() },
     sheetState = sheetState
   ) {
     Column(
@@ -154,8 +153,8 @@ fun TaskDetailBottomSheet(
           }) {
             Icon(Icons.Outlined.Share, contentDescription = "Share task")
           }
-          IconButton(onClick = { onDelete(); onDismiss() }) {
-            Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+          IconButton(onClick = { showDeleteConfirm = true }) {
+            Icon(Icons.Outlined.Delete, contentDescription = "Delete task", tint = MaterialTheme.colorScheme.error)
           }
         }
       }
@@ -219,9 +218,12 @@ fun TaskDetailBottomSheet(
             draft = draft.copy(recurrenceRule = cur.copy(basis = nextBasis))
           },
           label = {
-            Text(
-              "Basis: ${draft.recurrenceRule?.basis?.name?.replace('_', ' ') ?: "None"}"
-            )
+            val basisLabel = when (draft.recurrenceRule?.basis) {
+              RecurrenceBasis.DUE_DATE -> "Due date"
+              RecurrenceBasis.COMPLETION_DATE -> "Completion date"
+              null -> "Not repeating"
+            }
+            Text("Repeats from: $basisLabel")
           }
         )
       }
@@ -354,7 +356,7 @@ fun TaskDetailBottomSheet(
         }
       }
 
-      // Reminders (up to 5 per task: exact, relative, constant nagging, full-screen alarm, geofence)
+      // Reminders (up to 5 per task: exact, relative, constant nagging, full-screen alarm)
       HorizontalDivider()
       Text("Reminders (${draft.reminders.size}/5)", style = MaterialTheme.typography.titleSmall)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -402,25 +404,6 @@ fun TaskDetailBottomSheet(
               )
             },
             label = { Text("+Full-Screen Alarm") }
-          )
-          AssistChip(
-            onClick = {
-              draft = draft.copy(
-                reminders = draft.reminders + TaskReminder(
-                  id = UUID.randomUUID().toString(),
-                  taskId = draft.id,
-                  type = ReminderType.LOCATION_GEOFENCE,
-                  geofenceLatitude = 37.4220,
-                  geofenceLongitude = -122.0841,
-                  geofenceRadiusMeters = 150f,
-                  geofenceLocationName = "Office / Saved Pin",
-                  geofenceTransition = GeofenceTransition.ARRIVE
-                )
-              )
-              onScheduleGeofence(37.4220, -122.0841, "Office / Saved Pin")
-            },
-            label = { Text("+Geofence") },
-            leadingIcon = { Icon(Icons.Outlined.LocationOn, null, Modifier.size(16.dp)) }
           )
         }
       }
@@ -494,13 +477,19 @@ fun TaskDetailBottomSheet(
         }) { Icon(Icons.Rounded.Add, contentDescription = "Post comment") }
       }
 
-      // Bottom Save & Template Actions
+      // Bottom actions. Cancel discards the draft; Save commits it.
       Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         OutlinedButton(onClick = onSaveTemplate, modifier = Modifier.weight(1f)) {
           Text("Save Template")
+        }
+        OutlinedButton(
+          onClick = onDismiss,
+          modifier = Modifier.weight(1f).testTag("detail_cancel_button")
+        ) {
+          Text("Cancel")
         }
         Button(
           onClick = {
@@ -513,5 +502,28 @@ fun TaskDetailBottomSheet(
         }
       }
     }
+  }
+
+  if (showDeleteConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirm = false },
+      title = { Text("Delete this ${if (task.isNote) "note" else "task"}?") },
+      text = { Text("\"${task.title}\" will be moved to Trash. You can restore it later.") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showDeleteConfirm = false
+            onDelete()
+            onDismiss()
+          },
+          modifier = Modifier.testTag("detail_delete_confirm_button")
+        ) {
+          Text("Delete", color = MaterialTheme.colorScheme.error)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDeleteConfirm = false }) { Text("Keep") }
+      }
+    )
   }
 }

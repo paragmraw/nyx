@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -160,7 +161,8 @@ fun AnalyticsScreen(
   LazyColumn(
     modifier = modifier
       .fillMaxSize()
-      .widthIn(max = 840.dp)
+      .wrapContentWidth(Alignment.CenterHorizontally)
+      .widthIn(max = 720.dp)
       .testTag("analytics_screen"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -198,7 +200,7 @@ fun AnalyticsScreen(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-          text = "Earn points from on-time task completions, Pomodoro focus minutes, and daily habit check-ins.",
+          text = "Earn points by finishing tasks on time, focusing, and checking in on habits.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )

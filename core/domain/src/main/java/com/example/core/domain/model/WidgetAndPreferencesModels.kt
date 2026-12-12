@@ -3,45 +3,128 @@ package com.example.core.domain.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class WidgetType {
-  TASKS_STANDARD_LIST,
-  TASKS_COMPACT_MINIMAL,
-  TASKS_QUICK_ADD_SHORTCUT,
-  TASKS_COMPLETION_STATS,
-  CALENDAR_TODAY_SPLIT,
-  CALENDAR_TIMELINE,
-  CALENDAR_WEEKLY,
-  CALENDAR_MONTHLY_GRID,
-  EISENHOWER_MATRIX,
-  HABITS_TODAY,
-  HABITS_WEEKLY,
-  HABITS_MONTHLY_HEATMAP,
-  FOCUS_LIVE_POMODORO,
-  FOCUS_TODAY_SUMMARY,
-  FOCUS_WEEKLY_DISTRIBUTION,
-  COUNTDOWN,
-  QUICK_ACTIONS_BAR
+enum class WidgetType(
+  val displayName: String,
+  val description: String,
+  val group: WidgetGroup
+) {
+  TASKS_STANDARD_LIST(
+    "Task list",
+    "A scrollable list of your tasks with checkboxes",
+    WidgetGroup.TASKS
+  ),
+  TASKS_COMPACT_MINIMAL(
+    "Compact tasks",
+    "Three tasks, tightly packed",
+    WidgetGroup.TASKS
+  ),
+  TASKS_QUICK_ADD_SHORTCUT(
+    "Quick add",
+    "One tap to capture a task or start voice input",
+    WidgetGroup.TASKS
+  ),
+  TASKS_COMPLETION_STATS(
+    "Task stats",
+    "How many tasks you have finished recently",
+    WidgetGroup.TASKS
+  ),
+  CALENDAR_TODAY_SPLIT(
+    "Today split",
+    "Today's schedule next to what's left to do",
+    WidgetGroup.CALENDAR
+  ),
+  CALENDAR_TIMELINE(
+    "Timeline",
+    "Your day laid out hour by hour",
+    WidgetGroup.CALENDAR
+  ),
+  CALENDAR_WEEKLY(
+    "Weekly",
+    "The current week at a glance",
+    WidgetGroup.CALENDAR
+  ),
+  CALENDAR_MONTHLY_GRID(
+    "Monthly grid",
+    "A full month with busy days highlighted",
+    WidgetGroup.CALENDAR
+  ),
+  EISENHOWER_MATRIX(
+    "Matrix",
+    "Your four priority quadrants side by side",
+    WidgetGroup.CALENDAR
+  ),
+  HABITS_TODAY(
+    "Today's habits",
+    "Check off today's habits without opening the app",
+    WidgetGroup.HABITS
+  ),
+  HABITS_WEEKLY(
+    "Weekly habits",
+    "The past seven days for each habit",
+    WidgetGroup.HABITS
+  ),
+  HABITS_MONTHLY_HEATMAP(
+    "Habit heatmap",
+    "A month of consistency as a colour grid",
+    WidgetGroup.HABITS
+  ),
+  FOCUS_LIVE_POMODORO(
+    "Focus timer",
+    "Start and watch a running focus session",
+    WidgetGroup.FOCUS
+  ),
+  FOCUS_TODAY_SUMMARY(
+    "Focus today",
+    "Minutes focused so far today",
+    WidgetGroup.FOCUS
+  ),
+  FOCUS_WEEKLY_DISTRIBUTION(
+    "Focus week",
+    "How your focus time spread across the week",
+    WidgetGroup.FOCUS
+  ),
+  COUNTDOWN(
+    "Countdowns",
+    "Days remaining until the events you're tracking",
+    WidgetGroup.COUNTDOWN
+  ),
+  QUICK_ACTIONS_BAR(
+    "Quick actions",
+    "A row of shortcuts to every part of Daycraft",
+    WidgetGroup.QUICK_ACTIONS
+  )
+}
+
+/** Groups the 17 widgets by the feature they belong to. */
+@Serializable
+enum class WidgetGroup(val displayName: String) {
+  TASKS("Tasks"),
+  CALENDAR("Calendar & Planning"),
+  HABITS("Habits"),
+  FOCUS("Focus"),
+  COUNTDOWN("Countdowns"),
+  QUICK_ACTIONS("Shortcuts")
 }
 
 @Serializable
-enum class WidgetThemeMode {
-  LIGHT,
-  DARK,
-  SYSTEM,
-  CUSTOM_ACCENT
+enum class WidgetThemeMode(val displayName: String) {
+  LIGHT("Light"),
+  DARK("Dark"),
+  SYSTEM("Match system"),
+  CUSTOM_ACCENT("Custom accent")
 }
 
 @Serializable
-enum class WidgetFontScale {
-  SMALL,
-  MEDIUM,
-  LARGE
+enum class WidgetFontScale(val displayName: String) {
+  SMALL("Small"),
+  MEDIUM("Medium"),
+  LARGE("Large")
 }
 
 @Serializable
-enum class WidgetDensity {
-  COMFORTABLE,
-  COMPACT
+enum class WidgetDensity(val displayName: String) {
+  COMFORTABLE("Comfortable"),
+  COMPACT("Compact")
 }
 
 @Serializable
@@ -58,12 +141,12 @@ enum class WidgetDataSourceKind {
 }
 
 @Serializable
-enum class WidgetSortBy {
-  DUE_DATE,
-  PRIORITY,
-  MANUAL_ORDER,
-  TITLE,
-  CREATED_AT
+enum class WidgetSortBy(val displayName: String) {
+  DUE_DATE("Due date"),
+  PRIORITY("Priority"),
+  MANUAL_ORDER("Manual order"),
+  TITLE("Title"),
+  CREATED_AT("Date created")
 }
 
 @Serializable
@@ -90,11 +173,11 @@ data class WidgetConfig(
 )
 
 @Serializable
-enum class AppThemeMode {
-  LIGHT,
-  DARK,
-  AMOLED_DARK,
-  SYSTEM
+enum class AppThemeMode(val displayName: String) {
+  LIGHT("Light"),
+  DARK("Dark"),
+  AMOLED_DARK("AMOLED"),
+  SYSTEM("System")
 }
 
 @Serializable
@@ -108,39 +191,17 @@ enum class AccentPalette(val displayName: String, val primaryHex: Long) {
 }
 
 @Serializable
-enum class AppModuleTab(val label: String) {
-  TASKS("Tasks"),
-  CALENDAR("Calendar"),
-  MATRIX("Matrix"),
-  FOCUS("Focus"),
-  HABITS("Habits"),
-  COUNTDOWN("Countdowns"),
-  SEARCH("Search")
-}
-
-@Serializable
 data class UserPreferences(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   val accentPalette: AccentPalette = AccentPalette.AMBER_MERIDIAN,
   val useDynamicColor: Boolean = false,
-  val translucentSurfaces: Boolean = true,
-  val enabledTabs: List<AppModuleTab> = listOf(
-    AppModuleTab.TASKS,
-    AppModuleTab.CALENDAR,
-    AppModuleTab.MATRIX,
-    AppModuleTab.FOCUS,
-    AppModuleTab.HABITS
-  ),
-  /** ISO-8601 day of week: 1 = Monday, 7 = Sunday */
-  val startOfWeek: Int = 1,
-  val use24HourFormat: Boolean = false,
-  val smartNlpEnabled: Boolean = true,
+  /**
+   * Opt-in glassmorphism. Defaults to false: translucent cards over a gradient reduce
+   * text contrast, so the crisp opaque surface is the safer default.
+   */
+  val translucentSurfaces: Boolean = false,
   val biometricLockEnabled: Boolean = false,
   val morningBriefingMinutes: Int? = 8 * 60,
   val eveningBriefingMinutes: Int? = 21 * 60,
-  val quickAddNotificationEnabled: Boolean = false,
-  val defaultPomodoroMinutes: Int = 25,
-  val shortBreakMinutes: Int = 5,
-  val longBreakMinutes: Int = 15,
-  val pomodorosBeforeLongBreak: Int = 4
+  val quickAddNotificationEnabled: Boolean = false
 )

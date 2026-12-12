@@ -33,7 +33,6 @@ dependencies {
   implementation(libs.androidx.hilt.navigation.compose)
   ksp(libs.hilt.compiler)
   implementation(libs.coil.compose)
-  implementation(libs.play.services.location)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.json)
 }

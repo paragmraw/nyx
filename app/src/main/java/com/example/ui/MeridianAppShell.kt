@@ -1,24 +1,26 @@
 package com.example.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.LocalFireDepartment
@@ -26,7 +28,11 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +47,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -54,7 +64,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.core.designsystem.components.MeridianAmbientBackground
-import com.example.core.domain.model.AppModuleTab
 import com.example.feature.calendar.CalendarFeatureRoute
 import com.example.feature.countdown.CountdownFeatureRoute
 import com.example.feature.focus.FocusFeatureRoute
@@ -64,32 +73,13 @@ import com.example.feature.tasks.TasksFeatureRoute
 import com.example.feature.widgets.WidgetsFeatureRoute
 import com.example.navigation.AnalyticsRoute
 import com.example.navigation.AssistantRoute
-import com.example.navigation.CalendarRoute
 import com.example.navigation.CountdownRoute
 import com.example.navigation.FocusRoute
 import com.example.navigation.HabitsRoute
-import com.example.navigation.MatrixRoute
+import com.example.navigation.PlanRoute
 import com.example.navigation.SearchRoute
 import com.example.navigation.SettingsRoute
-import com.example.navigation.TasksRoute
 import com.example.navigation.WidgetsRoute
-
-private data class TabNavMeta(
-  val tab: AppModuleTab,
-  val route: Any,
-  val selectedIcon: ImageVector,
-  val unselectedIcon: ImageVector
-)
-
-private val allTabMetas = listOf(
-  TabNavMeta(AppModuleTab.TASKS, TasksRoute, Icons.Filled.CheckCircle, Icons.Outlined.CheckCircle),
-  TabNavMeta(AppModuleTab.CALENDAR, CalendarRoute, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
-  TabNavMeta(AppModuleTab.MATRIX, MatrixRoute, Icons.Filled.GridView, Icons.Outlined.GridView),
-  TabNavMeta(AppModuleTab.FOCUS, FocusRoute, Icons.Filled.Timer, Icons.Outlined.Timer),
-  TabNavMeta(AppModuleTab.HABITS, HabitsRoute, Icons.Filled.LocalFireDepartment, Icons.Outlined.LocalFireDepartment),
-  TabNavMeta(AppModuleTab.COUNTDOWN, CountdownRoute, Icons.Filled.HourglassTop, Icons.Outlined.HourglassTop),
-  TabNavMeta(AppModuleTab.SEARCH, SearchRoute, Icons.Filled.Search, Icons.Outlined.Search)
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,20 +96,21 @@ fun MeridianAppShell(
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentDestination = backStackEntry?.destination
 
-  val visibleTabs = allTabMetas.filter { it.tab in preferences.enabledTabs }
-  val isSecondaryScreen = currentDestination?.hasRoute(SettingsRoute::class) == true ||
-    currentDestination?.hasRoute(WidgetsRoute::class) == true ||
-    currentDestination?.hasRoute(AnalyticsRoute::class) == true ||
-    currentDestination?.hasRoute(AssistantRoute::class) == true
+  var showOverflowMenu by remember { mutableStateOf(false) }
+  var planView by rememberSaveable { mutableStateOf(PlanView.TASKS) }
+  // Set when a search result is tapped so the task can open once the list is on screen.
+  var pendingOpenTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+
+  val onPrimaryTab = primaryTabs.any { currentDestination?.hasRoute(it.route::class) == true }
+  val isSecondaryScreen = !onPrimaryTab
 
   val screenTitle = when {
-    currentDestination?.hasRoute(CalendarRoute::class) == true -> "Calendar"
-    currentDestination?.hasRoute(MatrixRoute::class) == true -> "Eisenhower Matrix"
-    currentDestination?.hasRoute(FocusRoute::class) == true -> "Focus Timer"
+    currentDestination?.hasRoute(PlanRoute::class) == true -> planView.label
+    currentDestination?.hasRoute(FocusRoute::class) == true -> "Focus"
     currentDestination?.hasRoute(HabitsRoute::class) == true -> "Habits"
-    currentDestination?.hasRoute(CountdownRoute::class) == true -> "Countdowns"
     currentDestination?.hasRoute(SearchRoute::class) == true -> "Search"
-    currentDestination?.hasRoute(WidgetsRoute::class) == true -> "Widget Studio"
+    currentDestination?.hasRoute(CountdownRoute::class) == true -> "Countdowns"
+    currentDestination?.hasRoute(WidgetsRoute::class) == true -> "Widgets"
     currentDestination?.hasRoute(AnalyticsRoute::class) == true -> "Insights"
     currentDestination?.hasRoute(AssistantRoute::class) == true -> "Assistant"
     currentDestination?.hasRoute(SettingsRoute::class) == true -> "Settings"
@@ -136,16 +127,26 @@ fun MeridianAppShell(
     }
   }
 
+  fun openTaskFromSearch(taskId: String) {
+    pendingOpenTaskId = taskId
+    planView = PlanView.TASKS
+    navController.navigate(PlanRoute) {
+      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
   LaunchedEffect(deepLinkRoute) {
     if (deepLinkRoute != null) {
       when (deepLinkRoute.uppercase()) {
-        "TASKS" -> navigateToTab(TasksRoute)
-        "CALENDAR" -> navigateToTab(CalendarRoute)
-        "MATRIX" -> navigateToTab(MatrixRoute)
+        "TASKS" -> { planView = PlanView.TASKS; navigateToTab(PlanRoute) }
+        "CALENDAR" -> { planView = PlanView.CALENDAR; navigateToTab(PlanRoute) }
+        "MATRIX" -> { planView = PlanView.MATRIX; navigateToTab(PlanRoute) }
         "FOCUS" -> navigateToTab(FocusRoute)
         "HABITS" -> navigateToTab(HabitsRoute)
-        "COUNTDOWN" -> navigateToTab(CountdownRoute)
-        "SEARCH" -> navigateToTab(SearchRoute)
+        "COUNTDOWN" -> navController.navigate(CountdownRoute)
+        "SEARCH" -> navController.navigate(SearchRoute)
         "WIDGETS" -> navController.navigate(WidgetsRoute)
         "ANALYTICS" -> navController.navigate(AnalyticsRoute)
         "ASSISTANT" -> navController.navigate(AssistantRoute)
@@ -179,54 +180,48 @@ fun MeridianAppShell(
                 ) {
                   Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Navigate back"
+                    contentDescription = "Back"
                   )
                 }
               }
             },
             actions = {
-              if (!isSecondaryScreen) {
-                IconButton(
-                  onClick = { navController.navigate(AssistantRoute) },
-                  modifier = Modifier.testTag("topbar_assistant_button")
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
-                    contentDescription = "Open productivity assistant"
-                  )
-                }
-                IconButton(
-                  onClick = { navController.navigate(AnalyticsRoute) },
-                  modifier = Modifier.testTag("topbar_analytics_button")
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.Analytics,
-                    contentDescription = "Open productivity insights"
-                  )
-                }
-                IconButton(
-                  onClick = { navController.navigate(WidgetsRoute) },
-                  modifier = Modifier.testTag("topbar_widgets_button")
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.Widgets,
-                    contentDescription = "Open widgets studio"
-                  )
-                }
-                IconButton(
-                  onClick = { navController.navigate(SettingsRoute) },
-                  modifier = Modifier.testTag("topbar_settings_button")
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.Settings,
-                    contentDescription = "Open settings"
+              IconButton(
+                onClick = { navController.navigate(SearchRoute) },
+                modifier = Modifier.testTag("topbar_search_button")
+              ) {
+                Icon(Icons.Outlined.Search, contentDescription = "Search")
+              }
+              // One overflow instead of four unlabeled icons. Available on every
+              // screen, so navigation never disappears on secondary destinations.
+              IconButton(
+                onClick = { showOverflowMenu = true },
+                modifier = Modifier.testTag("topbar_overflow_button")
+              ) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+              }
+              DropdownMenu(
+                expanded = showOverflowMenu,
+                onDismissRequest = { showOverflowMenu = false }
+              ) {
+                overflowEntries.forEach { entry ->
+                  DropdownMenuItem(
+                    text = { Text(entry.label) },
+                    leadingIcon = { Icon(entry.icon, contentDescription = null) },
+                    onClick = {
+                      showOverflowMenu = false
+                      navController.navigate(entry.route)
+                    },
+                    modifier = Modifier.testTag(entry.testTag)
                   )
                 }
               }
             },
             colors = TopAppBarDefaults.topAppBarColors(
-              containerColor = Color.Transparent,
-              scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)
+              // Was fully transparent with a scrolledContainerColor that never applied
+              // (no scrollBehavior was wired), so titles sat on scrolling content.
+              containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
+              scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
             )
           )
         },
@@ -235,7 +230,7 @@ fun MeridianAppShell(
             NavigationBar(
               containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f)
             ) {
-              visibleTabs.forEach { meta ->
+              primaryTabs.forEach { meta ->
                 val selected = currentDestination?.hasRoute(meta.route::class) == true
                 NavigationBarItem(
                   selected = selected,
@@ -243,11 +238,13 @@ fun MeridianAppShell(
                   icon = {
                     Icon(
                       imageVector = if (selected) meta.selectedIcon else meta.unselectedIcon,
-                      contentDescription = meta.tab.label
+                      // The label below already announces the name. Setting a
+                      // contentDescription here made TalkBack say "Tasks, Tasks".
+                      contentDescription = null
                     )
                   },
-                  label = { Text(meta.tab.label, maxLines = 1) },
-                  modifier = Modifier.testTag("bottom_tab_${meta.tab.name.lowercase()}")
+                  label = { Text(meta.label, maxLines = 1) },
+                  modifier = Modifier.testTag(meta.testTag)
                 )
               }
             }
@@ -263,7 +260,7 @@ fun MeridianAppShell(
             NavigationRail(
               containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.9f)
             ) {
-              visibleTabs.forEach { meta ->
+              primaryTabs.forEach { meta ->
                 val selected = currentDestination?.hasRoute(meta.route::class) == true
                 NavigationRailItem(
                   selected = selected,
@@ -271,11 +268,11 @@ fun MeridianAppShell(
                   icon = {
                     Icon(
                       imageVector = if (selected) meta.selectedIcon else meta.unselectedIcon,
-                      contentDescription = meta.tab.label
+                      contentDescription = null
                     )
                   },
-                  label = { Text(meta.tab.label, maxLines = 1) },
-                  modifier = Modifier.testTag("rail_tab_${meta.tab.name.lowercase()}")
+                  label = { Text(meta.label, maxLines = 1) },
+                  modifier = Modifier.testTag(meta.testTag.replace("bottom_tab", "rail_tab"))
                 )
               }
             }
@@ -283,19 +280,21 @@ fun MeridianAppShell(
 
           NavHost(
             navController = navController,
-            startDestination = TasksRoute,
+            startDestination = PlanRoute,
             modifier = Modifier.weight(1f)
           ) {
-            composable<TasksRoute> {
-              TasksFeatureRoute(
+            composable<PlanRoute> {
+              PlanScreen(
+                selectedView = planView,
+                onSelectView = { planView = it },
+                pendingOpenTaskId = pendingOpenTaskId,
+                onPendingTaskHandled = { pendingOpenTaskId = null },
                 onLaunchFocusForTask = { taskId ->
                   viewModel.launchFocusForTask(taskId)
                   navigateToTab(FocusRoute)
                 }
               )
             }
-            composable<CalendarRoute> { CalendarFeatureRoute() }
-            composable<MatrixRoute> { MatrixFeatureRoute() }
             composable<FocusRoute> { FocusFeatureRoute() }
             composable<HabitsRoute> { HabitsFeatureRoute() }
             composable<CountdownRoute> { CountdownFeatureRoute() }
@@ -303,7 +302,8 @@ fun MeridianAppShell(
               SearchScreen(
                 query = searchQuery,
                 results = searchResults,
-                onQueryChange = viewModel::updateSearchQuery
+                onQueryChange = viewModel::updateSearchQuery,
+                onOpenTask = { taskId -> openTaskFromSearch(taskId) }
               )
             }
             composable<WidgetsRoute> { WidgetsFeatureRoute() }
@@ -318,18 +318,12 @@ fun MeridianAppShell(
                 onToggleDynamicColor = viewModel::setUseDynamicColor,
                 onToggleTranslucent = viewModel::setTranslucentSurfaces,
                 onToggleBiometricLock = viewModel::setBiometricLock,
-                onSelectStartOfWeek = viewModel::setStartOfWeek,
-                onToggle24HourFormat = viewModel::set24HourFormat,
                 onToggleDailyBriefings = viewModel::setDailyBriefingsEnabled,
                 onToggleQuickAddNotification = viewModel::setQuickAddNotification,
-                onToggleTab = viewModel::toggleModuleTab,
                 onExportJson = viewModel::exportBackupJson,
                 onExportCsv = viewModel::exportBackupCsv,
                 onExportICal = viewModel::exportBackupICal,
-                onImportJson = viewModel::importBackupJson,
-                onOpenAnalytics = { navController.navigate(AnalyticsRoute) },
-                onOpenAssistant = { navController.navigate(AssistantRoute) },
-                onOpenWidgetsStudio = { navController.navigate(WidgetsRoute) }
+                onImportJson = viewModel::importBackupJson
               )
             }
           }
@@ -338,3 +332,5 @@ fun MeridianAppShell(
     }
   }
 }
+
+

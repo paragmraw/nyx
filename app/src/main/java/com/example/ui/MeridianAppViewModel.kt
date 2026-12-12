@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.database.dao.TaskDao
 import com.example.core.database.mapper.toDomain
 import com.example.core.domain.model.AccentPalette
-import com.example.core.domain.model.AppModuleTab
 import com.example.core.domain.model.AppThemeMode
 import com.example.core.domain.model.TaskItem
 import com.example.core.domain.model.UserPreferences
@@ -98,18 +97,6 @@ class MeridianAppViewModel @Inject constructor(
     }
   }
 
-  fun setStartOfWeek(isoDay: Int) {
-    viewModelScope.launch {
-      preferencesRepository.updatePreferences { it.copy(startOfWeek = isoDay) }
-    }
-  }
-
-  fun set24HourFormat(enabled: Boolean) {
-    viewModelScope.launch {
-      preferencesRepository.updatePreferences { it.copy(use24HourFormat = enabled) }
-    }
-  }
-
   fun setDailyBriefingsEnabled(enabled: Boolean) {
     viewModelScope.launch {
       preferencesRepository.updatePreferences {
@@ -126,22 +113,6 @@ class MeridianAppViewModel @Inject constructor(
     viewModelScope.launch {
       preferencesRepository.updatePreferences { it.copy(quickAddNotificationEnabled = enabled) }
       reminderScheduler.updatePersistentQuickAddNotification(enabled)
-    }
-  }
-
-  fun toggleModuleTab(tab: AppModuleTab) {
-    if (tab == AppModuleTab.TASKS) return
-    viewModelScope.launch {
-      preferencesRepository.updatePreferences { prefs ->
-        val current = prefs.enabledTabs.toMutableList()
-        if (current.contains(tab)) {
-          if (current.size > 2) current.remove(tab)
-        } else {
-          current.add(tab)
-        }
-        val ordered = AppModuleTab.entries.filter { it in current }
-        prefs.copy(enabledTabs = ordered)
-      }
     }
   }
 

@@ -3,11 +3,11 @@ package com.example.core.domain.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class TaskPriority(val weight: Int) {
-  NONE(0),
-  LOW(1),
-  MEDIUM(2),
-  HIGH(3)
+enum class TaskPriority(val weight: Int, val displayName: String) {
+  NONE(0, "No priority"),
+  LOW(1, "Low"),
+  MEDIUM(2, "Medium"),
+  HIGH(3, "High")
 }
 
 @Serializable
@@ -32,16 +32,16 @@ enum class ListViewMode {
 }
 
 @Serializable
-enum class SmartListType {
-  INBOX,
-  TODAY,
-  TOMORROW,
-  NEXT_7_DAYS,
-  ALL,
-  ASSIGNED_TO_ME,
-  COMPLETED,
-  TRASH,
-  SUMMARY
+enum class SmartListType(val displayName: String) {
+  INBOX("Inbox"),
+  TODAY("Today"),
+  TOMORROW("Tomorrow"),
+  NEXT_7_DAYS("Next 7 days"),
+  ALL("All tasks"),
+  ASSIGNED_TO_ME("Assigned to me"),
+  COMPLETED("Completed"),
+  TRASH("Trash"),
+  SUMMARY("Summary")
 }
 
 @Serializable

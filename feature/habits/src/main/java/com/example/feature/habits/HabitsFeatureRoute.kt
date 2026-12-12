@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -45,7 +48,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -173,40 +181,63 @@ fun HabitsFeatureRoute(
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = Color.Transparent,
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
     floatingActionButton = {
       FloatingActionButton(
         onClick = { showCreateDialog = true },
+        containerColor = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
         modifier = Modifier.testTag("habits_add_fab")
       ) { Icon(Icons.Rounded.Add, contentDescription = "Create habit") }
     }
   ) { innerPadding ->
     LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(innerPadding),
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding)
+        .wrapContentWidth(Alignment.CenterHorizontally)
+        .widthIn(max = 640.dp),
       contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-      item {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          MeridianMetricPill(
-            label = "Today Completion",
-            value = "${state.todayCompletionPct}%",
-            icon = Icons.Outlined.TrackChanges,
-            modifier = Modifier.weight(1f)
-          )
-          MeridianMetricPill(
-            label = "Best Streak",
-            value = "${state.habits.maxOfOrNull { it.bestStreak } ?: 0}d",
-            icon = Icons.Outlined.LocalFireDepartment,
-            modifier = Modifier.weight(1f),
-            accentColor = MaterialTheme.colorScheme.tertiary
-          )
+      // First run shows the empty state, not a wall of zeroed metrics and grey heatmap cells.
+      if (state.habits.isEmpty()) {
+        item {
+          MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+            MeridianEmptyState(
+              icon = Icons.Outlined.LocalFireDepartment,
+              title = "Start your first habit",
+              subtitle = "Track daily check-ins or numeric goals like \"Read 20 pages\", and build a streak over time.",
+              actionLabel = "Create a habit",
+              onAction = { showCreateDialog = true }
+            )
+          }
         }
-      }
+      } else {
+        item {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MeridianMetricPill(
+              label = "Today",
+              value = "${state.todayCompletionPct}%",
+              icon = Icons.Outlined.TrackChanges,
+              modifier = Modifier.weight(1f)
+            )
+            MeridianMetricPill(
+              label = "Best streak",
+              value = "${state.habits.maxOfOrNull { it.bestStreak } ?: 0}d",
+              icon = Icons.Outlined.LocalFireDepartment,
+              modifier = Modifier.weight(1f),
+              accentColor = MaterialTheme.colorScheme.tertiary
+            )
+          }
+        }
 
-      // 28-Day Monthly Consistency Heatmap
-      item {
-        MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-          MeridianSectionHeader(title = "28-Day Consistency Heatmap", subtitle = "Darker cells reflect higher daily habit completion")
+        item {
+          MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+            MeridianSectionHeader(
+              title = "Last 4 weeks",
+              subtitle = "Each column is a day; darker means more habits completed"
+            )
           Spacer(Modifier.height(10.dp))
           state.heatmapIntensityByOffset.chunked(7).forEach { week ->
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -226,26 +257,13 @@ fun HabitsFeatureRoute(
         }
       }
 
-      if (state.habits.isEmpty()) {
-        item {
-          MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-            MeridianEmptyState(
-              icon = Icons.Outlined.LocalFireDepartment,
-              title = "Build your daily rituals",
-              subtitle = "Track binary check-ins or numeric targets like \"Read 20 pages\" with mood notes, streaks, and heatmaps.",
-              actionLabel = "Create First Habit",
-              onAction = { showCreateDialog = true }
-            )
-          }
-        }
-      } else {
         HabitSection.entries.forEach { section ->
           val sectionHabits = state.habits.filter { it.section == section }
           if (sectionHabits.isNotEmpty()) {
             item {
               Text(
-                text = section.name.lowercase().replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.titleMedium,
+                text = section.displayName,
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
               )
             }
@@ -276,12 +294,25 @@ fun HabitsFeatureRoute(
                     }
                   }
                   Spacer(Modifier.width(10.dp))
+                  // A real button with an explicit role and state. The previous
+                  // unstyled Box was announced as a plain container, with no
+                  // indication of whether the habit was already done.
+                  val haptics = LocalHapticFeedback.current
                   Box(
                     modifier = Modifier
                       .size(48.dp)
                       .clip(CircleShape)
                       .background(if (isDone) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primaryContainer)
-                      .clickable { viewModel.checkIn(habit) }
+                      .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (isDone) "Mark not done" else "Check in"
+                      ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.checkIn(habit)
+                      }
+                      .semantics {
+                        stateDescription = if (isDone) "Completed today" else "Not completed yet"
+                      }
                       .testTag("habit_checkin_${habit.id}"),
                     contentAlignment = Alignment.Center
                   ) {
@@ -290,7 +321,7 @@ fun HabitsFeatureRoute(
                     } else {
                       Icon(
                         imageVector = Icons.Rounded.Check,
-                        contentDescription = "Check in habit",
+                        contentDescription = null,
                         tint = if (isDone) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimaryContainer
                       )
                     }
@@ -321,7 +352,7 @@ fun HabitsFeatureRoute(
           OutlinedTextField(value = quote, onValueChange = { quote = it }, label = { Text("Motivational quote (optional)") }, singleLine = true)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             HabitSection.entries.forEach { s ->
-              FilterChip(selected = section == s, onClick = { section = s }, label = { Text(s.name) })
+              FilterChip(selected = section == s, onClick = { section = s }, label = { Text(s.displayName) })
             }
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -356,7 +387,7 @@ fun HabitsFeatureRoute(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MoodRating.entries.forEach { m ->
-              FilterChip(selected = mood == m, onClick = { mood = m }, label = { Text(m.name) })
+              FilterChip(selected = mood == m, onClick = { mood = m }, label = { Text(m.displayName) })
             }
           }
           OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Quick journal reflection") }, minLines = 2)

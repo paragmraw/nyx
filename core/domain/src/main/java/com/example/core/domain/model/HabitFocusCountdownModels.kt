@@ -17,20 +17,20 @@ enum class HabitGoalType {
 }
 
 @Serializable
-enum class HabitSection {
-  MORNING,
-  AFTERNOON,
-  EVENING,
-  OTHERS
+enum class HabitSection(val displayName: String) {
+  MORNING("Morning"),
+  AFTERNOON("Afternoon"),
+  EVENING("Evening"),
+  OTHERS("Anytime")
 }
 
 @Serializable
-enum class MoodRating {
-  GREAT,
-  GOOD,
-  NEUTRAL,
-  LOW,
-  STRESSED
+enum class MoodRating(val displayName: String) {
+  GREAT("Great"),
+  GOOD("Good"),
+  NEUTRAL("Neutral"),
+  LOW("Low"),
+  STRESSED("Stressed")
 }
 
 @Serializable
@@ -80,16 +80,16 @@ enum class FocusMode {
 }
 
 @Serializable
-enum class AmbientSoundscape {
-  NONE,
-  RAIN,
-  CAFE,
-  FOREST,
-  OCEAN,
-  FIREPLACE,
-  TICKING_CLOCK,
-  WHITE_NOISE,
-  BROWN_NOISE
+enum class AmbientSoundscape(val displayName: String) {
+  NONE("Off"),
+  RAIN("Rain"),
+  CAFE("Cafe"),
+  FOREST("Forest"),
+  OCEAN("Ocean"),
+  FIREPLACE("Fireplace"),
+  TICKING_CLOCK("Ticking clock"),
+  WHITE_NOISE("White noise"),
+  BROWN_NOISE("Brown noise")
 }
 
 @Serializable
@@ -119,11 +119,11 @@ enum class CountdownMode {
 }
 
 @Serializable
-enum class CountdownDisplayUnit {
-  DAYS,
-  WEEKS,
-  MONTHS,
-  YEARS
+enum class CountdownDisplayUnit(val displayName: String) {
+  DAYS("Days"),
+  WEEKS("Weeks"),
+  MONTHS("Months"),
+  YEARS("Years")
 }
 
 @Serializable
@@ -147,13 +147,13 @@ data class CountdownItem(
 )
 
 @Serializable
-enum class CalendarViewMode {
-  MONTHLY,
-  WEEKLY,
-  MULTI_DAY,
-  DAILY,
-  AGENDA,
-  YEARLY
+enum class CalendarViewMode(val displayName: String) {
+  MONTHLY("Month"),
+  WEEKLY("Week"),
+  MULTI_DAY("Multi-day"),
+  DAILY("Day"),
+  AGENDA("Agenda"),
+  YEARLY("Year")
 }
 
 @Serializable
