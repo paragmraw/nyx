@@ -1,0 +1,307 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Notifications, Exact Alarms, Full-Screen Deadline Alerts & Boot Reschedule -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Focus Timer & Ambient Audio Foreground Service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <!-- Voice Capture, Location-Based Geofence Reminders, Calendar Sync, Biometric Lock -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <application
+        android:name=".MeridianApplication"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MyApplication">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".system.FullScreenAlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.MyApplication" />
+
+        <activity
+            android:name="com.example.feature.widgets.WidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_config_title"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name="com.example.feature.focus.FocusTimerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".system.ReminderBroadcastReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".system.GeofenceBroadcastReceiver"
+            android:exported="false" />
+
+        <!-- ==================== 17 JETPACK GLANCE WIDGET PROVIDERS ==================== -->
+
+        <!-- 1. Tasks Standard Scrollable List -->
+        <receiver
+            android:name="com.example.feature.widgets.TasksStandardListWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Tasks List">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_tasks_standard" />
+        </receiver>
+
+        <!-- 2. Tasks Compact Minimal -->
+        <receiver
+            android:name="com.example.feature.widgets.TasksCompactMinimalWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Compact Tasks">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_tasks_compact" />
+        </receiver>
+
+        <!-- 3. Tasks Quick-Add & Voice Shortcut -->
+        <receiver
+            android:name="com.example.feature.widgets.TasksQuickAddShortcutWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Quick Add">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_tasks_quick_add" />
+        </receiver>
+
+        <!-- 4. Tasks Completion Statistics -->
+        <receiver
+            android:name="com.example.feature.widgets.TasksCompletionStatsWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Task Stats">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_tasks_stats" />
+        </receiver>
+
+        <!-- 5. Calendar Today Split -->
+        <receiver
+            android:name="com.example.feature.widgets.CalendarTodaySplitWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Today Split">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_calendar_split" />
+        </receiver>
+
+        <!-- 6. Calendar Daily / 3-Day Timeline -->
+        <receiver
+            android:name="com.example.feature.widgets.CalendarTimelineWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Timeline">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_calendar_timeline" />
+        </receiver>
+
+        <!-- 7. Calendar Weekly -->
+        <receiver
+            android:name="com.example.feature.widgets.CalendarWeeklyWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Weekly">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_calendar_weekly" />
+        </receiver>
+
+        <!-- 8. Calendar Monthly Grid -->
+        <receiver
+            android:name="com.example.feature.widgets.CalendarMonthlyGridWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Monthly Grid">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_calendar_monthly" />
+        </receiver>
+
+        <!-- 9. Eisenhower Matrix -->
+        <receiver
+            android:name="com.example.feature.widgets.EisenhowerMatrixWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Matrix">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_matrix" />
+        </receiver>
+
+        <!-- 10. Habits Today -->
+        <receiver
+            android:name="com.example.feature.widgets.HabitsTodayWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Today Habits">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_habits_today" />
+        </receiver>
+
+        <!-- 11. Habits Weekly -->
+        <receiver
+            android:name="com.example.feature.widgets.HabitsWeeklyWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Weekly Habits">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_habits_weekly" />
+        </receiver>
+
+        <!-- 12. Habits Monthly Heatmap -->
+        <receiver
+            android:name="com.example.feature.widgets.HabitsMonthlyHeatmapWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Habit Heatmap">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_habits_heatmap" />
+        </receiver>
+
+        <!-- 13. Focus Live Pomodoro -->
+        <receiver
+            android:name="com.example.feature.widgets.FocusLivePomodoroWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Focus Timer">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_focus_live" />
+        </receiver>
+
+        <!-- 14. Focus Today Summary -->
+        <receiver
+            android:name="com.example.feature.widgets.FocusTodaySummaryWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Focus Today">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_focus_summary" />
+        </receiver>
+
+        <!-- 15. Focus Weekly Distribution -->
+        <receiver
+            android:name="com.example.feature.widgets.FocusWeeklyDistributionWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Focus Week">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_focus_weekly" />
+        </receiver>
+
+        <!-- 16. Countdown -->
+        <receiver
+            android:name="com.example.feature.widgets.CountdownWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Countdowns">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_countdown" />
+        </receiver>
+
+        <!-- 17. Quick Actions / Assistant Bar -->
+        <receiver
+            android:name="com.example.feature.widgets.QuickActionsBarWidgetReceiver"
+            android:exported="true"
+            android:label="Daycraft: Quick Actions">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_quick_actions" />
+        </receiver>
+    </application>
+
+</manifest>

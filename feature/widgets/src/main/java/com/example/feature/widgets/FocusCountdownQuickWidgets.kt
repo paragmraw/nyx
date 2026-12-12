@@ -1,0 +1,248 @@
+package com.example.feature.widgets
+
+import android.content.Context
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.action.actionParametersOf
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.provideContent
+import androidx.glance.background
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.Column
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
+import com.example.core.domain.engine.FilterEvaluator
+import com.example.core.domain.model.CountdownMode
+import com.example.core.domain.model.WidgetType
+import kotlinx.coroutines.flow.firstOrNull
+import kotlin.math.abs
+
+// 13. Focus — Live Pomodoro Timer Widget
+class FocusLivePomodoroWidget : GlanceAppWidget() {
+  override suspend fun provideGlance(context: Context, id: GlanceId) {
+    val config = loadWidgetConfig(context, id, WidgetType.FOCUS_LIVE_POMODORO)
+    val style = resolveWidgetStyle(config)
+
+    provideContent {
+      Column(
+        modifier = GlanceModifier
+          .fillMaxSize()
+          .cornerRadius(style.cornerRadius)
+          .background(style.bgColor)
+          .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text("POMODORO FOCUS", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold))
+        Spacer(GlanceModifier.height(4.dp))
+        Text("25:00", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+        Spacer(GlanceModifier.height(8.dp))
+        Row {
+          Box(
+            modifier = GlanceModifier
+              .cornerRadius(10.dp)
+              .background(style.accentColor)
+              .padding(horizontal = 12.dp, vertical = 6.dp)
+              .clickable(deepLinkAppAction(context, "FOCUS", "START_FOCUS"))
+          ) {
+            Text("Start / Control", style = TextStyle(color = ColorProvider(Color.White), fontSize = style.captionSize, fontWeight = FontWeight.Bold))
+          }
+        }
+      }
+    }
+  }
+}
+
+class FocusLivePomodoroWidgetReceiver : GlanceAppWidgetReceiver() {
+  override val glanceAppWidget: GlanceAppWidget = FocusLivePomodoroWidget()
+}
+
+// 14. Focus — Today Focus Summary Widget
+class FocusTodaySummaryWidget : GlanceAppWidget() {
+  override suspend fun provideGlance(context: Context, id: GlanceId) {
+    val config = loadWidgetConfig(context, id, WidgetType.FOCUS_TODAY_SUMMARY)
+    val style = resolveWidgetStyle(config)
+    val ep = widgetEntryPoint(context)
+    val now = System.currentTimeMillis()
+    val start = FilterEvaluator.startOfDay(now)
+    val sessions = ep.focusDao().observeSessionsInRange(start, now).firstOrNull().orEmpty()
+    val totalMin = sessions.sumOf { it.actualDurationSeconds + it.overtimeSeconds } / 60
+
+    provideContent {
+      Column(
+        modifier = GlanceModifier
+          .fillMaxSize()
+          .cornerRadius(style.cornerRadius)
+          .background(style.bgColor)
+          .padding(12.dp)
+          .clickable(deepLinkAppAction(context, "FOCUS")),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text("TODAY FOCUS", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold))
+        Spacer(GlanceModifier.height(6.dp))
+        Text("${totalMin}m", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+        Text("${sessions.size} Pomodoros completed", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.captionSize))
+      }
+    }
+  }
+}
+
+class FocusTodaySummaryWidgetReceiver : GlanceAppWidgetReceiver() {
+  override val glanceAppWidget: GlanceAppWidget = FocusTodaySummaryWidget()
+}
+
+// 15. Focus — Weekly Focus Distribution Widget
+class FocusWeeklyDistributionWidget : GlanceAppWidget() {
+  override suspend fun provideGlance(context: Context, id: GlanceId) {
+    val config = loadWidgetConfig(context, id, WidgetType.FOCUS_WEEKLY_DISTRIBUTION)
+    val style = resolveWidgetStyle(config)
+    val ep = widgetEntryPoint(context)
+    val now = System.currentTimeMillis()
+    val weekStart = FilterEvaluator.startOfDay(now) - 6 * 86_400_000L
+    val sessions = ep.focusDao().observeSessionsInRange(weekStart, now).firstOrNull().orEmpty()
+    val buckets = (0..6).map { off ->
+      val dStart = weekStart + off * 86_400_000L
+      val dEnd = FilterEvaluator.endOfDay(dStart)
+      sessions.filter { it.startMillis in dStart..dEnd }.sumOf { it.actualDurationSeconds } / 60
+    }
+    val maxMin = (buckets.maxOrNull() ?: 30).coerceAtLeast(30)
+
+    provideContent {
+      Column(
+        modifier = GlanceModifier
+          .fillMaxSize()
+          .cornerRadius(style.cornerRadius)
+          .background(style.bgColor)
+          .padding(12.dp)
+          .clickable(deepLinkAppAction(context, "FOCUS"))
+      ) {
+        Text("Weekly Focus (${buckets.sum()}m)", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+        Spacer(GlanceModifier.height(8.dp))
+        Row(modifier = GlanceModifier.fillMaxSize(), verticalAlignment = Alignment.Bottom) {
+          buckets.forEach { mins ->
+            val barH = ((mins.toFloat() / maxMin) * 52f).toInt().coerceIn(6, 52)
+            Column(modifier = GlanceModifier.defaultWeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+              Box(modifier = GlanceModifier.width(14.dp).height(barH.dp).cornerRadius(4.dp).background(style.accentColor)) {}
+              Text("${mins}m", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+class FocusWeeklyDistributionWidgetReceiver : GlanceAppWidgetReceiver() {
+  override val glanceAppWidget: GlanceAppWidget = FocusWeeklyDistributionWidget()
+}
+
+// 16. Countdown Widget
+class CountdownWidget : GlanceAppWidget() {
+  override suspend fun provideGlance(context: Context, id: GlanceId) {
+    val config = loadWidgetConfig(context, id, WidgetType.COUNTDOWN)
+    val style = resolveWidgetStyle(config)
+    val ep = widgetEntryPoint(context)
+    val pinned = ep.countdownRepository().observeCountdowns().firstOrNull().orEmpty().take(3)
+
+    provideContent {
+      Column(
+        modifier = GlanceModifier
+          .fillMaxSize()
+          .cornerRadius(style.cornerRadius)
+          .background(style.bgColor)
+          .padding(12.dp)
+          .clickable(deepLinkAppAction(context, "COUNTDOWN"))
+      ) {
+        Text("COUNTDOWNS", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold))
+        Spacer(GlanceModifier.height(6.dp))
+        if (pinned.isEmpty()) {
+          Text("Pin a countdown in Daycraft", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize))
+        } else {
+          pinned.forEach { cd ->
+            val diff = (cd.targetEpochMillis - System.currentTimeMillis()) / 86_400_000L
+            val days = if (cd.mode == CountdownMode.COUNT_UP) abs(diff) else diff
+            Row(
+              modifier = GlanceModifier
+                .fillMaxWidth()
+                .padding(vertical = 3.dp)
+                .cornerRadius(8.dp)
+                .background(style.cardColor)
+                .padding(8.dp)
+                .clickable(actionRunCallback<CycleCountdownUnitAction>(actionParametersOf(CountdownIdParamKey to cd.id))),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(cd.title, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize), modifier = GlanceModifier.defaultWeight(), maxLines = 1)
+              Text("${days}d", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+class CountdownWidgetReceiver : GlanceAppWidgetReceiver() {
+  override val glanceAppWidget: GlanceAppWidget = CountdownWidget()
+}
+
+// 17. Quick Actions / Assistant Bar Widget (4x1)
+class QuickActionsBarWidget : GlanceAppWidget() {
+  override suspend fun provideGlance(context: Context, id: GlanceId) {
+    val config = loadWidgetConfig(context, id, WidgetType.QUICK_ACTIONS_BAR)
+    val style = resolveWidgetStyle(config)
+    val buttons = listOf(
+      Triple("+Task", "TASKS", "QUICK_ADD"),
+      Triple("Voice", "TASKS", "VOICE_ADD"),
+      Triple("Focus", "FOCUS", "START_FOCUS"),
+      Triple("Habits", "HABITS", null),
+      Triple("Days", "COUNTDOWN", null),
+      Triple("AI", "ASSISTANT", null)
+    )
+
+    provideContent {
+      Row(
+        modifier = GlanceModifier
+          .fillMaxSize()
+          .cornerRadius(style.cornerRadius)
+          .background(style.bgColor)
+          .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        buttons.forEach { (label, route, action) ->
+          Box(
+            modifier = GlanceModifier
+              .defaultWeight()
+              .fillMaxSize()
+              .padding(horizontal = 2.dp)
+              .cornerRadius(10.dp)
+              .background(style.cardColor)
+              .clickable(deepLinkAppAction(context, route, action)),
+            contentAlignment = Alignment.Center
+          ) {
+            Text(label, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold), maxLines = 1)
+          }
+        }
+      }
+    }
+  }
+}
+
+class QuickActionsBarWidgetReceiver : GlanceAppWidgetReceiver() {
+  override val glanceAppWidget: GlanceAppWidget = QuickActionsBarWidget()
+}
