@@ -54,6 +54,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -75,6 +78,8 @@ import com.example.core.domain.model.SmartListType
 import com.example.core.domain.model.TaskItem
 import com.example.core.domain.repository.FocusRepository
 import com.example.core.domain.repository.TaskRepository
+import com.example.core.platform.NotificationPermission
+import com.example.core.platform.rememberNotificationPermissionRequester
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -159,11 +164,26 @@ fun FocusFeatureRoute(
   var flipClockMode by remember { mutableStateOf(false) }
   var showManualDialog by remember { mutableStateOf(false) }
 
+  // Starting a session without POST_NOTIFICATIONS leaves the foreground notification invisible,
+  // so the user gets no timer in the shade and no reminder delivery. Ask at the point of use.
+  var notificationGranted by remember { mutableStateOf(NotificationPermission.isGranted(context)) }
+  var startSessionAfterGrant by remember { mutableStateOf(false) }
+  val requestNotificationPermission = rememberNotificationPermissionRequester { granted ->
+    notificationGranted = granted
+    if (startSessionAfterGrant) {
+      startSessionAfterGrant = false
+      viewModel.controller.startOrResume(context)
+    }
+  }
+
   // Strict Mode distraction observer when user backgrounds the app mid-session
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_STOP) {
-        viewModel.controller.recordDistraction()
+      when (event) {
+        Lifecycle.Event.ON_STOP -> viewModel.controller.recordDistraction()
+        Lifecycle.Event.ON_RESUME ->
+          notificationGranted = NotificationPermission.isGranted(context)
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -224,6 +244,28 @@ fun FocusFeatureRoute(
       }
     }
 
+    if (!notificationGranted) {
+      item {
+        MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+          Text("Notifications are off", style = MaterialTheme.typography.titleSmall)
+          Spacer(Modifier.height(4.dp))
+          Text(
+            "The timer still runs, but it won't show in the notification shade and reminders won't be delivered.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(Modifier.height(8.dp))
+          TextButton(
+            onClick = {
+              startSessionAfterGrant = false
+              requestNotificationPermission()
+            },
+            modifier = Modifier.testTag("focus_allow_notifications_button")
+          ) { Text("Allow notifications") }
+        }
+      }
+    }
+
     // Mode Selector & Timer Card
     item {
       MeridianSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -267,7 +309,15 @@ fun FocusFeatureRoute(
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!live.isRunning || live.isPaused) {
               Button(
-                onClick = { viewModel.controller.startOrResume(context) },
+                onClick = {
+                  if (notificationGranted) {
+                    viewModel.controller.startOrResume(context)
+                  } else {
+                    // Ask first, then start regardless so a denial doesn't block the timer.
+                    startSessionAfterGrant = true
+                    requestNotificationPermission()
+                  }
+                },
                 modifier = Modifier.testTag("focus_start_button")
               ) {
                 Icon(Icons.Rounded.PlayArrow, null)
@@ -321,7 +371,14 @@ fun FocusFeatureRoute(
             Text("Distraction tracking", style = MaterialTheme.typography.titleSmall)
             Text("Counts when you leave the app mid-session", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
-          Switch(checked = live.strictMode, onCheckedChange = { viewModel.controller.configure(strictMode = it) })
+          Switch(
+            checked = live.strictMode,
+            onCheckedChange = { viewModel.controller.configure(strictMode = it) },
+            modifier = Modifier.semantics {
+              contentDescription = "Distraction tracking"
+              stateDescription = if (live.strictMode) "On" else "Off"
+            }
+          )
         }
       }
     }

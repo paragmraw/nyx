@@ -31,7 +31,11 @@ android {
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
+      // .gitignore excludes *.keystore, so a fresh clone has no rootDir/debug.keystore and used to
+      // fail the build outright. Fall back to the standard per-machine debug keystore.
+      val localDebugKeystore = file("${rootDir}/debug.keystore")
+      val perMachineDebugKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+      storeFile = if (localDebugKeystore.exists()) localDebugKeystore else perMachineDebugKeystore
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
@@ -72,6 +76,7 @@ dependencies {
   implementation(project(":core:domain"))
   implementation(project(":core:database"))
   implementation(project(":core:designsystem"))
+  implementation(project(":core:platform"))
   implementation(project(":feature:tasks"))
   implementation(project(":feature:calendar"))
   implementation(project(":feature:focus"))

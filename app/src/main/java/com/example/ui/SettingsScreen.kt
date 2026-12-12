@@ -66,6 +66,8 @@ import com.example.core.designsystem.components.MeridianSurfaceCard
 import com.example.core.domain.model.AccentPalette
 import com.example.core.domain.model.AppThemeMode
 import com.example.core.domain.model.UserPreferences
+import com.example.core.platform.ExactAlarmPermission
+import com.example.core.platform.NotificationPermission
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,10 +92,23 @@ fun SettingsScreen(
   var showPinDialog by remember { mutableStateOf(false) }
   var newPinText by remember { mutableStateOf("") }
 
+  // Briefings and the Quick-Add bar both need POST_NOTIFICATIONS, so the request can no longer be
+  // hard-wired to a single toggle. Remember what to enable once the user answers.
+  var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission()
   ) { granted ->
-    if (granted) onToggleQuickAddNotification(true)
+    if (granted) pendingNotificationAction?.invoke()
+    pendingNotificationAction = null
+  }
+
+  fun withNotificationPermission(enabling: Boolean, action: () -> Unit) {
+    if (!enabling || NotificationPermission.isGranted(context)) {
+      action()
+    } else {
+      pendingNotificationAction = action
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
   }
 
   val jsonCreateLauncher = rememberLauncherForActivityResult(
@@ -254,7 +269,9 @@ fun SettingsScreen(
           title = "Morning & Evening Briefings",
           subtitle = "A summary of your day at 8:00 AM and 9:00 PM",
           checked = preferences.morningBriefingMinutes != null,
-          onCheckedChange = onToggleDailyBriefings,
+          onCheckedChange = { wantEnable ->
+            withNotificationPermission(wantEnable) { onToggleDailyBriefings(wantEnable) }
+          },
           testTag = "toggle_daily_briefings"
         )
         Spacer(Modifier.height(10.dp))
@@ -263,11 +280,7 @@ fun SettingsScreen(
           subtitle = "Pin a silent status-bar shortcut for instant task capture",
           checked = preferences.quickAddNotificationEnabled,
           onCheckedChange = { wantEnable ->
-            if (wantEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-              notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-              onToggleQuickAddNotification(wantEnable)
-            }
+            withNotificationPermission(wantEnable) { onToggleQuickAddNotification(wantEnable) }
           },
           testTag = "toggle_quick_add_bar"
         )
@@ -279,12 +292,26 @@ fun SettingsScreen(
           onCheckedChange = onToggleBiometricLock,
           testTag = "toggle_biometric_lock"
         )
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-          onClick = { showPinDialog = true },
-          modifier = Modifier.testTag("change_pin_button")
-        ) {
-          Text("Change Fallback PIN")
+        if (!ExactAlarmPermission.isGranted(context)) {
+          Spacer(Modifier.height(8.dp))
+          OutlinedButton(
+            onClick = {
+              runCatching { context.startActivity(ExactAlarmPermission.settingsIntent(context)) }
+            },
+            modifier = Modifier.testTag("fix_exact_alarms_button")
+          ) {
+            Text("Allow exact reminder times")
+          }
+        }
+        // Only meaningful while app lock is on.
+        if (preferences.biometricLockEnabled) {
+          Spacer(Modifier.height(8.dp))
+          OutlinedButton(
+            onClick = { showPinDialog = true },
+            modifier = Modifier.testTag("change_pin_button")
+          ) {
+            Text("Change Fallback PIN")
+          }
         }
       }
     }
