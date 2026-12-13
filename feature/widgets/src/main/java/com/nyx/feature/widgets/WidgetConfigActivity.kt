@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.components.NyxSurfaceCard
+import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.designsystem.theme.NyxTheme
 import com.nyx.core.domain.model.SmartListType
 import com.nyx.core.domain.model.WidgetConfig
@@ -124,7 +125,7 @@ class WidgetConfigActivity : ComponentActivity() {
               Box(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .clip(RoundedCornerShape(24.dp))
+                  .clip(RoundedCornerShape(NyxRadius.hero))
                   .background(MaterialTheme.colorScheme.secondaryContainer)
                   .padding(20.dp)
               ) {

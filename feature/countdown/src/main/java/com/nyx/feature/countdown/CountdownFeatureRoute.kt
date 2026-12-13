@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.HourglassTop
@@ -59,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import com.nyx.core.designsystem.components.NyxEmptyState
+import com.nyx.core.designsystem.components.NyxScrollAwareFab
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.NyxMonoFont
 import com.nyx.core.domain.model.CountdownDisplayUnit
@@ -133,20 +135,25 @@ fun CountdownFeatureRoute(
   var showCreateDialog by remember { mutableStateOf(false) }
   val dateFmt = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
 
+  val listState = rememberLazyListState()
+
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = Color.Transparent,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     floatingActionButton = {
-      FloatingActionButton(
-        onClick = { showCreateDialog = true },
-        containerColor = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier.testTag("countdown_add_fab")
-      ) { Icon(Icons.Rounded.Add, contentDescription = "Add countdown") }
+      NyxScrollAwareFab(listState = listState) {
+        FloatingActionButton(
+          onClick = { showCreateDialog = true },
+          containerColor = MaterialTheme.colorScheme.primary,
+          contentColor = MaterialTheme.colorScheme.onPrimary,
+          modifier = Modifier.testTag("countdown_add_fab")
+        ) { Icon(Icons.Rounded.Add, contentDescription = "Add countdown") }
+      }
     }
   ) { innerPadding ->
     LazyColumn(
+      state = listState,
       modifier = Modifier.fillMaxSize().padding(innerPadding),
       contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp)

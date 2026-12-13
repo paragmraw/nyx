@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.Verified
 import com.nyx.core.designsystem.components.NyxMetricPill
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
+import com.nyx.core.designsystem.theme.NyxRadius
+import com.nyx.core.designsystem.theme.rememberGrowProgress
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.TaskStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -253,6 +255,7 @@ fun AnalyticsScreen(
             testTag = "analytics_30d_chart"
           )
         } else {
+          val grow = rememberGrowProgress()
           Canvas(
             modifier = Modifier
               .fillMaxWidth()
@@ -264,13 +267,13 @@ fun AnalyticsScreen(
           val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
           state.dailyCompletions30d.forEachIndexed { idx, value ->
             val ratio = value.toFloat() / maxVal
-            val barH = (size.height * ratio).coerceAtLeast(if (value > 0) 8f else 3f)
+            val barH = (size.height * ratio).coerceAtLeast(if (value > 0) 8f else 3f) * grow
             val left = idx * (barWidth + gap)
             drawRoundRect(
               color = if (value > 0) primaryColor else trackColor,
               topLeft = Offset(left, size.height - barH),
               size = Size(barWidth, barH),
-              cornerRadius = CornerRadius(4f, 4f)
+              cornerRadius = CornerRadius(minOf(barWidth / 2f, NyxRadius.cell.toPx()))
             )
           }
           }
@@ -293,6 +296,7 @@ fun AnalyticsScreen(
             testTag = "analytics_focus_7d_chart"
           )
         } else {
+          val grow = rememberGrowProgress()
           Canvas(
             modifier = Modifier
               .fillMaxWidth()
@@ -304,13 +308,13 @@ fun AnalyticsScreen(
           val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(8f)
           state.dailyFocusMinutes7d.forEachIndexed { idx, mins ->
             val ratio = mins.toFloat() / maxFocus
-            val barH = (size.height * ratio).coerceAtLeast(6f)
+            val barH = (size.height * ratio).coerceAtLeast(6f) * grow
             val left = idx * (barWidth + gap)
             drawRoundRect(
               color = if (mins > 0) secondaryColor else trackColor,
               topLeft = Offset(left, size.height - barH),
               size = Size(barWidth, barH),
-              cornerRadius = CornerRadius(10f, 10f)
+              cornerRadius = CornerRadius(minOf(barWidth / 2f, NyxRadius.cell.toPx()))
             )
           }
           }

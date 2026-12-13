@@ -1,5 +1,10 @@
 package com.nyx.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -33,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.nyx.core.designsystem.theme.NyxMotion
 import com.nyx.feature.calendar.CalendarFeatureRoute
 import com.nyx.feature.matrix.MatrixFeatureRoute
 import com.nyx.feature.tasks.TasksFeatureRoute
@@ -130,16 +136,36 @@ internal fun PlanScreen(
       }
     }
 
-    when (selectedView) {
-      PlanView.TASKS -> TasksFeatureRoute(
-        onLaunchFocusForTask = onLaunchFocusForTask,
-        initialTaskId = pendingOpenTaskId,
-        onInitialTaskHandled = onPendingTaskHandled,
-        initialAction = pendingAction,
-        onInitialActionHandled = onPendingActionHandled
-      )
-      PlanView.CALENDAR -> CalendarFeatureRoute()
-      PlanView.MATRIX -> MatrixFeatureRoute()
+    // Tasks, Calendar and Matrix are three lenses over the same collection. Sliding between them
+    // in their declared order (and mirroring when going back) gives the switch a direction, so the
+    // three views sit in a stable relationship instead of replacing each other arbitrarily.
+    AnimatedContent(
+      targetState = selectedView,
+      modifier = Modifier.fillMaxSize(),
+      transitionSpec = {
+        val direction = if (targetState.ordinal > initialState.ordinal) {
+          AnimatedContentTransitionScope.SlideDirection.Left
+        } else {
+          AnimatedContentTransitionScope.SlideDirection.Right
+        }
+        (slideIntoContainer(direction, NyxMotion.screenIn()) + fadeIn(NyxMotion.screenIn()))
+          .togetherWith(
+            slideOutOfContainer(direction, NyxMotion.screenOut()) + fadeOut(NyxMotion.screenOut())
+          )
+      },
+      label = "planView"
+    ) { view ->
+      when (view) {
+        PlanView.TASKS -> TasksFeatureRoute(
+          onLaunchFocusForTask = onLaunchFocusForTask,
+          initialTaskId = pendingOpenTaskId,
+          onInitialTaskHandled = onPendingTaskHandled,
+          initialAction = pendingAction,
+          onInitialActionHandled = onPendingActionHandled
+        )
+        PlanView.CALENDAR -> CalendarFeatureRoute()
+        PlanView.MATRIX -> MatrixFeatureRoute()
+      }
     }
   }
 }

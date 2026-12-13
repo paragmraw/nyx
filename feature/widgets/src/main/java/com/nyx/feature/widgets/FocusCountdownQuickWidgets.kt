@@ -58,9 +58,13 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
           style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
         )
         Spacer(GlanceModifier.height(4.dp))
-        Text(
-          text = snapshot.formattedRemaining,
-          style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold)
+        // Ticks inside the launcher from a base timestamp, so the remaining time is correct at
+        // every instant instead of only at the moment the service last pushed a snapshot.
+        GlanceLiveTimer(
+          remainingSeconds = snapshot.remainingSeconds,
+          running = snapshot.isRunning && !snapshot.isPaused,
+          color = style.accentColor,
+          textSizeSp = style.titleSize.value
         )
         if (snapshot.linkedTaskTitle.isNotBlank()) {
           Spacer(GlanceModifier.height(2.dp))
@@ -74,7 +78,7 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
         Row {
           Box(
             modifier = GlanceModifier
-              .cornerRadius(10.dp)
+              .cornerRadius(style.chipCorner)
               .background(style.accentColor)
               .padding(horizontal = 12.dp, vertical = 6.dp)
               .clickable(deepLinkAppAction(context, "FOCUS", "START_FOCUS"))
@@ -159,7 +163,7 @@ class FocusWeeklyDistributionWidget : GlanceAppWidget() {
           buckets.forEach { mins ->
             val barH = ((mins.toFloat() / maxMin) * 52f).toInt().coerceIn(6, 52)
             Column(modifier = GlanceModifier.defaultWeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-              Box(modifier = GlanceModifier.width(14.dp).height(barH.dp).cornerRadius(4.dp).background(style.accentColor)) {}
+              Box(modifier = GlanceModifier.width(14.dp).height(barH.dp).cornerRadius(style.cellCorner).background(style.accentColor)) {}
               Text("${mins}m", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize))
             }
           }
@@ -216,7 +220,7 @@ class CountdownWidget : GlanceAppWidget() {
               modifier = GlanceModifier
                 .fillMaxWidth()
                 .padding(vertical = 3.dp)
-                .cornerRadius(8.dp)
+                .cornerRadius(style.rowCorner)
                 .background(style.cardColor)
                 .padding(8.dp)
                 .clickable(actionRunCallback<CycleCountdownUnitAction>(actionParametersOf(CountdownIdParamKey to cd.id))),
@@ -265,7 +269,7 @@ class QuickActionsBarWidget : GlanceAppWidget() {
               .defaultWeight()
               .fillMaxSize()
               .padding(horizontal = 2.dp)
-              .cornerRadius(10.dp)
+              .cornerRadius(style.chipCorner)
               .background(style.cardColor)
               .clickable(deepLinkAppAction(context, route, action)),
             contentAlignment = Alignment.Center

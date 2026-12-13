@@ -4,6 +4,7 @@ import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -68,9 +69,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.nyx.core.designsystem.components.NyxMetricPill
+import com.nyx.core.designsystem.components.NyxProgressRing
+import com.nyx.core.designsystem.components.NyxRollingDigits
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.designsystem.theme.NyxRadius
+import com.nyx.core.designsystem.theme.rememberGrowProgress
+import com.nyx.core.designsystem.theme.rememberPaperShape
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.AmbientSoundscape
 import com.nyx.core.domain.model.FocusMode
@@ -284,7 +290,10 @@ fun FocusFeatureRoute(
 
     // Mode Selector & Timer Card
     item {
-      NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+      // The one hero surface on the screen, so it is the one place a continuously-curved
+      // (squircle) corner is legible. List rows stay on the cheap analytic rounded rect.
+      val timerCardShape = rememberPaperShape(NyxRadius.hero)
+      NyxSurfaceCard(modifier = Modifier.fillMaxWidth(), shape = timerCardShape) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -311,12 +320,26 @@ fun FocusFeatureRoute(
 
         Spacer(Modifier.height(16.dp))
         Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-          Text(
-            text = timerText,
-            style = MaterialTheme.typography.displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 56.sp),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.testTag("focus_timer_display")
-          )
+          // The ring answers "how far through am I?" at a glance: "14:37" needs arithmetic, a 40%
+          // arc does not. Only shown for a fixed-length session — a stopwatch has no meaningful
+          // proportion, so it gets the bare track.
+          val ringProgress = if (live.mode == FocusMode.POMODORO && live.plannedSeconds > 0) {
+            (1f - live.remainingSeconds.toFloat() / live.plannedSeconds.toFloat()).coerceIn(0f, 1f)
+          } else {
+            null
+          }
+          Box(modifier = Modifier.size(216.dp), contentAlignment = Alignment.Center) {
+            NyxProgressRing(progress = ringProgress, modifier = Modifier.fillMaxSize())
+            // Digits roll rather than being swapped, so a running timer reads as a mechanism
+            // instead of a label that occasionally changes. Cheap: at one tick per second only the
+            // seconds' digits actually differ, so only those animate.
+            NyxRollingDigits(
+              text = timerText,
+              style = MaterialTheme.typography.displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 56.sp),
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.testTag("focus_timer_display")
+            )
+          }
           if (live.linkedTaskTitle.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text("Linked: ${live.linkedTaskTitle}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
@@ -449,6 +472,7 @@ fun FocusFeatureRoute(
           )
         }
         Spacer(Modifier.height(14.dp))
+        val grow = rememberGrowProgress()
         Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
           val maxVal = (state.weeklyMinutesByDay.maxOrNull() ?: 30).coerceAtLeast(30)
           val count = state.weeklyMinutesByDay.size
@@ -460,15 +484,15 @@ fun FocusFeatureRoute(
               color = trackColor,
               topLeft = Offset(left, 0f),
               size = Size(barW, size.height),
-              cornerRadius = CornerRadius(10f, 10f)
+              cornerRadius = CornerRadius(minOf(barW / 2f, NyxRadius.cell.toPx()))
             )
-            val h = (minutes.toFloat() / maxVal) * size.height
+            val h = (minutes.toFloat() / maxVal) * size.height * grow
             if (h > 0f) {
               drawRoundRect(
                 color = barColor,
                 topLeft = Offset(left, size.height - h),
                 size = Size(barW, h),
-                cornerRadius = CornerRadius(10f, 10f)
+                cornerRadius = CornerRadius(minOf(barW / 2f, NyxRadius.cell.toPx()))
               )
             }
           }

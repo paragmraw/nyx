@@ -1,5 +1,10 @@
 package com.nyx.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -54,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +70,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nyx.core.designsystem.components.NyxAmbientBackground
+import com.nyx.core.designsystem.theme.NyxMotion
 import com.nyx.feature.calendar.CalendarFeatureRoute
 import com.nyx.feature.countdown.CountdownFeatureRoute
 import com.nyx.feature.focus.FocusFeatureRoute
@@ -98,6 +105,10 @@ fun NyxAppShell(
   val recoveryCode by viewModel.recoveryCode.collectAsStateWithLifecycle()
   val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
   val navController = rememberNavController()
+  // Wired so TopAppBar can actually collapse on scroll. The bar's `scrolledContainerColor` was
+  // dead configuration before this existed: with no scroll connection the bar never entered its
+  // scrolled state, so the colour set for it never applied.
+  val appBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentDestination = backStackEntry?.destination
 
@@ -197,7 +208,9 @@ fun NyxAppShell(
       val useNavigationRail = maxWidth >= 600.dp
 
       Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+          .fillMaxSize()
+          .nestedScroll(appBarScrollBehavior.nestedScrollConnection),
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
@@ -253,6 +266,7 @@ fun NyxAppShell(
                 }
               }
             },
+            scrollBehavior = appBarScrollBehavior,
             colors = TopAppBarDefaults.topAppBarColors(
               // Was fully transparent with a scrolledContainerColor that never applied
               // (no scrollBehavior was wired), so titles sat on scrolling content.
@@ -292,7 +306,16 @@ fun NyxAppShell(
             .fillMaxSize()
             .padding(innerPadding)
         ) {
-          if (useNavigationRail && !isSecondaryScreen) {
+          // The 600dp breakpoint used to swap bar for rail as an instant cut, which is jarring on a
+          // foldable where the switch happens mid-interaction. Sliding the rail in keeps the
+          // spatial model: it comes from, and returns to, the leading edge.
+          AnimatedVisibility(
+            visible = useNavigationRail && !isSecondaryScreen,
+            enter = slideInHorizontally(animationSpec = NyxMotion.screenIn()) { -it } +
+              fadeIn(NyxMotion.screenIn()),
+            exit = slideOutHorizontally(animationSpec = NyxMotion.screenOut()) { -it } +
+              fadeOut(NyxMotion.screenOut())
+          ) {
             NavigationRail(
               containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.9f)
             ) {
@@ -317,7 +340,13 @@ fun NyxAppShell(
           NavHost(
             navController = navController,
             startDestination = PlanRoute,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f),
+            // Replaces Navigation's stock 700ms cross-fade. Tab switches slide laterally in tab
+            // order; secondary screens scale in on top. See NyxNavTransitions.
+            enterTransition = NyxNavTransitions.enter,
+            exitTransition = NyxNavTransitions.exit,
+            popEnterTransition = NyxNavTransitions.popEnter,
+            popExitTransition = NyxNavTransitions.popExit
           ) {
             composable<PlanRoute> {
               PlanScreen(

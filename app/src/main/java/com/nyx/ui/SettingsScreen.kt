@@ -223,8 +223,8 @@ fun SettingsScreen(
       NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Text(text = "Theme Mode", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(8.dp))
-        // FlowRow instead of LazyRow: four long labels overflowed the card and the last
-        // chip was clipped mid-word by the rounded corner.
+        // FlowRow instead of a Row: three chips fit one line today, but at large font scales
+        // or on narrow phones they need to wrap rather than be clipped by the rounded corner.
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -240,48 +240,84 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(16.dp))
         Text(text = "Accent Palette", style = MaterialTheme.typography.titleSmall)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(
+          text = "Five pigments, each tuned for light and dark.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+          horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
           AccentPalette.entries.forEach { palette ->
             val isSelected = !preferences.useDynamicColor && preferences.accentPalette == palette
             val swatchColor = Color(palette.primaryHex)
-            Box(
+            // The whole cell is the target and carries the name: a bare coloured circle is
+            // unusable for anyone who cannot separate the hues, and with the set this small
+            // the names are what make it feel curated rather than like a colour wheel.
+            Column(
               modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                // Ring drawn as a padded background so the selected swatch stays a
-                // clean circle rather than gaining a square halo.
-                .then(
-                  if (isSelected) {
-                    Modifier.background(MaterialTheme.colorScheme.onSurface, CircleShape)
-                  } else {
-                    Modifier
-                  }
-                )
-                .padding(if (isSelected) 3.dp else 0.dp)
-                .clip(CircleShape)
-                .background(swatchColor)
+                .weight(1f)
+                .clip(MaterialTheme.shapes.small)
                 .clickable(role = Role.RadioButton) { onSelectAccent(palette) }
                 .semantics {
                   contentDescription = palette.displayName
                   selected = isSelected
                 }
+                .padding(vertical = 4.dp)
                 .testTag("accent_swatch_${palette.name.lowercase()}"),
-              contentAlignment = Alignment.Center
+              horizontalAlignment = Alignment.CenterHorizontally
             ) {
-              if (isSelected) {
-                Icon(
-                  imageVector = Icons.Rounded.Check,
-                  contentDescription = null,
-                  tint = Color.White,
-                  modifier = Modifier.size(20.dp)
-                )
+              Box(
+                modifier = Modifier
+                  .size(48.dp)
+                  .clip(CircleShape)
+                  // Ring drawn as a padded background so the selected swatch stays a
+                  // clean circle rather than gaining a square halo.
+                  .then(
+                    if (isSelected) {
+                      Modifier.background(MaterialTheme.colorScheme.onSurface, CircleShape)
+                    } else {
+                      Modifier
+                    }
+                  )
+                  .padding(if (isSelected) 3.dp else 0.dp)
+                  .clip(CircleShape)
+                  .background(swatchColor),
+                contentAlignment = Alignment.Center
+              ) {
+                if (isSelected) {
+                  Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                  )
+                }
               }
+              Spacer(Modifier.height(6.dp))
+              Text(
+                text = palette.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                color = if (isSelected) {
+                  MaterialTheme.colorScheme.onSurface
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                }
+              )
             }
           }
+        }
+        if (preferences.useDynamicColor) {
+          Spacer(Modifier.height(10.dp))
+          Text(
+            text = "Wallpaper colours are in use — pick a pigment to return to Nyx's own palette.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
         }
         Spacer(Modifier.height(16.dp))
         PreferenceSwitchRow(

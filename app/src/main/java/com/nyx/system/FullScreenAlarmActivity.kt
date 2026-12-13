@@ -50,7 +50,7 @@ class FullScreenAlarmActivity : ComponentActivity() {
     val taskTitle = intent.getStringExtra(ReminderBroadcastReceiver.EXTRA_TASK_TITLE) ?: "Critical Deadline"
 
     setContent {
-      NyxTheme(themeMode = AppThemeMode.AMOLED_DARK) {
+      NyxTheme(themeMode = AppThemeMode.DARK) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
           Column(
             modifier = Modifier

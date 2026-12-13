@@ -61,7 +61,7 @@ class CalendarTodaySplitWidget : GlanceAppWidget() {
           modifier = GlanceModifier
             .width(106.dp)
             .fillMaxHeight()
-            .cornerRadius(12.dp)
+            .cornerRadius(style.chipCorner)
             .background(style.cardColor)
             .padding(8.dp)
             .clickable(deepLinkAppAction(context, "CALENDAR")),
@@ -178,7 +178,7 @@ class CalendarWeeklyWidget : GlanceAppWidget() {
               Text(fmt.format(Date(dayStart)), style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize))
               Spacer(GlanceModifier.height(4.dp))
               Box(
-                modifier = GlanceModifier.cornerRadius(8.dp).background(if (count > 0) style.accentColor else style.cardColor).padding(6.dp),
+                modifier = GlanceModifier.cornerRadius(style.rowCorner).background(if (count > 0) style.accentColor else style.cardColor).padding(6.dp),
                 contentAlignment = Alignment.Center
               ) {
                 Text("$count", style = TextStyle(color = ColorProvider(if (count > 0) Color.White else style.textColor), fontSize = style.bodySize))
@@ -236,7 +236,7 @@ class CalendarMonthlyGridWidget : GlanceAppWidget() {
               Box(
                 modifier = GlanceModifier
                   .defaultWeight()
-                  .cornerRadius(6.dp)
+                  .cornerRadius(style.cellCorner)
                   .background(if (d == todayDom) style.accentColor else Color.Transparent)
                   .padding(vertical = 3.dp),
                 contentAlignment = Alignment.Center
@@ -296,7 +296,7 @@ class EisenhowerMatrixWidget : GlanceAppWidget() {
                   .defaultWeight()
                   .fillMaxHeight()
                   .padding(3.dp)
-                  .cornerRadius(10.dp)
+                  .cornerRadius(style.chipCorner)
                   .background(style.cardColor)
                   .padding(6.dp)
               ) {

@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.theme.LocalNyxColors
 import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.domain.model.TaskPriority
 
 @Composable
@@ -62,6 +63,10 @@ fun NyxSurfaceCard(
     modifier = baseModifier,
     shape = shape,
     color = semantic.cardSurface,
+    // The card fill is a semantic token, not a scheme role, so Material cannot derive a
+    // matching content colour for it. Stating it keeps text legible wherever the card is
+    // hosted (inside a Scaffold, a dialog, or a bare Box).
+    contentColor = MaterialTheme.colorScheme.onSurface,
     border = BorderStroke(1.dp, semantic.cardBorder),
     // Cards previously had no shadow and only a 1px border against a near-identical
     // background. A soft lift in light theme separates the card from the page.
@@ -87,21 +92,19 @@ fun NyxAmbientBackground(
     modifier = modifier
       .background(backgroundColor)
       .drawBehind {
-        if (!semantic.isAmoled) {
-          // A single soft wash anchored bottom-left. The previous top-right glow sat
-          // behind the app bar and tinted it brown, which read as a rendering fault.
-          val center = Offset(size.width * 0.18f, size.height * 0.92f)
-          val radius = size.maxDimension * 0.6f
-          drawCircle(
-            brush = Brush.radialGradient(
-              colors = listOf(semantic.ambientGlow, Color.Transparent),
-              center = center,
-              radius = radius
-            ),
-            radius = radius,
-            center = center
-          )
-        }
+        // A single soft wash anchored bottom-left. On the pitch-black dark theme it reads as
+        // one lamp-lit corner; on white it is the only hint of colour behind the cards.
+        val center = Offset(size.width * 0.18f, size.height * 0.92f)
+        val radius = size.maxDimension * 0.6f
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(semantic.ambientGlow, Color.Transparent),
+            center = center,
+            radius = radius
+          ),
+          radius = radius,
+          center = center
+        )
       }
   ) {
     content()
@@ -125,7 +128,7 @@ fun PriorityBadge(
   }
   Row(
     modifier = modifier
-      .clip(RoundedCornerShape(8.dp))
+      .clip(RoundedCornerShape(NyxRadius.chip))
       .background(accent.copy(alpha = 0.12f))
       .padding(horizontal = 8.dp, vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -164,7 +167,7 @@ fun NyxMetricPill(
       Box(
         modifier = Modifier
           .size(32.dp)
-          .clip(RoundedCornerShape(10.dp))
+          .clip(RoundedCornerShape(NyxRadius.control))
           .background(accentColor.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center
       ) {

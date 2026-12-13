@@ -3,6 +3,7 @@ package com.nyx.feature.widgets
 import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -21,6 +22,7 @@ import com.nyx.core.database.dao.HabitDao
 import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.dao.WidgetConfigDao
 import com.nyx.core.database.mapper.toDomain
+import com.nyx.core.designsystem.theme.concentricRadius
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.HabitGoalType
@@ -80,7 +82,13 @@ internal data class ResolvedWidgetStyle(
   val bodySize: TextUnit,
   val captionSize: TextUnit,
   val rowPadding: Dp,
-  val cornerRadius: Dp
+  val cornerRadius: Dp,
+  /** Radius for a row nested directly in the widget shell. */
+  val rowCorner: Dp,
+  /** Radius for badges and pill-shaped controls. */
+  val chipCorner: Dp,
+  /** Radius for heatmap cells and chart bar caps. */
+  val cellCorner: Dp
 )
 
 internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = false): ResolvedWidgetStyle {
@@ -93,18 +101,26 @@ internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = fals
     WidgetThemeMode.LIGHT, WidgetThemeMode.CUSTOM_ACCENT -> false
     WidgetThemeMode.SYSTEM -> systemDark
   }
+  // These are the same warm neutrals as NyxColors.kt. The widgets previously used a slate palette
+  // (0xFF0F172A / 0xFF1E293B) that appears nowhere in the app, so in dark mode a Nyx widget read as
+  // a different product sitting on the home screen.
   val bgBase = when (config.themeMode) {
-    WidgetThemeMode.LIGHT -> Color(0xFFFAF9F5)
-    WidgetThemeMode.DARK, WidgetThemeMode.SYSTEM -> Color(0xFF0F172A)
     WidgetThemeMode.CUSTOM_ACCENT -> accent
+    else -> if (isDark) Color(0xFF000000) else Color(0xFFF4F3EF)
   }
   val cardBase = when (config.themeMode) {
-    WidgetThemeMode.LIGHT -> Color(0xFFFFFFFF)
-    WidgetThemeMode.DARK, WidgetThemeMode.SYSTEM -> Color(0xFF1E293B)
-    WidgetThemeMode.CUSTOM_ACCENT -> Color(0xFF0F172A)
+    WidgetThemeMode.CUSTOM_ACCENT -> Color(0xFF101010)
+    else -> if (isDark) Color(0xFF181816) else Color(0xFFFFFFFF)
   }
-  val text = if (config.themeMode == WidgetThemeMode.LIGHT) Color(0xFF0F172A) else Color(0xFFF8FAFC)
-  val muted = if (config.themeMode == WidgetThemeMode.LIGHT) Color(0xFF475569) else Color(0xFF94A3B8)
+  // A custom accent can be any hue, so the on-accent text is derived from its luminance instead
+  // of being hard-coded light: a pale accent with white text was unreadable.
+  val text = when {
+    config.themeMode == WidgetThemeMode.CUSTOM_ACCENT ->
+      if (accent.luminance() > 0.5f) Color(0xFF15171B) else Color(0xFFF5F5F3)
+    isDark -> Color(0xFFF5F5F3)
+    else -> Color(0xFF15171B)
+  }
+  val muted = if (isDark) Color(0xFFA8A8A2) else Color(0xFF4C5058)
 
   val (titleSp, bodySp, captionSp) = when (config.fontScale) {
     WidgetFontScale.SMALL -> Triple(13.sp, 11.sp, 9.5.sp)
@@ -112,6 +128,7 @@ internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = fals
     WidgetFontScale.LARGE -> Triple(17.sp, 15.sp, 12.sp)
   }
   val rowPad = if (config.density == WidgetDensity.COMPACT) 4.dp else 8.dp
+  val radius = config.cornerRadiusDp.coerceIn(8, 32).dp
   return ResolvedWidgetStyle(
     bgColor = bgBase.copy(alpha = alpha),
     cardColor = cardBase.copy(alpha = (alpha * 0.92f).coerceIn(0.15f, 1f)),
@@ -122,7 +139,13 @@ internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = fals
     bodySize = bodySp,
     captionSize = captionSp,
     rowPadding = rowPad,
-    cornerRadius = config.cornerRadiusDp.coerceIn(8, 32).dp
+    cornerRadius = radius,
+    // Inner radii are derived from the user's corner slider, so moving it now reshapes the whole
+    // widget coherently. Before this, thirteen inner elements hard-coded 4/6/8/10/12dp and only the
+    // outer shell responded — the widget looked less consistent the further the slider moved.
+    rowCorner = concentricRadius(radius, 8.dp),
+    chipCorner = concentricRadius(radius, 6.dp),
+    cellCorner = concentricRadius(radius, 10.dp)
   )
 }
 

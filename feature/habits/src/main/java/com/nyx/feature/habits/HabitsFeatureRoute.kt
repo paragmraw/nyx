@@ -1,5 +1,6 @@
 package com.nyx.feature.habits
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,11 +61,15 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.nyx.core.designsystem.components.NyxCheckInButton
 import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxMetricPill
+import com.nyx.core.designsystem.components.NyxScrollAwareFab
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.designsystem.theme.NyxMotion
+import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.domain.model.Habit
 import com.nyx.core.domain.model.HabitGoalType
 import com.nyx.core.domain.model.HabitLog
@@ -178,20 +184,25 @@ fun HabitsFeatureRoute(
   var showCreateDialog by remember { mutableStateOf(false) }
   var journalTargetHabit by remember { mutableStateOf<Habit?>(null) }
 
+  val listState = rememberLazyListState()
+
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = Color.Transparent,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     floatingActionButton = {
-      FloatingActionButton(
-        onClick = { showCreateDialog = true },
-        containerColor = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier.testTag("habits_add_fab")
-      ) { Icon(Icons.Rounded.Add, contentDescription = "Create habit") }
+      NyxScrollAwareFab(listState = listState) {
+        FloatingActionButton(
+          onClick = { showCreateDialog = true },
+          containerColor = MaterialTheme.colorScheme.primary,
+          contentColor = MaterialTheme.colorScheme.onPrimary,
+          modifier = Modifier.testTag("habits_add_fab")
+        ) { Icon(Icons.Rounded.Add, contentDescription = "Create habit") }
+      }
     }
   ) { innerPadding ->
     LazyColumn(
+      state = listState,
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
@@ -242,13 +253,21 @@ fun HabitsFeatureRoute(
           state.heatmapIntensityByOffset.chunked(7).forEach { week ->
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               week.forEach { intensity ->
-                val cellColor = if (intensity <= 0f) MaterialTheme.colorScheme.surfaceVariant
-                else MaterialTheme.colorScheme.tertiary.copy(alpha = (0.25f + intensity * 0.75f).coerceIn(0.25f, 1f))
+                // The cell fades between intensities rather than snapping, so logging a habit blooms
+                // today's square out of its previous value. On first composition the same lerp
+                // doubles as a calm fill-in across the grid.
+                val animatedIntensity by animateFloatAsState(
+                  targetValue = intensity,
+                  animationSpec = NyxMotion.slowEffects(),
+                  label = "heatCell"
+                )
+                val cellColor = if (animatedIntensity <= 0.01f) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.tertiary.copy(alpha = (0.25f + animatedIntensity * 0.75f).coerceIn(0.25f, 1f))
                 Box(
                   modifier = Modifier
                     .weight(1f)
                     .aspectRatio(1.4f)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(NyxRadius.cell))
                     .background(cellColor)
                 )
               }
@@ -294,27 +313,15 @@ fun HabitsFeatureRoute(
                     }
                   }
                   Spacer(Modifier.width(10.dp))
-                  // A real button with an explicit role and state. The previous
-                  // unstyled Box was announced as a plain container, with no
-                  // indication of whether the habit was already done.
-                  val haptics = LocalHapticFeedback.current
-                  Box(
-                    modifier = Modifier
-                      .size(48.dp)
-                      .clip(CircleShape)
-                      .background(if (isDone) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primaryContainer)
-                      .clickable(
-                        role = Role.Button,
-                        onClickLabel = if (isDone) "Mark not done" else "Check in"
-                      ) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.checkIn(habit)
-                      }
-                      .semantics {
-                        stateDescription = if (isDone) "Completed today" else "Not completed yet"
-                      }
-                      .testTag("habit_checkin_${habit.id}"),
-                    contentAlignment = Alignment.Center
+                  // A real button with an explicit role and state. The previous unstyled Box was
+                  // announced as a plain container with no indication of whether the habit was
+                  // already done. Shape (circle -> squircle) now carries that state as well as
+                  // colour, which is the accessible channel.
+                  NyxCheckInButton(
+                    checked = isDone,
+                    onClickLabel = if (isDone) "Mark not done" else "Check in",
+                    onClick = { viewModel.checkIn(habit) },
+                    modifier = Modifier.testTag("habit_checkin_${habit.id}")
                   ) {
                     if (habit.goalType == HabitGoalType.NUMERIC && !isDone) {
                       Text("+1", style = MaterialTheme.typography.titleSmall.copy(fontFamily = NyxMonoFont))

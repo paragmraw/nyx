@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -39,7 +40,7 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -57,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,11 +68,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nyx.core.designsystem.components.NyxCompletionCheckbox
 import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.components.PriorityBadge
 import com.nyx.core.designsystem.theme.LocalNyxColors
 import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.designsystem.theme.NyxMotion
+import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.TaskItem
 import com.nyx.core.domain.model.TaskPriority
@@ -166,7 +171,7 @@ fun TaskListCard(
             modifier = Modifier.padding(horizontal = 10.dp).size(22.dp)
           )
         } else {
-          Checkbox(
+          NyxCompletionCheckbox(
             checked = task.status == TaskStatus.COMPLETED,
             onCheckedChange = { onToggleComplete() },
             modifier = Modifier
@@ -181,7 +186,17 @@ fun TaskListCard(
           )
         }
 
-        Column(modifier = Modifier.weight(1f)) {
+        // A completed row settles rather than switching state. The colour channel is dimmed,
+        // which pairs with the strikethrough already on the title and gives the row a second,
+        // non-colour signal that it is done.
+        val settled = task.status == TaskStatus.COMPLETED
+        val contentAlpha by animateFloatAsState(
+          targetValue = if (settled) 0.55f else 1f,
+          animationSpec = NyxMotion.effects(),
+          label = "taskRowSettled"
+        )
+
+        Column(modifier = Modifier.weight(1f).alpha(contentAlpha)) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (task.isPinned) {
               Icon(Icons.Outlined.PushPin, contentDescription = "Pinned", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
@@ -393,7 +408,7 @@ fun TaskTimelineGanttView(
           modifier = Modifier
             .width((spanDays * 68).dp)
             .height(28.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(NyxRadius.chip))
             .background(barColor.copy(alpha = 0.85f))
             .padding(horizontal = 8.dp),
           contentAlignment = Alignment.CenterStart

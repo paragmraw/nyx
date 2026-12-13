@@ -35,97 +35,136 @@ data class NyxSemanticColors(
   val ambientGlow: Color = Color(0x0DD97706),
 
   val isDark: Boolean = false,
-  val isAmoled: Boolean = false,
   val isTranslucentEnabled: Boolean = false
 )
 
 val LocalNyxColors = staticCompositionLocalOf { NyxSemanticColors() }
 
+/**
+ * A complete accent family: every role that carries the user's hue, hand-tuned for both themes.
+ *
+ * Light and dark are separate values rather than an inversion — dark mode needs lighter, less
+ * saturated fills or the accent glares against true black. Secondary and tertiary are per
+ * palette too: a blue "calendar" label or a green habit heatmap that stayed fixed while the
+ * accent changed was the one thing that made the older palettes feel bolted on.
+ *
+ * Tertiary stays in the green family across all palettes on purpose. It paints completed habits
+ * and the activity heatmap, so it has to keep meaning "done" no matter which accent is chosen.
+ */
 private data class AccentRamp(
   val lightPrimary: Color,
   val lightOnPrimary: Color,
   val lightPrimaryContainer: Color,
   val lightOnPrimaryContainer: Color,
+  val lightSecondary: Color,
+  val lightOnSecondary: Color,
+  val lightTertiary: Color,
+  val lightOnTertiary: Color,
   val darkPrimary: Color,
   val darkOnPrimary: Color,
   val darkPrimaryContainer: Color,
   val darkOnPrimaryContainer: Color,
-  val secondary: Color,
-  val tertiary: Color
+  val darkSecondary: Color,
+  val darkOnSecondary: Color,
+  val darkTertiary: Color,
+  val darkOnTertiary: Color
 )
 
 private fun accentRampFor(palette: AccentPalette): AccentRamp = when (palette) {
-  AccentPalette.AMBER_NYX -> AccentRamp(
-    lightPrimary = Color(0xFFB45309),
+  // Candlelight, the signature hue. Amber-800 keeps it above 4.5:1 as text on white.
+  AccentPalette.AMBER -> AccentRamp(
+    lightPrimary = Color(0xFF92400E),
     lightOnPrimary = Color(0xFFFFFFFF),
     lightPrimaryContainer = Color(0xFFFEF3C7),
     lightOnPrimaryContainer = Color(0xFF451A03),
+    lightSecondary = Color(0xFF145C74),
+    lightOnSecondary = Color(0xFFFFFFFF),
+    lightTertiary = Color(0xFF047857),
+    lightOnTertiary = Color(0xFFFFFFFF),
     darkPrimary = Color(0xFFFBBF24),
     darkOnPrimary = Color(0xFF1C1003),
     darkPrimaryContainer = Color(0xFF5A2606),
     darkOnPrimaryContainer = Color(0xFFFEF3C7),
-    secondary = Color(0xFF0EA5E9),
-    tertiary = Color(0xFF10B981)
+    darkSecondary = Color(0xFF56C9DD),
+    darkOnSecondary = Color(0xFF06282E),
+    darkTertiary = Color(0xFF34D399),
+    darkOnTertiary = Color(0xFF022C22)
   )
-  AccentPalette.COBALT_FOCUS -> AccentRamp(
-    lightPrimary = Color(0xFF1D4ED8),
+  // Muted growth green: at home next to habits, streaks and the activity heatmap.
+  AccentPalette.SAGE -> AccentRamp(
+    lightPrimary = Color(0xFF4A6C51),
     lightOnPrimary = Color(0xFFFFFFFF),
-    lightPrimaryContainer = Color(0xFFDBEAFE),
-    lightOnPrimaryContainer = Color(0xFF1E3A8A),
-    darkPrimary = Color(0xFF60A5FA),
-    darkOnPrimary = Color(0xFF081B3A),
-    darkPrimaryContainer = Color(0xFF203A73),
-    darkOnPrimaryContainer = Color(0xFFDBEAFE),
-    secondary = Color(0xFF06B6D4),
-    tertiary = Color(0xFFF59E0B)
+    lightPrimaryContainer = Color(0xFFDDE8DD),
+    lightOnPrimaryContainer = Color(0xFF152A19),
+    lightSecondary = Color(0xFF7A6350),
+    lightOnSecondary = Color(0xFFFFFFFF),
+    lightTertiary = Color(0xFF2F6B62),
+    lightOnTertiary = Color(0xFFFFFFFF),
+    darkPrimary = Color(0xFFA9CFB0),
+    darkOnPrimary = Color(0xFF102412),
+    darkPrimaryContainer = Color(0xFF37543C),
+    darkOnPrimaryContainer = Color(0xFFDDE8DD),
+    darkSecondary = Color(0xFFD9BCA3),
+    darkOnSecondary = Color(0xFF2A1D12),
+    darkTertiary = Color(0xFF8FCBAF),
+    darkOnTertiary = Color(0xFF0C2417)
   )
-  AccentPalette.EMERALD_FLOW -> AccentRamp(
-    lightPrimary = Color(0xFF047857),
-    lightOnPrimary = Color(0xFFFFFFFF),
-    lightPrimaryContainer = Color(0xFFD1FAE5),
-    lightOnPrimaryContainer = Color(0xFF064E3B),
-    darkPrimary = Color(0xFF34D399),
-    darkOnPrimary = Color(0xFF022C22),
-    darkPrimaryContainer = Color(0xFF0B4F3D),
-    darkOnPrimaryContainer = Color(0xFFD1FAE5),
-    secondary = Color(0xFF14B8A6),
-    tertiary = Color(0xFFF59E0B)
-  )
-  AccentPalette.CORAL_PULSE -> AccentRamp(
+  // Bright red. Pulled towards rose so it never lands on the app's error crimson (#B91C1C).
+  AccentPalette.CRIMSON -> AccentRamp(
     lightPrimary = Color(0xFFBE123C),
     lightOnPrimary = Color(0xFFFFFFFF),
     lightPrimaryContainer = Color(0xFFFFE4E6),
     lightOnPrimaryContainer = Color(0xFF4C0519),
+    lightSecondary = Color(0xFF0F5F6B),
+    lightOnSecondary = Color(0xFFFFFFFF),
+    lightTertiary = Color(0xFF37623F),
+    lightOnTertiary = Color(0xFFFFFFFF),
     darkPrimary = Color(0xFFFB7185),
     darkOnPrimary = Color(0xFF3B0615),
     darkPrimaryContainer = Color(0xFF8C1B3D),
     darkOnPrimaryContainer = Color(0xFFFFE4E6),
-    secondary = Color(0xFFF97316),
-    tertiary = Color(0xFF38BDF8)
+    darkSecondary = Color(0xFF5FCBD3),
+    darkOnSecondary = Color(0xFF06292D),
+    darkTertiary = Color(0xFF86C79A),
+    darkOnTertiary = Color(0xFF0C2414)
   )
-  AccentPalette.VIOLET_DUSK -> AccentRamp(
-    lightPrimary = Color(0xFF6D28D9),
-    lightOnPrimary = Color(0xFFFFFFFF),
-    lightPrimaryContainer = Color(0xFFEDE9FE),
-    lightOnPrimaryContainer = Color(0xFF2E1065),
-    darkPrimary = Color(0xFFA78BFA),
-    darkOnPrimary = Color(0xFF1E0B4B),
-    darkPrimaryContainer = Color(0xFF5230A0),
-    darkOnPrimaryContainer = Color(0xFFEDE9FE),
-    secondary = Color(0xFFEC4899),
-    tertiary = Color(0xFF22D3EE)
+  // Deep wine red: the same family at a lower volume, for people who want warmth without alarm.
+  AccentPalette.GARNET -> AccentRamp(
+    lightPrimary = Color(0xFF7A1F2B),
+    lightOnPrimary = Color(0xFFFDF4F4),
+    lightPrimaryContainer = Color(0xFFF7DDDF),
+    lightOnPrimaryContainer = Color(0xFF43101A),
+    lightSecondary = Color(0xFF5A4A63),
+    lightOnSecondary = Color(0xFFFFFFFF),
+    lightTertiary = Color(0xFF3F6B45),
+    lightOnTertiary = Color(0xFFFFFFFF),
+    darkPrimary = Color(0xFFE7A0A8),
+    darkOnPrimary = Color(0xFF3A0D14),
+    darkPrimaryContainer = Color(0xFF6B1A26),
+    darkOnPrimaryContainer = Color(0xFFF8DCDC),
+    darkSecondary = Color(0xFFBEA9CE),
+    darkOnSecondary = Color(0xFF241733),
+    darkTertiary = Color(0xFF9CC5A3),
+    darkOnTertiary = Color(0xFF102412)
   )
-  AccentPalette.SLATE_MONO -> AccentRamp(
-    lightPrimary = Color(0xFF1E293B),
+  // The night sky Nyx is named after.
+  AccentPalette.COBALT -> AccentRamp(
+    lightPrimary = Color(0xFF1D4ED8),
     lightOnPrimary = Color(0xFFFFFFFF),
-    lightPrimaryContainer = Color(0xFFE2E8F0),
-    lightOnPrimaryContainer = Color(0xFF0F172A),
-    darkPrimary = Color(0xFFE2E8F0),
-    darkOnPrimary = Color(0xFF0F172A),
-    darkPrimaryContainer = Color(0xFF3B4B63),
-    darkOnPrimaryContainer = Color(0xFFF8FAFC),
-    secondary = Color(0xFF7C8CA3),
-    tertiary = Color(0xFFF59E0B)
+    lightPrimaryContainer = Color(0xFFDBEAFE),
+    lightOnPrimaryContainer = Color(0xFF1E3A8A),
+    lightSecondary = Color(0xFF0E7490),
+    lightOnSecondary = Color(0xFFFFFFFF),
+    lightTertiary = Color(0xFF2F6B57),
+    lightOnTertiary = Color(0xFFFFFFFF),
+    darkPrimary = Color(0xFF60A5FA),
+    darkOnPrimary = Color(0xFF08203F),
+    darkPrimaryContainer = Color(0xFF1E3A8A),
+    darkOnPrimaryContainer = Color(0xFFDBEAFE),
+    darkSecondary = Color(0xFF5FC8DC),
+    darkOnSecondary = Color(0xFF062A31),
+    darkTertiary = Color(0xFF8FCBA3),
+    darkOnTertiary = Color(0xFF0C2417)
   )
 }
 
@@ -136,30 +175,34 @@ fun nyxLightColorScheme(palette: AccentPalette): ColorScheme {
     onPrimary = ramp.lightOnPrimary,
     primaryContainer = ramp.lightPrimaryContainer,
     onPrimaryContainer = ramp.lightOnPrimaryContainer,
-    secondary = Color(0xFF0369A1),
-    onSecondary = Color(0xFFFFFFFF),
+    // Secondary and tertiary come from the palette's own ramp. They used to be a fixed blue
+    // and a fixed green, which meant a palette change left blue labels and a green heatmap
+    // behind — the scheme never felt like one family.
+    secondary = ramp.lightSecondary,
+    onSecondary = ramp.lightOnSecondary,
     // Selection surfaces (chips, nav indicator) follow the accent, not a second hue.
     // Previously they were blue while the brand accent was amber, which read as unrelated.
     secondaryContainer = ramp.lightPrimaryContainer,
     onSecondaryContainer = ramp.lightOnPrimaryContainer,
-    tertiary = Color(0xFF047857),
-    onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFD1FAE5),
-    onTertiaryContainer = Color(0xFF02402F),
-    // Deepened from #F6F5F0 so white cards actually read as separate surfaces.
-    background = Color(0xFFEDEAE1),
-    onBackground = Color(0xFF171A1F),
-    surface = Color(0xFFEDEAE1),
-    onSurface = Color(0xFF171A1F),
-    surfaceVariant = Color(0xFFE4E0D4),
-    onSurfaceVariant = Color(0xFF4A5160),
+    tertiary = ramp.lightTertiary,
+    onTertiary = ramp.lightOnTertiary,
+    tertiaryContainer = ramp.lightPrimaryContainer,
+    onTertiaryContainer = ramp.lightOnPrimaryContainer,
+    // Paper white. Cards stay pure white too and are separated by their hairline border and
+    // a soft lift, which keeps the accent and the type as the only sources of colour.
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF15171B),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF15171B),
+    surfaceVariant = Color(0xFFECEBE6),
+    onSurfaceVariant = Color(0xFF4C5058),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF7F5EF),
-    surfaceContainer = Color(0xFFEDEAE1),
-    surfaceContainerHigh = Color(0xFFE4E0D4),
-    surfaceContainerHighest = Color(0xFFDAD5C7),
-    outline = Color(0xFFB0AA99),
-    outlineVariant = Color(0xFFDCD8CC),
+    surfaceContainerLow = Color(0xFFFAFAF7),
+    surfaceContainer = Color(0xFFF4F3EF),
+    surfaceContainerHigh = Color(0xFFECEBE6),
+    surfaceContainerHighest = Color(0xFFE3E1DA),
+    outline = Color(0xFFB3B1A8),
+    outlineVariant = Color(0xFFE1DED4),
     error = Color(0xFFB91C1C),
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFEE2E2),
@@ -167,39 +210,36 @@ fun nyxLightColorScheme(palette: AccentPalette): ColorScheme {
   )
 }
 
-fun nyxDarkColorScheme(palette: AccentPalette, amoled: Boolean): ColorScheme {
+fun nyxDarkColorScheme(palette: AccentPalette): ColorScheme {
   val ramp = accentRampFor(palette)
-  val bg = if (amoled) Color(0xFF000000) else Color(0xFF0B1120)
-  val surfLow = if (amoled) Color(0xFF0C1018) else Color(0xFF111A2B)
-  val surf = if (amoled) Color(0xFF141A28) else Color(0xFF1A2640)
-  val surfHigh = if (amoled) Color(0xFF1B2334) else Color(0xFF23304C)
-  val surfHighest = if (amoled) Color(0xFF232C3F) else Color(0xFF2C3A58)
   return darkColorScheme(
     primary = ramp.darkPrimary,
     onPrimary = ramp.darkOnPrimary,
     primaryContainer = ramp.darkPrimaryContainer,
     onPrimaryContainer = ramp.darkOnPrimaryContainer,
-    secondary = ramp.secondary,
-    onSecondary = Color(0xFF082F49),
+    secondary = ramp.darkSecondary,
+    onSecondary = ramp.darkOnSecondary,
     secondaryContainer = ramp.darkPrimaryContainer,
     onSecondaryContainer = ramp.darkOnPrimaryContainer,
-    tertiary = ramp.tertiary,
-    onTertiary = Color(0xFF022C22),
-    tertiaryContainer = Color(0xFF0B4F3D),
-    onTertiaryContainer = Color(0xFFD1FAE5),
-    background = bg,
-    onBackground = Color(0xFFF8FAFC),
-    surface = bg,
-    onSurface = Color(0xFFF8FAFC),
-    surfaceVariant = surfHigh,
-    onSurfaceVariant = Color(0xFFA3B0C2),
-    surfaceContainerLowest = if (amoled) Color(0xFF000000) else Color(0xFF070C17),
-    surfaceContainerLow = surfLow,
-    surfaceContainer = surf,
-    surfaceContainerHigh = surfHigh,
-    surfaceContainerHighest = surfHighest,
-    outline = Color(0xFF46536B),
-    outlineVariant = Color(0xFF26334B),
+    tertiary = ramp.darkTertiary,
+    onTertiary = ramp.darkOnTertiary,
+    tertiaryContainer = ramp.darkPrimaryContainer,
+    onTertiaryContainer = ramp.darkOnPrimaryContainer,
+    // Pitch black. Surfaces step up in small warm-neutral increments so elevation still reads
+    // without ever lifting the page off true black.
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F5F3),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFF5F5F3),
+    surfaceVariant = Color(0xFF1A1A18),
+    onSurfaceVariant = Color(0xFFA8A8A2),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF080807),
+    surfaceContainer = Color(0xFF101010),
+    surfaceContainerHigh = Color(0xFF181816),
+    surfaceContainerHighest = Color(0xFF212120),
+    outline = Color(0xFF444440),
+    outlineVariant = Color(0xFF262624),
     error = Color(0xFFF87171),
     onError = Color(0xFF450A0A),
     errorContainer = Color(0xFF7F1D1D),
@@ -209,7 +249,6 @@ fun nyxDarkColorScheme(palette: AccentPalette, amoled: Boolean): ColorScheme {
 
 fun nyxSemanticColors(
   isDark: Boolean,
-  isAmoled: Boolean,
   palette: AccentPalette,
   translucentEnabled: Boolean
 ): NyxSemanticColors {
@@ -224,11 +263,9 @@ fun nyxSemanticColors(
   val green = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
 
   val cardFill = when {
-    !translucentEnabled && isAmoled -> Color(0xFF141A28)
-    !translucentEnabled && isDark -> Color(0xFF1A2640)
+    !translucentEnabled && isDark -> Color(0xFF101010)
     !translucentEnabled -> Color(0xFFFFFFFF)
-    isAmoled -> Color(0xE0121826)
-    isDark -> Color(0xE61D2B45)
+    isDark -> Color(0xE6101010)
     else -> Color(0xF2FFFFFF)
   }
 
@@ -244,13 +281,12 @@ fun nyxSemanticColors(
     cardSurface = cardFill,
     cardBorder = when {
       isDark -> Color(0x24FFFFFF)
-      else -> Color(0xFFD5D1C4)
+      else -> Color(0xFFE1DED4)
     },
-    // Was alpha 0.22 at the top-right, which washed the app bar brown and dropped
-    // title contrast. Now a faint wash anchored bottom-left, clear of all headers.
-    ambientGlow = accentColor.copy(alpha = if (isDark) 0.07f else 0.05f),
+    // A faint wash anchored bottom-left, clear of all headers. On true black it reads as a
+    // single lamp-lit corner rather than a gradient across the page.
+    ambientGlow = accentColor.copy(alpha = if (isDark) 0.08f else 0.05f),
     isDark = isDark,
-    isAmoled = isAmoled,
     isTranslucentEnabled = translucentEnabled
   )
 }

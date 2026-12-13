@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A self-ticking countdown for the focus widget.
+
+  Glance cannot animate anything: it emits RemoteViews that the launcher inflates and draws, so
+  there is no frame loop in our process. `Chronometer` is the one framework view that animates
+  itself in the launcher's process, driven by a base timestamp rather than by us pushing frames.
+  That makes it both the only available motion here and, more importantly, the only way for the
+  widget to show a *correct* remaining time between updates instead of a frozen snapshot string.
+-->
+<Chronometer xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_chronometer"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:fontFamily="@font/jetbrains_mono"
+    android:includeFontPadding="false"
+    android:maxLines="1"
+    android:textStyle="bold" />

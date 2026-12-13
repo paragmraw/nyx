@@ -73,6 +73,8 @@ import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.components.PriorityBadge
 import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.designsystem.theme.NyxRadius
+import com.nyx.core.designsystem.theme.pillShape
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.CalendarProviderType
 import com.nyx.core.domain.model.CalendarViewMode
@@ -429,7 +431,7 @@ private fun MonthlyCalendarSection(
                 modifier = Modifier
                   .weight(1f)
                   .fillMaxHeight()
-                  .clip(RoundedCornerShape(10.dp))
+                  .clip(pillShape)
                   .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
                   .clickable { onSelectDay(dayStart) },
                 contentAlignment = Alignment.Center
@@ -602,7 +604,7 @@ private fun DailyHourlyTimelineView(
             Box(
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(NyxRadius.chip))
                 .background(MaterialTheme.colorScheme.secondaryContainer)
                 .padding(10.dp)
             ) {

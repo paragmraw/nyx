@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyx.core.designsystem.components.NyxEmptyState
+import com.nyx.core.designsystem.components.NyxScrollAwareFab
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.domain.model.BooleanOperator
 import com.nyx.core.domain.model.FilterDateScope
@@ -153,6 +155,15 @@ fun TasksFeatureRoute(
     if (initialAction != null) onInitialActionHandled()
   }
 
+  // Two states, one per list: sharing a single one would carry a scroll offset from the summary
+  // card into the task list when the destination changes.
+  val summaryListState = rememberLazyListState()
+  val tasksListState = rememberLazyListState()
+  // Whichever list is actually on screen decides when the FAB gets out of the way.
+  val fabAnchorState =
+    if (state.destination == TaskDestination.Smart(SmartListType.SUMMARY)) summaryListState
+    else tasksListState
+
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = Color.Transparent,
@@ -162,6 +173,7 @@ fun TasksFeatureRoute(
     floatingActionButton = {
       // One FAB. Voice capture moved into the capture dialog as a visible mic button,
       // instead of hiding behind a long-press on a second, near-identical button.
+      NyxScrollAwareFab(listState = fabAnchorState) {
       FloatingActionButton(
         onClick = {
           quickAddSectionId = null
@@ -174,6 +186,7 @@ fun TasksFeatureRoute(
         modifier = Modifier.testTag("tasks_quick_add_fab")
       ) {
         Icon(Icons.Rounded.Add, contentDescription = "New task")
+      }
       }
     }
   ) { innerPadding ->
@@ -364,6 +377,7 @@ fun TasksFeatureRoute(
       // Main Content Area
       if (state.destination == TaskDestination.Smart(SmartListType.SUMMARY)) {
         LazyColumn(
+          state = summaryListState,
           modifier = Modifier
             .fillMaxSize()
             .wrapContentWidth(Alignment.CenterHorizontally)
@@ -388,6 +402,7 @@ fun TasksFeatureRoute(
               }
             } else {
               LazyColumn(
+                state = tasksListState,
                 modifier = Modifier
                   .fillMaxSize()
                   .wrapContentWidth(Alignment.CenterHorizontally)

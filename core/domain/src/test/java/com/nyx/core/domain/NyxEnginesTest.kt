@@ -4,6 +4,7 @@ import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.engine.NaturalLanguageTaskParser
 import com.nyx.core.domain.engine.RecurrenceCalculator
 import com.nyx.core.domain.model.AccentPalette
+import com.nyx.core.domain.model.AppThemeMode
 import com.nyx.core.domain.model.BooleanOperator
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.FilterDateScope
@@ -188,7 +189,7 @@ class NyxEnginesTest {
     val json = Json { encodeDefaults = true }
     val encoded = json.encodeToString(UserPreferences())
 
-    assertTrue(encoded.contains("\"accentPalette\":\"AMBER_NYX\""))
+    assertTrue(encoded.contains("\"accentPalette\":\"AMBER\""))
     assertEquals(UserPreferences(), json.decodeFromString<UserPreferences>(encoded))
   }
 
@@ -204,7 +205,27 @@ class NyxEnginesTest {
   }
 
   @Test
-  fun `Nyx amber accent exposes its settings display name`() {
-    assertEquals("Nyx Amber", AccentPalette.AMBER_NYX.displayName)
+  fun `the curated palette set is five named pigments`() {
+    assertEquals(
+      listOf("Amber", "Sage", "Crimson", "Garnet", "Cobalt"),
+      AccentPalette.entries.map { it.displayName }
+    )
+  }
+
+  @Test
+  fun `a retired palette name falls back to the default instead of failing the payload`() {
+    // Users who picked a palette that has since been removed must not lose every other
+    // preference (theme mode, biometric lock, briefings) to a decode exception.
+    val json = Json {
+      ignoreUnknownKeys = true
+      encodeDefaults = true
+      coerceInputValues = true
+    }
+    val legacy = """{"themeMode":"DARK","accentPalette":"COBALT_FOCUS"}"""
+
+    val decoded = json.decodeFromString<UserPreferences>(legacy)
+
+    assertEquals(AppThemeMode.DARK, decoded.themeMode)
+    assertEquals(AccentPalette.AMBER, decoded.accentPalette)
   }
 }

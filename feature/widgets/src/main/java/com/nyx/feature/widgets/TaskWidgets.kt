@@ -66,7 +66,7 @@ class TasksStandardListWidget : GlanceAppWidget() {
           )
           Box(
             modifier = GlanceModifier
-              .cornerRadius(10.dp)
+              .cornerRadius(style.chipCorner)
               .background(style.accentColor)
               .padding(horizontal = 10.dp, vertical = 4.dp)
               .clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD"))
@@ -91,7 +91,7 @@ class TasksStandardListWidget : GlanceAppWidget() {
                 modifier = GlanceModifier
                   .fillMaxWidth()
                   .padding(vertical = style.rowPadding / 2)
-                  .cornerRadius(10.dp)
+                  .cornerRadius(style.chipCorner)
                   .background(style.cardColor)
                   .padding(horizontal = 10.dp, vertical = style.rowPadding),
                 verticalAlignment = Alignment.CenterVertically
@@ -199,7 +199,7 @@ class TasksQuickAddShortcutWidget : GlanceAppWidget() {
           modifier = GlanceModifier
             .defaultWeight()
             .fillMaxSize()
-            .cornerRadius(12.dp)
+            .cornerRadius(style.chipCorner)
             .background(style.accentColor)
             .clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD")),
           contentAlignment = Alignment.Center
@@ -211,7 +211,7 @@ class TasksQuickAddShortcutWidget : GlanceAppWidget() {
           modifier = GlanceModifier
             .defaultWeight()
             .fillMaxSize()
-            .cornerRadius(12.dp)
+            .cornerRadius(style.chipCorner)
             .background(style.cardColor)
             .clickable(deepLinkAppAction(context, "TASKS", "VOICE_ADD")),
           contentAlignment = Alignment.Center

@@ -61,7 +61,7 @@ class HabitsTodayWidget : GlanceAppWidget() {
             modifier = GlanceModifier
               .fillMaxWidth()
               .padding(vertical = 3.dp)
-              .cornerRadius(8.dp)
+              .cornerRadius(style.rowCorner)
               .background(style.cardColor)
               .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -69,7 +69,7 @@ class HabitsTodayWidget : GlanceAppWidget() {
             Text(habit.name, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize), modifier = GlanceModifier.defaultWeight(), maxLines = 1)
             Box(
               modifier = GlanceModifier
-                .cornerRadius(8.dp)
+                .cornerRadius(style.rowCorner)
                 .background(if (done) Color(0xFF10B981) else style.accentColor)
                 .padding(horizontal = 8.dp, vertical = 3.dp)
                 .clickable(actionRunCallback<CheckInHabitAction>(actionParametersOf(HabitIdParamKey to habit.id)))
@@ -168,7 +168,7 @@ class HabitsMonthlyHeatmapWidget : GlanceAppWidget() {
                   .defaultWeight()
                   .height(16.dp)
                   .padding(2.dp)
-                  .cornerRadius(4.dp)
+                  .cornerRadius(style.cellCorner)
                   .background(Color(0xFF10B981).copy(alpha = alpha))
               ) {}
             }

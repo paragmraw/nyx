@@ -176,24 +176,37 @@ data class WidgetConfig(
 enum class AppThemeMode(val displayName: String) {
   LIGHT("Light"),
   DARK("Dark"),
-  AMOLED_DARK("AMOLED"),
   SYSTEM("System")
 }
 
+/**
+ * The curated accent families.
+ *
+ * Deliberately few. Each one is a complete light/dark ramp (see `NyxColors`) rather than a
+ * single swatch, so switching accent recolours every surface coherently:
+ *
+ *  - [AMBER]   candlelight, the signature Nyx hue.
+ *  - [SAGE]    muted growth green, at home next to habits and streaks.
+ *  - [CRIMSON] bright red, the loudest option in the set.
+ *  - [GARNET]  deep wine red, the same family at a lower volume.
+ *  - [COBALT]  the night sky the app is named after.
+ *
+ * Red is offered as two named tones rather than a free hue, so neither of them can drift
+ * into the exact crimson the app already uses for errors, overdue tasks and high priority.
+ */
 @Serializable
 enum class AccentPalette(val displayName: String, val primaryHex: Long) {
-  AMBER_NYX("Nyx Amber", 0xFFD97706),
-  COBALT_FOCUS("Cobalt Focus", 0xFF2563EB),
-  EMERALD_FLOW("Emerald Flow", 0xFF059669),
-  CORAL_PULSE("Coral Pulse", 0xFFE11D48),
-  VIOLET_DUSK("Violet Dusk", 0xFF7C3AED),
-  SLATE_MONO("Graphite Slate", 0xFF334155)
+  AMBER("Amber", 0xFFD97706),
+  SAGE("Sage", 0xFF6E9078),
+  CRIMSON("Crimson", 0xFFBE123C),
+  GARNET("Garnet", 0xFF7A1F2B),
+  COBALT("Cobalt", 0xFF2563EB)
 }
 
 @Serializable
 data class UserPreferences(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-  val accentPalette: AccentPalette = AccentPalette.AMBER_NYX,
+  val accentPalette: AccentPalette = AccentPalette.AMBER,
   val useDynamicColor: Boolean = false,
   /**
    * Opt-in glassmorphism. Defaults to false: translucent cards over a gradient reduce

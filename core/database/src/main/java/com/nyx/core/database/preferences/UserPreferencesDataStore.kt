@@ -28,6 +28,11 @@ class UserPreferencesDataStore @Inject constructor(
   private val json = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
+    // The palette list is curated, so a saved value can disappear between releases. Without
+    // this, one retired palette would throw on decode and drop the user's entire preferences
+    // payload (see the runCatching fallbacks below). Unknown enum values now reset to the
+    // current default instead of nuking everything else.
+    coerceInputValues = true
   }
 
   private val prefsKey = stringPreferencesKey("user_preferences_json")
