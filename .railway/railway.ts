@@ -50,7 +50,6 @@ export default defineRailway(() => {
       ACCESS_TOKEN_MINUTES: preserve(),
       DATABASE_URL: Postgres.env.DATABASE_URL,
       ENVIRONMENT: preserve(),
-      GOOGLE_CLIENT_IDS: preserve(),
       JWT_ALGORITHM: preserve(),
       JWT_SECRET: preserve(),
       LOG_LEVEL: preserve(),

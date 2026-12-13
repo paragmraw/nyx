@@ -1,6 +1,5 @@
 package com.nyx.ui
 
-import android.content.Context
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,6 +7,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,9 +48,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +65,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
@@ -81,9 +88,15 @@ fun SettingsScreen(
   preferences: UserPreferences,
   backupStatus: String?,
   authState: AuthState,
+  recoveryCode: String?,
   cloudSyncState: CloudSyncState,
-  onGoogleSignIn: (Context) -> Unit,
-  onGoogleSignOut: () -> Unit,
+  onSignIn: (String, String) -> Unit,
+  onRegister: (String, String) -> Unit,
+  onSignOut: () -> Unit,
+  onRecoverPassword: (String, String, String) -> Unit,
+  onChangePassword: (String, String) -> Unit,
+  onReissueRecoveryCode: () -> Unit,
+  onRecoveryCodeDismissed: () -> Unit,
   onSyncNow: () -> Unit,
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectAccent: (AccentPalette) -> Unit,
@@ -102,6 +115,30 @@ fun SettingsScreen(
   var pendingExportPayload by remember { mutableStateOf<String?>(null) }
   var showPinDialog by remember { mutableStateOf(false) }
   var newPinText by remember { mutableStateOf("") }
+  var cloudUsername by rememberSaveable { mutableStateOf("") }
+  // Deliberately not rememberSaveable: a password must never be written to saved instance state.
+  var cloudPassword by remember { mutableStateOf("") }
+  var showRecoverDialog by remember { mutableStateOf(false) }
+  var showChangePasswordDialog by remember { mutableStateOf(false) }
+  var recoverUsername by rememberSaveable { mutableStateOf("") }
+  var recoverCode by remember { mutableStateOf("") }
+  var recoverNewPassword by remember { mutableStateOf("") }
+  var currentPasswordInput by remember { mutableStateOf("") }
+  var newPasswordInput by remember { mutableStateOf("") }
+
+  // Clear the fields once a session exists so signing out later does not reveal the old password.
+  LaunchedEffect(authState.isSignedIn) {
+    if (authState.isSignedIn) {
+      cloudUsername = ""
+      cloudPassword = ""
+      recoverCode = ""
+      recoverNewPassword = ""
+      currentPasswordInput = ""
+      newPasswordInput = ""
+      showRecoverDialog = false
+      showChangePasswordDialog = false
+    }
+  }
 
   // Briefings and the Quick-Add bar both need POST_NOTIFICATIONS, so the request can no longer be
   // hard-wired to a single toggle. Remember what to enable once the user answers.
@@ -331,7 +368,7 @@ fun SettingsScreen(
     item {
       NyxSectionHeader(
         title = "Cloud & Offline Sync",
-        subtitle = "Google sign-in, multi-device sync and conflict preservation"
+        subtitle = "Username sign-in, multi-device sync and conflict preservation"
       )
       Spacer(Modifier.height(10.dp))
       NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -347,9 +384,9 @@ fun SettingsScreen(
 
         if (authState.isSignedIn) {
           Text(
-            text = authState.email ?: "Signed in with Google",
+            text = authState.username ?: "Signed in",
             style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.testTag("cloud_account_email")
+            modifier = Modifier.testTag("cloud_account_username")
           )
           Spacer(Modifier.height(6.dp))
           Text(
@@ -392,23 +429,97 @@ fun SettingsScreen(
               modifier = Modifier.testTag("cloud_sync_now_button")
             ) { Text("Sync now") }
             OutlinedButton(
-              onClick = onGoogleSignOut,
+              onClick = onSignOut,
               enabled = !authState.isBusy,
               modifier = Modifier.testTag("cloud_sign_out_button")
             ) { Text("Sign out") }
           }
+          Spacer(Modifier.height(4.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            TextButton(
+              onClick = { showChangePasswordDialog = true },
+              enabled = !authState.isBusy,
+              modifier = Modifier.testTag("cloud_change_password_button")
+            ) { Text("Change password") }
+            TextButton(
+              onClick = onReissueRecoveryCode,
+              enabled = !authState.isBusy,
+              modifier = Modifier.testTag("cloud_recovery_code_button")
+            ) { Text("Recovery code") }
+          }
         } else {
           Text(
-            text = "Sign in to sync across devices. Signing out never deletes local Nyx data.",
+            text = "Sign in to sync across devices, or create a new account. " +
+              "Signing out never deletes local Nyx data.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
           Spacer(Modifier.height(10.dp))
-          Button(
-            onClick = { onGoogleSignIn(context) },
+          val credentialsReady = cloudUsername.isNotBlank() && cloudPassword.isNotEmpty()
+          val credentialsEnabled = !authState.isBusy && authState.configurationMessage == null
+          OutlinedTextField(
+            value = cloudUsername,
+            onValueChange = { cloudUsername = it },
+            label = { Text("Username") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Ascii,
+              imeAction = ImeAction.Next
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("cloud_username_field")
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = cloudPassword,
+            onValueChange = { cloudPassword = it },
+            label = { Text("Password") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Password,
+              imeAction = ImeAction.Done
+            ),
+            // Submitting from the keyboard mirrors the Sign in button.
+            keyboardActions = KeyboardActions(
+              onDone = {
+                if (credentialsReady && credentialsEnabled) onSignIn(cloudUsername, cloudPassword)
+              }
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("cloud_password_field")
+          )
+          Spacer(Modifier.height(12.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Button(
+              onClick = { onSignIn(cloudUsername, cloudPassword) },
+              enabled = credentialsReady && credentialsEnabled,
+              modifier = Modifier.testTag("cloud_sign_in_button")
+            ) { Text(if (authState.isBusy) "Signing in…" else "Sign in") }
+            OutlinedButton(
+              onClick = { onRegister(cloudUsername, cloudPassword) },
+              enabled = credentialsReady && credentialsEnabled,
+              modifier = Modifier.testTag("cloud_register_button")
+            ) { Text("Create account") }
+          }
+          TextButton(
+            onClick = {
+              recoverUsername = cloudUsername
+              showRecoverDialog = true
+            },
             enabled = !authState.isBusy && authState.configurationMessage == null,
-            modifier = Modifier.testTag("cloud_google_sign_in_button")
-          ) { Text(if (authState.isBusy) "Signing in…" else "Sign in with Google") }
+            modifier = Modifier.testTag("cloud_forgot_password_button")
+          ) { Text("Forgot password?") }
         }
         authState.error?.let { message ->
           Spacer(Modifier.height(8.dp))
@@ -417,6 +528,15 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.testTag("cloud_auth_error")
+          )
+        }
+        authState.notice?.let { message ->
+          Spacer(Modifier.height(8.dp))
+          Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.testTag("cloud_auth_notice")
           )
         }
         cloudSyncState.error?.let { message ->
@@ -491,6 +611,158 @@ fun SettingsScreen(
         }
       }
     }
+  }
+
+  // Shown once after registration, a recovery, or an explicit re-issue. It is the only copy: the
+  // backend stores a hash, so a dismissed dialog cannot be reopened.
+  if (recoveryCode != null) {
+    AlertDialog(
+      onDismissRequest = onRecoveryCodeDismissed,
+      title = { Text("Save your recovery code") },
+      text = {
+        Column {
+          SelectionContainer {
+            Text(
+              text = recoveryCode,
+              style = MaterialTheme.typography.titleMedium,
+              modifier = Modifier.testTag("recovery_code_value")
+            )
+          }
+          Spacer(Modifier.height(12.dp))
+          Text(
+            text = "This is the only way to reset a forgotten password: Nyx has no email recovery. " +
+              "It is shown once and replaces any earlier code.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = onRecoveryCodeDismissed,
+          modifier = Modifier.testTag("recovery_code_dismiss")
+        ) { Text("I've saved it") }
+      }
+    )
+  }
+
+  if (showRecoverDialog) {
+    AlertDialog(
+      onDismissRequest = { showRecoverDialog = false },
+      title = { Text("Reset password") },
+      text = {
+        Column {
+          Text(
+            text = "Enter your recovery code to set a new password. Every device is signed out.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(Modifier.height(12.dp))
+          OutlinedTextField(
+            value = recoverUsername,
+            onValueChange = { recoverUsername = it },
+            label = { Text("Username") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("recover_username_field")
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = recoverCode,
+            onValueChange = { recoverCode = it },
+            label = { Text("Recovery code") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Ascii,
+              imeAction = ImeAction.Next
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("recover_code_field")
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = recoverNewPassword,
+            onValueChange = { recoverNewPassword = it },
+            label = { Text("New password") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("recover_new_password_field")
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = { onRecoverPassword(recoverUsername, recoverCode, recoverNewPassword) },
+          enabled = !authState.isBusy && recoverCode.isNotBlank() && recoverNewPassword.isNotEmpty(),
+          modifier = Modifier.testTag("recover_submit_button")
+        ) { Text("Reset password") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showRecoverDialog = false }) { Text("Cancel") }
+      }
+    )
+  }
+
+  if (showChangePasswordDialog) {
+    AlertDialog(
+      onDismissRequest = { showChangePasswordDialog = false },
+      title = { Text("Change password") },
+      text = {
+        Column {
+          Text(
+            text = "Every device, including this one, will need the new password.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(Modifier.height(12.dp))
+          OutlinedTextField(
+            value = currentPasswordInput,
+            onValueChange = { currentPasswordInput = it },
+            label = { Text("Current password") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("current_password_field")
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = newPasswordInput,
+            onValueChange = { newPasswordInput = it },
+            label = { Text("New password") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("new_password_field")
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = { onChangePassword(currentPasswordInput, newPasswordInput) },
+          enabled = !authState.isBusy &&
+            currentPasswordInput.isNotEmpty() &&
+            newPasswordInput.isNotEmpty(),
+          modifier = Modifier.testTag("change_password_submit_button")
+        ) { Text("Change password") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showChangePasswordDialog = false }) { Text("Cancel") }
+      }
+    )
   }
 
   if (showPinDialog) {

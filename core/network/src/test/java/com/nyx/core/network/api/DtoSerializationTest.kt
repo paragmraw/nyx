@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DtoSerializationTest {
@@ -15,12 +14,13 @@ class DtoSerializationTest {
   @Test
   fun `auth response follows backend wire names`() {
     val response = json.decodeFromString<AuthResponse>(
-      """{"accessToken":"a","refreshToken":"r","tokenType":"bearer","expiresIn":3600,"user":{"id":"u1","email":"u@example.com","displayName":"User","avatarUrl":null}}"""
+      """{"accessToken":"a","refreshToken":"r","tokenType":"bearer","expiresIn":3600,"user":{"id":"u1","username":"nyx-user","displayName":"Nyx User"}}"""
     )
     assertEquals("u1", response.user.id)
+    assertEquals("nyx-user", response.user.username)
     assertEquals(3_600L, response.expiresIn)
-    assertNull(response.user.avatarUrl)
     val encoded = json.encodeToString(response)
+    assertFalse(encoded.contains("email"))
     assertFalse(encoded.contains("avatarUrl"))
   }
 

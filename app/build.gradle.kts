@@ -8,16 +8,17 @@ plugins {
   alias(libs.plugins.hilt.android)
 }
 
-val cloudLocalProperties = Properties()
-val cloudLocalPropertiesFile = rootProject.file("local.properties")
-if (cloudLocalPropertiesFile.exists()) {
-  cloudLocalPropertiesFile.inputStream().use(cloudLocalProperties::load)
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+  localPropertiesFile.inputStream().use(localProperties::load)
 }
 
-fun cloudValue(propertyName: String): String {
+/** Resolves a configuration value from Gradle properties, the environment, or local.properties. */
+fun configuredValue(propertyName: String): String {
   return (project.findProperty(propertyName) as? String)?.takeUnless { it.isBlank() }
     ?: System.getenv(propertyName)?.takeUnless { it.isBlank() }
-    ?: cloudLocalProperties.getProperty(propertyName)?.takeUnless { it.isBlank() }
+    ?: localProperties.getProperty(propertyName)?.takeUnless { it.isBlank() }
     .orEmpty()
 }
 
@@ -35,8 +36,21 @@ fun buildConfigString(value: String): String = buildString {
   append('"')
 }
 
-val cloudApiBaseUrl = cloudValue("API_BASE_URL")
-val cloudGoogleWebClientId = cloudValue("GOOGLE_WEB_CLIENT_ID")
+val cloudApiBaseUrl = configuredValue("API_BASE_URL")
+
+// Release signing material is never committed: *.jks and local.properties are both gitignored.
+// Values resolve from Gradle properties, the environment, then local.properties, matching the
+// cloud settings above so there is one configuration convention in this build.
+val releaseKeystorePath = configuredValue("KEYSTORE_PATH").ifBlank { "$rootDir/my-upload-key.jks" }
+val releaseStorePassword = configuredValue("STORE_PASSWORD")
+val releaseKeyAlias = configuredValue("KEY_ALIAS").ifBlank { "upload" }
+val releaseKeyPassword = configuredValue("KEY_PASSWORD")
+val releaseKeystoreFile = file(releaseKeystorePath)
+val releaseSigningProblems = buildList {
+  if (!releaseKeystoreFile.isFile) add("no keystore at ${releaseKeystoreFile.path}")
+  if (releaseStorePassword.isEmpty()) add("STORE_PASSWORD is not set")
+  if (releaseKeyPassword.isEmpty()) add("KEY_PASSWORD is not set")
+}
 
 android {
   namespace = "com.nyx"
@@ -51,18 +65,20 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "API_BASE_URL", buildConfigString(cloudApiBaseUrl))
-    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", buildConfigString(cloudGoogleWebClientId))
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      // Left empty when credentials are absent so configuration still succeeds; release tasks then
+      // fail below with an actionable message instead of AGP's bare "Keystore file not set".
+      if (releaseSigningProblems.isEmpty()) {
+        storeFile = releaseKeystoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
     }
     create("debugConfig") {
       // .gitignore excludes *.keystore, so a fresh clone has no rootDir/debug.keystore and used to
@@ -103,6 +119,27 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+// Release packaging must not fail with an opaque Gradle message when the upload key is absent.
+// Debug builds are unaffected because these tasks never run for them.
+if (releaseSigningProblems.isNotEmpty()) {
+  val signingHelp = buildString {
+    append("Release signing is not configured: ")
+    append(releaseSigningProblems.joinToString("; "))
+    append(". Place my-upload-key.jks in the repository root and set STORE_PASSWORD and ")
+    append("KEY_PASSWORD in local.properties, as Gradle properties, or as environment variables. ")
+    append("Debug builds do not need them.")
+  }
+  tasks.matching { task ->
+    task.name.startsWith("assembleRelease") ||
+      task.name.startsWith("bundleRelease") ||
+      task.name.startsWith("installRelease") ||
+      task.name.startsWith("packageRelease") ||
+      task.name.startsWith("validateSigningRelease")
+  }.configureEach {
+    doFirst { throw GradleException(signingHelp) }
   }
 }
 

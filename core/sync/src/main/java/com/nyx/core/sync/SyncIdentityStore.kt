@@ -26,7 +26,7 @@ class SyncIdentityStore @Inject constructor(
       }
     }
 
-  /** Prevents a different Google account from merging this installation's Room data. */
+  /** Prevents a different Nyx account from merging this installation's Room data. */
   fun claimAccount(accountId: String): Boolean = synchronized(this) {
     val existing = preferences.getString(KEY_ACCOUNT_ID, null)
     if (existing != null) return@synchronized existing == accountId

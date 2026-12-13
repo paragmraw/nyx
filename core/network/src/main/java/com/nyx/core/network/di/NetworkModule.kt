@@ -2,9 +2,7 @@ package com.nyx.core.network.di
 
 import com.nyx.core.network.api.CloudApi
 import com.nyx.core.network.api.KtorCloudApi
-import com.nyx.core.network.auth.CredentialManagerGoogleAuthenticator
 import com.nyx.core.network.auth.EncryptedSessionStore
-import com.nyx.core.network.auth.GoogleAuthenticator
 import com.nyx.core.network.auth.SessionStore
 import dagger.Binds
 import dagger.Module
@@ -50,7 +48,4 @@ object NetworkModule {
 abstract class NetworkBindingsModule {
   @Binds @Singleton abstract fun bindCloudApi(impl: KtorCloudApi): CloudApi
   @Binds @Singleton abstract fun bindSessionStore(impl: EncryptedSessionStore): SessionStore
-  @Binds @Singleton abstract fun bindGoogleAuthenticator(
-    impl: CredentialManagerGoogleAuthenticator
-  ): GoogleAuthenticator
 }

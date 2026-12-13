@@ -13,8 +13,5 @@ import javax.inject.Singleton
 object CloudConfigurationModule {
   @Provides
   @Singleton
-  fun provideCloudConfig(): CloudConfig = CloudConfig(
-    apiBaseUrl = BuildConfig.API_BASE_URL,
-    googleWebClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
-  )
+  fun provideCloudConfig(): CloudConfig = CloudConfig(apiBaseUrl = BuildConfig.API_BASE_URL)
 }

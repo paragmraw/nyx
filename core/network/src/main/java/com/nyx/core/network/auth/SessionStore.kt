@@ -86,16 +86,17 @@ class EncryptedSessionStore @Inject constructor(
     val access = preferences.getString(KEY_ACCESS, null) ?: return@withContext null
     val refresh = preferences.getString(KEY_REFRESH, null) ?: return@withContext null
     val userId = preferences.getString(KEY_USER_ID, null) ?: return@withContext null
-    val email = preferences.getString(KEY_EMAIL, null).orEmpty()
+    // Sessions written by the removed Google flow have no username. Treat them as signed out
+    // instead of restoring a token pair for an account the app can no longer display.
+    val username = preferences.getString(KEY_USERNAME, null) ?: return@withContext null
     StoredTokens(
       accessToken = access,
       refreshToken = refresh,
       expiresAtMillis = preferences.getLong(KEY_EXPIRES_AT, 0L),
       user = CloudUser(
         id = userId,
-        email = email,
-        displayName = preferences.getString(KEY_DISPLAY_NAME, null).orEmpty(),
-        avatarUrl = preferences.getString(KEY_AVATAR, null)
+        username = username,
+        displayName = preferences.getString(KEY_DISPLAY_NAME, null).orEmpty()
       )
     )
   }
@@ -108,9 +109,8 @@ class EncryptedSessionStore @Inject constructor(
         .putString(KEY_REFRESH, response.refreshToken)
         .putLong(KEY_EXPIRES_AT, expiresAt)
         .putString(KEY_USER_ID, response.user.id)
-        .putString(KEY_EMAIL, response.user.email)
+        .putString(KEY_USERNAME, response.user.username)
         .putString(KEY_DISPLAY_NAME, response.user.displayName)
-        .putString(KEY_AVATAR, response.user.avatarUrl)
         .commit()
       if (!success) throw SecurityException("Secure cloud session storage could not be written.")
     }
@@ -131,8 +131,7 @@ class EncryptedSessionStore @Inject constructor(
     const val KEY_REFRESH = "refresh"
     const val KEY_EXPIRES_AT = "expires_at"
     const val KEY_USER_ID = "user_id"
-    const val KEY_EMAIL = "email"
+    const val KEY_USERNAME = "username"
     const val KEY_DISPLAY_NAME = "display_name"
-    const val KEY_AVATAR = "avatar"
   }
 }

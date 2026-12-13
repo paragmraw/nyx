@@ -27,9 +27,6 @@ dependencies {
   api(libs.kotlinx.serialization.json)
 
   implementation(libs.androidx.core.ktx)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services.auth)
-  implementation(libs.google.id)
   implementation(libs.androidx.security.crypto)
   implementation(libs.hilt.android)
   ksp(libs.hilt.compiler)

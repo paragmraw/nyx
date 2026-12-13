@@ -4,22 +4,14 @@ import java.net.URI
 
 /** Runtime cloud configuration supplied by the app's BuildConfig, never by source constants. */
 data class CloudConfig(
-  val apiBaseUrl: String = "",
-  val googleWebClientId: String = ""
+  val apiBaseUrl: String = ""
 ) {
-  /** Returns an actionable setup message, or null when both values are usable. */
+  /** Returns an actionable setup message, or null when cloud sync is usable. */
   fun validationError(): String? {
-    val problems = buildList {
-      if (apiBaseUrl.isBlank()) {
-        add("Set API_BASE_URL in local.properties, Gradle properties, or the environment.")
-      } else {
-        runCatching { requireApiBaseUrl() }.exceptionOrNull()?.let { add(it.message.orEmpty()) }
-      }
-      if (googleWebClientId.isBlank()) {
-        add("Set GOOGLE_WEB_CLIENT_ID to the OAuth Web client ID used by the backend.")
-      }
+    if (apiBaseUrl.isBlank()) {
+      return "Set API_BASE_URL in local.properties, Gradle properties, or the environment."
     }
-    return problems.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    return runCatching { requireApiBaseUrl() }.exceptionOrNull()?.message
   }
 
   fun requireApiBaseUrl(): String {
@@ -37,14 +29,6 @@ data class CloudConfig(
       throw CloudConfigurationException("API_BASE_URL must be an absolute http(s) URL.")
     }
     return value
-  }
-
-  fun requireGoogleWebClientId(): String {
-    return googleWebClientId.trim().takeIf { it.isNotEmpty() }
-      ?: throw CloudConfigurationException(
-        "Google sign-in is not configured. Set GOOGLE_WEB_CLIENT_ID to the backend's OAuth Web " +
-          "client ID in local.properties, a Gradle property, or the environment."
-      )
   }
 
   fun endpoint(path: String): String = requireApiBaseUrl() + "/" + path.trimStart('/')

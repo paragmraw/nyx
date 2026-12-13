@@ -5,7 +5,26 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
-data class GoogleAuthRequest(val idToken: String)
+data class RegisterRequest(val username: String, val password: String)
+
+@Serializable
+data class LoginRequest(val username: String, val password: String)
+
+@Serializable
+data class RecoverRequest(
+  val username: String,
+  val recoveryCode: String,
+  val newPassword: String
+)
+
+@Serializable
+data class ChangePasswordRequest(
+  val currentPassword: String,
+  val newPassword: String
+)
+
+@Serializable
+data class RecoveryCodeResponse(val recoveryCode: String)
 
 @Serializable
 data class RefreshRequest(val refreshToken: String)
@@ -16,9 +35,8 @@ data class LogoutRequest(val refreshToken: String)
 @Serializable
 data class CloudUser(
   val id: String,
-  val email: String,
-  val displayName: String = "",
-  val avatarUrl: String? = null
+  val username: String,
+  val displayName: String = ""
 )
 
 @Serializable
@@ -27,7 +45,12 @@ data class AuthResponse(
   val refreshToken: String,
   val tokenType: String = "bearer",
   val expiresIn: Long,
-  val user: CloudUser
+  val user: CloudUser,
+  /**
+   * Present only on a response that minted a code: registration and password recovery. Every other
+   * response omits it, so the field stays null and the UI shows no dialog.
+   */
+  val recoveryCode: String? = null
 )
 
 @Serializable

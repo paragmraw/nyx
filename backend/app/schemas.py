@@ -50,8 +50,33 @@ class HealthResponse(ApiModel):
     database: Literal["ready", "unavailable"]
 
 
-class GoogleAuthRequest(RequestModel):
-    id_token: str = Field(min_length=1, max_length=16_384)
+USERNAME_PATTERN = r"^[A-Za-z0-9._-]+$"
+
+
+class RegisterRequest(RequestModel):
+    """A new account. The username is stored lowercased, so uniqueness is case-insensitive."""
+
+    username: str = Field(min_length=3, max_length=32, pattern=USERNAME_PATTERN)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class LoginRequest(RequestModel):
+    # Login is deliberately laxer than registration: unknown or legacy usernames must fail with
+    # one generic credential error instead of a distinguishing 422 shape.
+    username: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RecoverRequest(RequestModel):
+    username: str = Field(min_length=1, max_length=32)
+    # Grouping hyphens and case are normalised server-side, so the field only bounds the size.
+    recovery_code: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ChangePasswordRequest(RequestModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class RefreshRequest(RequestModel):
@@ -64,9 +89,8 @@ class LogoutRequest(RequestModel):
 
 class UserResponse(ApiModel):
     id: str
-    email: str
+    username: str
     display_name: str
-    avatar_url: str | None
 
 
 class TokenResponse(ApiModel):
@@ -75,6 +99,16 @@ class TokenResponse(ApiModel):
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
     user: UserResponse
+
+
+class CredentialResponse(TokenResponse):
+    """A token pair plus the one-and-only-once view of the account's recovery code."""
+
+    recovery_code: str
+
+
+class RecoveryCodeResponse(ApiModel):
+    recovery_code: str
 
 
 class RemoteChange(ApiModel):

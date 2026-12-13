@@ -1,6 +1,5 @@
 package com.nyx.ui
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nyx.core.database.dao.TaskDao
@@ -44,6 +43,7 @@ class NyxAppViewModel @Inject constructor(
 ) : ViewModel() {
 
   val authState: StateFlow<AuthState> = authRepository.state
+  val recoveryCode: StateFlow<String?> = authRepository.recoveryCode
   val cloudSyncState: StateFlow<CloudSyncState> = syncEngine.state
 
   val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
@@ -132,14 +132,39 @@ class NyxAppViewModel @Inject constructor(
     focusTimerController.configure(taskId = taskId, taskTitle = taskTitle.ifBlank { "Task Focus" })
   }
 
-  fun signInWithGoogle(activityContext: Context) {
+  fun signIn(username: String, password: String) {
     viewModelScope.launch {
-      authRepository.signIn(activityContext).onSuccess { syncScheduler.requestImmediate() }
+      authRepository.signIn(username, password).onSuccess { syncScheduler.requestImmediate() }
+    }
+  }
+
+  fun registerCloudAccount(username: String, password: String) {
+    viewModelScope.launch {
+      authRepository.register(username, password).onSuccess { syncScheduler.requestImmediate() }
     }
   }
 
   fun signOutOfCloud() {
     viewModelScope.launch { authRepository.signOut() }
+  }
+
+  fun recoverPassword(username: String, recoveryCode: String, newPassword: String) {
+    viewModelScope.launch {
+      authRepository.recover(username, recoveryCode, newPassword)
+        .onSuccess { syncScheduler.requestImmediate() }
+    }
+  }
+
+  fun changeCloudPassword(currentPassword: String, newPassword: String) {
+    viewModelScope.launch { authRepository.changePassword(currentPassword, newPassword) }
+  }
+
+  fun reissueRecoveryCode() {
+    viewModelScope.launch { authRepository.rotateRecoveryCode() }
+  }
+
+  fun dismissRecoveryCode() {
+    authRepository.clearRecoveryCode()
   }
 
   fun syncCloudNow() {

@@ -29,7 +29,7 @@ enum class CloudSyncStatus { IDLE, SYNCING, SUCCESS, ERROR, OFFLINE }
 
 data class CloudSyncState(
   val isSignedIn: Boolean = false,
-  val email: String? = null,
+  val username: String? = null,
   val status: CloudSyncStatus = CloudSyncStatus.IDLE,
   val lastSyncAtMillis: Long? = null,
   val error: String? = null,
@@ -71,7 +71,7 @@ class SyncEngine @Inject constructor(
   val state: StateFlow<CloudSyncState> = combine(sessionStore.session, progress) { session, value ->
     CloudSyncState(
       isSignedIn = session != null,
-      email = session?.user?.email,
+      username = session?.user?.username,
       status = value.status,
       lastSyncAtMillis = value.lastSyncAtMillis,
       error = value.error,

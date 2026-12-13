@@ -35,10 +35,14 @@ class User(Base):
     __table_args__ = (CheckConstraint("cursor >= 0", name="ck_users_cursor_nonnegative"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_string)
-    google_sub: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    email: Mapped[str] = mapped_column(String(320), index=True)
+    # Nullable only so accounts created before password auth existed keep their rows. Every
+    # account this API creates sets both columns; a NULL password can never authenticate.
+    username: Mapped[str | None] = mapped_column(String(32), unique=True, index=True, nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Hashed recovery code. NULL means the account has no code yet: it can still sign in, and can
+    # mint one from Settings, but cannot recover a forgotten password until it does.
+    recovery_code_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    avatar_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     cursor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(

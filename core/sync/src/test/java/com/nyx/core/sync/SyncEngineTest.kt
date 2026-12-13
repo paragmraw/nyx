@@ -36,7 +36,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SyncEngineTest {
-  private val user = CloudUser("account-1", "one@example.com")
+  private val user = CloudUser("account-1", "nyx-user")
 
   @Test
   fun `first sign in pushes local rows before pulling and ignores push cursor`() = runTest {
@@ -104,7 +104,7 @@ class SyncEngineTest {
     assertEquals(SyncResult.Offline, engine.syncNow())
     val state = withTimeout(2_000) { engine.state.first { it.status == CloudSyncStatus.OFFLINE } }
     assertTrue(state.isSignedIn)
-    assertEquals("one@example.com", state.email)
+    assertEquals("nyx-user", state.username)
     assertEquals(1, store.pending.size)
   }
 
@@ -149,7 +149,7 @@ class SyncEngineTest {
     assertTrue(engine(api, store, identityStore = identity).syncNow() is SyncResult.Success)
     api.calls.clear()
 
-    val otherAccount = FakeSessionStore(CloudUser("account-2", "two@example.com"))
+    val otherAccount = FakeSessionStore(CloudUser("account-2", "other-user"))
     val result = engine(
       api,
       store,
@@ -172,7 +172,7 @@ class SyncEngineTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     return SyncEngine(
       api = api,
-      config = CloudConfig("https://cloud.example.com", "web-client"),
+      config = CloudConfig("https://cloud.example.com"),
       sessionStore = sessionStore,
       localStore = store,
       identityStore = identityStore ?: SyncIdentityStore(context),
@@ -196,8 +196,22 @@ private class FakeCloudApi : CloudApi {
   var pushHandler: (PushRequest) -> PushResponse = { PushResponse(emptyList()) }
   var pullHandler: (Long) -> PullResponse = { PullResponse(emptyList(), it, false) }
 
-  override suspend fun authenticateGoogle(idToken: String): AuthResponse =
+  override suspend fun register(username: String, password: String): AuthResponse =
     throw UnsupportedOperationException()
+
+  override suspend fun login(username: String, password: String): AuthResponse =
+    throw UnsupportedOperationException()
+
+  override suspend fun recover(
+    username: String,
+    recoveryCode: String,
+    newPassword: String
+  ): AuthResponse = throw UnsupportedOperationException()
+
+  override suspend fun changePassword(currentPassword: String, newPassword: String) =
+    throw UnsupportedOperationException()
+
+  override suspend fun rotateRecoveryCode(): String = throw UnsupportedOperationException()
 
   override suspend fun logout() = Unit
 
@@ -246,7 +260,7 @@ private class FakeLocalStore(
 }
 
 private class FakeSessionStore(
-  private val user: CloudUser = CloudUser("account-1", "one@example.com")
+  private val user: CloudUser = CloudUser("account-1", "nyx-user")
 ) : SessionStore {
   private val tokens = StoredTokens("access", "refresh", System.currentTimeMillis() + 100_000, user)
   private val mutableSession = MutableStateFlow<CloudSession?>(CloudSession(user, tokens.expiresAtMillis))

@@ -1,4 +1,3 @@
-from functools import cached_property
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -21,7 +20,6 @@ class Settings(BaseSettings):
     jwt_algorithm: Literal["HS256"] = "HS256"
     access_token_minutes: int = Field(default=30, ge=5, le=1440)
     refresh_token_days: int = Field(default=30, ge=1, le=365)
-    google_client_ids: str = ""
     log_level: str = "INFO"
     max_request_bytes: int = Field(default=1_048_576, ge=1024, le=10_485_760)
 
@@ -74,7 +72,3 @@ class Settings(BaseSettings):
         if self.realtime_mode == "postgres" and self.database_url.startswith("sqlite"):
             raise ValueError("REALTIME_MODE=postgres requires a PostgreSQL DATABASE_URL")
         return self
-
-    @cached_property
-    def google_client_id_list(self) -> list[str]:
-        return [client_id.strip() for client_id in self.google_client_ids.split(",") if client_id.strip()]

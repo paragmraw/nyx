@@ -21,7 +21,7 @@ FastAPI authentication and offline-first multi-device sync for Nyx. Production u
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
 
-   Set `DATABASE_URL` and at least one Google Web/Android OAuth client ID in `GOOGLE_CLIENT_IDS` (comma-separated). Do not use a real secret in source control.
+   Set `DATABASE_URL` and a random `JWT_SECRET`. Accounts are created through `POST /v1/auth/register`; no identity provider needs to be configured. Do not use a real secret in source control.
 
 4. Run migrations and the development server:
 
@@ -30,7 +30,7 @@ FastAPI authentication and offline-first multi-device sync for Nyx. Production u
    uvicorn app.main:app --reload --port 8000
    ```
 
-Tests use a temporary async SQLite database through the same SQLAlchemy models/routes, including JSON payload round trips. They never enable a production authentication bypass: locally signed test Google JWTs are checked by a mocked `google.oauth2.id_token.verify_oauth2_token` implementation.
+Tests use a temporary async SQLite database through the same SQLAlchemy models/routes, including JSON payload round trips. They never enable a production authentication bypass: passwords are hashed and verified by the real `app.security` code in every test.
 
 ```powershell
 pytest
@@ -45,7 +45,6 @@ pytest
 | `JWT_ALGORITHM` | No | `HS256` only. |
 | `ACCESS_TOKEN_MINUTES` | No | `30`. |
 | `REFRESH_TOKEN_DAYS` | No | `30`. |
-| `GOOGLE_CLIENT_IDS` | For Google login | Comma-separated allowed OAuth client IDs. Login returns 503 if unconfigured and 401 on verification/audience failure. |
 | `ENVIRONMENT` | No | Use `production` in production. Enables HSTS and PostgreSQL validation. |
 | `LOG_LEVEL` | No | `INFO`. Application logs are JSON and omit credentials/entity payloads. |
 | `MAX_REQUEST_BYTES` | No | `1048576`; applies to HTTP request bodies, including chunked bodies. |
@@ -66,7 +65,11 @@ All request and response JSON field names are lower camel case. Validation failu
 
 - `GET /health/live` is public and does not touch the database. It returns `{"status":"ok"}` and is Railway's deploy healthcheck.
 - `GET /health` is public readiness. Success: `{"status":"ok","database":"ready"}`. Database failure: HTTP 503 with `{"status":"degraded","database":"unavailable"}`; internals are not exposed.
-- `POST /v1/auth/google`, body `{"idToken":"..."}`. Verifies Google's signature, issuer, expiry, and audience. Response: `{"accessToken":"...","refreshToken":"...","tokenType":"bearer","expiresIn":1800,"user":{"id":"uuid","email":"...","displayName":"","avatarUrl":null}}`.
+- `POST /v1/auth/register`, body `{"username":"nyx-user","password":"at-least-8-chars"}`. Creates the account and returns 201 with the first token pair plus `recoveryCode`, the one-time code that resets a forgotten password. `username` is 3-32 characters of letters, digits, `.`, `_` or `-`, is stored lowercased, and is unique case-insensitively; a duplicate returns 409 `{"detail":"username_taken"}`.
+- `POST /v1/auth/login`, body `{"username":"nyx-user","password":"..."}`. Returns `{"accessToken":"...","refreshToken":"...","tokenType":"bearer","expiresIn":1800,"user":{"id":"uuid","username":"nyx-user","displayName":"nyx-user"}}`. A wrong password and an unknown username both return 401 `{"detail":"invalid_credentials"}` so login cannot be used to enumerate accounts. Passwords are stored as salted scrypt hashes; a hash made with older work factors is upgraded transparently on the next successful login.
+- `POST /v1/auth/recover`, body `{"username":"...","recoveryCode":"K7QM-3ZP4-...","newPassword":"..."}`. Resets a forgotten password and returns the same shape as registration with a freshly rotated code. Case and hyphens in the code are ignored. A wrong code and an unknown username both return 401 `{"detail":"invalid_recovery_code"}`. Every refresh family is revoked, so all devices must sign in again; the calling device gets the new token pair. The used code stops working.
+- `POST /v1/auth/password` requires access auth, body `{"currentPassword":"...","newPassword":"..."}`. Returns 204 and revokes every refresh family, including the caller's: an access token carries no family claim, so this is the only safe scope for a credential change. A wrong current password returns 401 `{"detail":"invalid_credentials"}`.
+- `POST /v1/auth/recovery-code` requires access auth and returns 200 `{"recoveryCode":"..."}`, replacing any previous code. Only its scrypt hash is stored, so the response is the single chance to see it. Accounts created before recovery codes existed use this to get their first one.
 - `POST /v1/auth/refresh`, body `{"refreshToken":"..."}`; returns the same token response. Only SHA-256 refresh-token hashes are stored. Rotation marks the old token used. Reuse revokes its whole family, including the latest token.
 - `POST /v1/auth/logout` requires an access-JWT Bearer header and returns 204. With body `{"refreshToken":"..."}`, that token must belong to the access-token user and only its family is revoked; this is the native Android behavior so other devices stay signed in. With no body, every refresh-token family for the authenticated user is revoked.
 - `GET /v1/sync/pull?cursor=0&limit=100` requires access auth. `cursor` is nonnegative; `limit` is 1..200. Response: `{"changes":[RemoteChange],"nextCursor":0,"hasMore":false}`. `RemoteChange` is `{"entityType":"tasks","entityId":"...","version":1,"updatedAtMillis":0,"deleted":false,"payload":{}}`. Versions are allocated from a locked per-user cursor. Results are ordered by version and capped at the cursor snapshot taken for the request.

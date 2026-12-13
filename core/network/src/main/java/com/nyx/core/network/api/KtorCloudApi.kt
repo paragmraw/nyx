@@ -27,13 +27,56 @@ class KtorCloudApi @Inject constructor(
   private val config: CloudConfig,
   private val tokens: AccessTokenCoordinator
 ) : CloudApi {
-  override suspend fun authenticateGoogle(idToken: String): AuthResponse = withTransientRetry {
-    val response = client.post(config.endpoint("/v1/auth/google")) {
+  override suspend fun register(username: String, password: String): AuthResponse = withTransientRetry {
+    val response = client.post(config.endpoint("/v1/auth/register")) {
       contentType(ContentType.Application.Json)
-      setBody(GoogleAuthRequest(idToken))
+      setBody(RegisterRequest(username, password))
     }
     response.successBody<AuthResponse>()
   }
+
+  override suspend fun login(username: String, password: String): AuthResponse = withTransientRetry {
+    val response = client.post(config.endpoint("/v1/auth/login")) {
+      contentType(ContentType.Application.Json)
+      setBody(LoginRequest(username, password))
+    }
+    response.successBody<AuthResponse>()
+  }
+
+  override suspend fun recover(
+    username: String,
+    recoveryCode: String,
+    newPassword: String
+  ): AuthResponse = withTransientRetry {
+    val response = client.post(config.endpoint("/v1/auth/recover")) {
+      contentType(ContentType.Application.Json)
+      setBody(RecoverRequest(username, recoveryCode, newPassword))
+    }
+    response.successBody<AuthResponse>()
+  }
+
+  override suspend fun changePassword(currentPassword: String, newPassword: String) {
+    val response = authorizedResponse { token ->
+      client.post(config.endpoint("/v1/auth/password")) {
+        header(HttpHeaders.Authorization, "Bearer $token")
+        contentType(ContentType.Application.Json)
+        setBody(ChangePasswordRequest(currentPassword, newPassword))
+      }
+    }
+    if (!response.status.isSuccess()) {
+      throw CloudApiException(
+        response.status.value,
+        "Password change failed (HTTP ${response.status.value})."
+      )
+    }
+    response.bodyAsText()
+  }
+
+  override suspend fun rotateRecoveryCode(): String = authorizedResponse { token ->
+    client.post(config.endpoint("/v1/auth/recovery-code")) {
+      header(HttpHeaders.Authorization, "Bearer $token")
+    }
+  }.successBody<RecoveryCodeResponse>().recoveryCode
 
   override suspend fun logout() {
     val response = authorizedResponse { token ->
@@ -101,7 +144,7 @@ class KtorCloudApi @Inject constructor(
     }
   }
 
-  /** Retries the sign-in request across a serverless cold-start gateway error. */
+  /** Retries the credential exchange across a serverless cold-start gateway error. */
   private suspend fun <T> withTransientRetry(block: suspend () -> T): T {
     val delays = longArrayOf(1_000L, 2_000L, 4_000L)
     var last: Throwable? = null

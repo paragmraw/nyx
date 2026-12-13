@@ -32,7 +32,7 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class KtorCloudApiTest {
-  private val user = CloudUser("user-1", "user@example.com", "User")
+  private val user = CloudUser("user-1", "nyx-user", "User")
   private val authResponse = AuthResponse("new-access", "new-refresh", "bearer", 3600, user)
 
   @Test
@@ -131,11 +131,28 @@ class KtorCloudApiTest {
   }
 
   @Test
-  fun `sign in retries a serverless cold start 502`() = runTest {
+  fun `login posts the username and password to the login endpoint`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals("/v1/auth/login", request.url.encodedPath)
+      val body = Json.decodeFromString<LoginRequest>((request.body as TextContent).text)
+      assertEquals("nyx-user", body.username)
+      assertEquals("correct horse battery", body.password)
+      jsonResponse(Json.encodeToString(authResponse))
+    }
+    val store = FakeSessionStore(null)
+
+    val response = api(engine, store).login("nyx-user", "correct horse battery")
+
+    assertEquals("new-access", response.accessToken)
+    assertEquals("nyx-user", response.user.username)
+  }
+
+  @Test
+  fun `registration retries a serverless cold start 502`() = runTest {
     val calls = AtomicInteger(0)
     val engine = MockEngine { request ->
       when (request.url.encodedPath) {
-        "/v1/auth/google" -> {
+        "/v1/auth/register" -> {
           if (calls.incrementAndGet() == 1) {
             respond("", HttpStatusCode.BadGateway)
           } else {
@@ -147,10 +164,88 @@ class KtorCloudApiTest {
     }
     val store = FakeSessionStore(null)
 
-    val response = api(engine, store).authenticateGoogle("id-token")
+    val response = api(engine, store).register("nyx-user", "correct horse battery")
 
     assertEquals("new-access", response.accessToken)
     assertEquals(2, calls.get())
+  }
+
+  @Test
+  fun `taken username surfaces the 409 status for the repository to explain`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals("/v1/auth/register", request.url.encodedPath)
+      respond("", HttpStatusCode.Conflict)
+    }
+
+    val error = runCatching {
+      api(engine, FakeSessionStore(null)).register("nyx-user", "correct horse battery")
+    }.exceptionOrNull()
+
+    assertEquals(409, (error as CloudApiException).httpStatus)
+  }
+
+  @Test
+  fun `recovery posts the username, code and new password`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals("/v1/auth/recover", request.url.encodedPath)
+      val body = Json.decodeFromString<RecoverRequest>((request.body as TextContent).text)
+      assertEquals("nyx-user", body.username)
+      assertEquals("K7QM-3ZP4-AAAA-BBBB", body.recoveryCode)
+      assertEquals("brand new password", body.newPassword)
+      jsonResponse(Json.encodeToString(authResponse.copy(recoveryCode = "ZZZZ-YYYY-XXXX-WWWW")))
+    }
+
+    val response = api(engine, FakeSessionStore(null))
+      .recover("nyx-user", "K7QM-3ZP4-AAAA-BBBB", "brand new password")
+
+    assertEquals("ZZZZ-YYYY-XXXX-WWWW", response.recoveryCode)
+  }
+
+  @Test
+  fun `password change sends an authorized request and accepts 204`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals("/v1/auth/password", request.url.encodedPath)
+      assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
+      val body = Json.decodeFromString<ChangePasswordRequest>((request.body as TextContent).text)
+      assertEquals("correct horse battery", body.currentPassword)
+      assertEquals("brand new password", body.newPassword)
+      respond("", HttpStatusCode.NoContent)
+    }
+    val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+
+    api(engine, store).changePassword("correct horse battery", "brand new password")
+  }
+
+  @Test
+  fun `password change surfaces a rejected current password as 401`() = runTest {
+    val engine = MockEngine { request ->
+      when (request.url.encodedPath) {
+        "/v1/auth/password" -> respond("", HttpStatusCode.Unauthorized)
+        // The coordinator retries once after a refresh; keep that path failing too.
+        "/v1/auth/refresh" -> respond("", HttpStatusCode.Unauthorized)
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+
+    val error = runCatching {
+      api(engine, store).changePassword("wrong", "brand new password")
+    }.exceptionOrNull()
+
+    // A dead refresh token means the session is over, so the caller sees the expired-session type.
+    assertTrue(error is SessionExpiredException || (error as? CloudApiException)?.httpStatus == 401)
+  }
+
+  @Test
+  fun `recovery code rotation returns the issued code`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals("/v1/auth/recovery-code", request.url.encodedPath)
+      assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
+      jsonResponse("""{"recoveryCode":"ZZZZ-YYYY-XXXX-WWWW"}""")
+    }
+    val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+
+    assertEquals("ZZZZ-YYYY-XXXX-WWWW", api(engine, store).rotateRecoveryCode())
   }
 
   @Test
@@ -165,7 +260,7 @@ class KtorCloudApiTest {
     val client = HttpClient(engine) {
       install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
     }
-    val config = CloudConfig("https://cloud.example.com", "web-client")
+    val config = CloudConfig("https://cloud.example.com")
     return KtorCloudApi(client, config, AccessTokenCoordinator(client, config, store))
   }
 

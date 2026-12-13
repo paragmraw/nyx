@@ -95,6 +95,7 @@ fun NyxAppShell(
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
   val authState by viewModel.authState.collectAsStateWithLifecycle()
+  val recoveryCode by viewModel.recoveryCode.collectAsStateWithLifecycle()
   val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
@@ -356,9 +357,15 @@ fun NyxAppShell(
                 preferences = preferences,
                 backupStatus = backupStatus,
                 authState = authState,
+                recoveryCode = recoveryCode,
                 cloudSyncState = cloudSyncState,
-                onGoogleSignIn = viewModel::signInWithGoogle,
-                onGoogleSignOut = viewModel::signOutOfCloud,
+                onSignIn = viewModel::signIn,
+                onRegister = viewModel::registerCloudAccount,
+                onSignOut = viewModel::signOutOfCloud,
+                onRecoverPassword = viewModel::recoverPassword,
+                onChangePassword = viewModel::changeCloudPassword,
+                onReissueRecoveryCode = viewModel::reissueRecoveryCode,
+                onRecoveryCodeDismissed = viewModel::dismissRecoveryCode,
                 onSyncNow = viewModel::syncCloudNow,
                 onSelectThemeMode = viewModel::setThemeMode,
                 onSelectAccent = viewModel::setAccentPalette,
