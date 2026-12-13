@@ -284,7 +284,9 @@ class AuthRepositoryCredentialsTest {
 
     assertTrue(result.isFailure)
     assertNull(store.saved)
-    val state = withTimeout(5_000) { repository.state.first { !it.isSignedIn } }
+    // signOut clears the session store before it publishes the error, so wait for the state that
+    // carries the message rather than for the first signed-out emission.
+    val state = withTimeout(5_000) { repository.state.first { !it.isSignedIn && it.error != null } }
     assertNull(state.username)
     assertTrue(state.error.orEmpty().contains("Signed out on this device"))
   }
