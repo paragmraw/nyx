@@ -12,6 +12,7 @@ import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -85,7 +86,10 @@ class AuthRepositoryCredentialsTest {
   ) = AuthRepository(api, store, CloudConfig("https://nyx.test"))
 
   @Test
-  fun `sign in stores the session and exposes the username`() = runTest {
+  fun `sign in stores the session and exposes the username`() = runBlocking {
+    // runBlocking, not runTest: the repository publishes state from its own Dispatchers.Default
+    // scope, and runTest's virtual clock would fast-forward past the timeout before that real
+    // thread emitted. Here the timeout is wall-clock time, so the wait is deterministic.
     val store = FakeStore()
     val repository = repository(FakeApi(loginResult = { success }), store)
 
@@ -93,9 +97,7 @@ class AuthRepositoryCredentialsTest {
 
     assertTrue(result.isSuccess)
     assertEquals(success, store.saved)
-    // The repository publishes state from its own scope, so wait for the emission instead of
-    // reading a value that may not have been collected yet.
-    val state = withTimeout(2_000) { repository.state.first { it.isSignedIn } }
+    val state = withTimeout(5_000) { repository.state.first { it.isSignedIn } }
     assertEquals("nyx-user", state.username)
     assertNull(state.error)
   }
@@ -177,7 +179,7 @@ class AuthRepositoryCredentialsTest {
   }
 
   @Test
-  fun `change password drops the local session and reports what happened`() = runTest {
+  fun `change password drops the local session and reports what happened`() = runBlocking {
     val store = FakeStore()
     store.save(success)
     val repository = repository(FakeApi(changePasswordResult = { Unit }), store)
@@ -186,7 +188,7 @@ class AuthRepositoryCredentialsTest {
 
     assertTrue(result.isSuccess)
     assertNull(store.saved)
-    val state = withTimeout(2_000) { repository.state.first { !it.isSignedIn && it.notice != null } }
+    val state = withTimeout(5_000) { repository.state.first { !it.isSignedIn && it.notice != null } }
     assertTrue(state.notice.orEmpty().contains("Sign in again"))
     assertNull(state.error)
   }
@@ -270,7 +272,7 @@ class AuthRepositoryCredentialsTest {
   }
 
   @Test
-  fun `sign out clears the session even when the server call fails`() = runTest {
+  fun `sign out clears the session even when the server call fails`() = runBlocking {
     val store = FakeStore()
     store.save(success)
     val api = object : FakeApi() {
@@ -282,7 +284,7 @@ class AuthRepositoryCredentialsTest {
 
     assertTrue(result.isFailure)
     assertNull(store.saved)
-    val state = withTimeout(2_000) { repository.state.first { !it.isSignedIn } }
+    val state = withTimeout(5_000) { repository.state.first { !it.isSignedIn } }
     assertNull(state.username)
     assertTrue(state.error.orEmpty().contains("Signed out on this device"))
   }
