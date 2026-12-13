@@ -15,11 +15,13 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -37,6 +39,9 @@ class KtorCloudApiTest {
   fun `concurrent 401 responses share one refresh and retry`() = runTest {
     val refreshCalls = AtomicInteger(0)
     val oldAccessCalls = AtomicInteger(0)
+    // Hold the first 401 open until both requests have read the old token, so the
+    // shared-refresh assertion does not depend on coroutine scheduling.
+    val bothOldRequestsStarted = CompletableDeferred<Unit>()
     val engine = MockEngine { request ->
       when (request.url.encodedPath) {
         "/v1/auth/refresh" -> {
@@ -45,7 +50,8 @@ class KtorCloudApiTest {
         }
         "/v1/sync/pull" -> {
           if (request.headers[HttpHeaders.Authorization] == "Bearer old-access") {
-            oldAccessCalls.incrementAndGet()
+            if (oldAccessCalls.incrementAndGet() == 2) bothOldRequestsStarted.complete(Unit)
+            withTimeout(5_000) { bothOldRequestsStarted.await() }
             respond("", HttpStatusCode.Unauthorized)
           } else {
             assertEquals("Bearer new-access", request.headers[HttpHeaders.Authorization])
