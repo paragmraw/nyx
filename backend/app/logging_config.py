@@ -12,7 +12,15 @@ class JsonFormatter(logging.Formatter):
             "event": getattr(record, "event", record.getMessage()),
             "message": record.getMessage(),
         }
-        for key in ("user_id", "client_id", "applied", "conflicts", "cursor", "reason"):
+        for key in (
+            "user_id",
+            "client_id",
+            "applied",
+            "conflicts",
+            "cursor",
+            "reason",
+            "mode",
+        ):
             if hasattr(record, key):
                 event[key] = getattr(record, key)
         return json.dumps(event, separators=(",", ":"))

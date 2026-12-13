@@ -36,10 +36,14 @@ async def sync_websocket(socket: WebSocket) -> None:
     if user_id is None:
         await socket.close(code=1008, reason="Unauthorized")
         return
+    if settings.realtime_mode == "off":
+        # The client falls back to WorkManager polling instead of reconnecting forever.
+        await socket.close(code=1013, reason="Realtime disabled")
+        return
 
     await socket.accept()
-    hub = socket.app.state.hub
-    await hub.connect(user_id, socket)
+    realtime = socket.app.state.realtime
+    await realtime.connect(user_id, socket)
     try:
         while True:
             message = await socket.receive_text()
@@ -58,4 +62,4 @@ async def sync_websocket(socket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        await hub.disconnect(user_id, socket)
+        await realtime.disconnect(user_id, socket)

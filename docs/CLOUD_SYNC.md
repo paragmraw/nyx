@@ -54,16 +54,36 @@ For the new `com.nyx` Android OAuth client, register the current local debug sig
 
 ## Railway
 
-The existing Railway service, identified by the unchanged project/service IDs in the deployment workflow, deploys the `backend/` directory with its Dockerfile. The `Postgres` service supplies `DATABASE_URL` through a Railway reference. Container startup runs `python -m alembic upgrade head` before Uvicorn starts, and `railway.json` checks `/health`. This works for uploaded Docker services where Railway does not apply a separate pre-deploy command.
+The Railway project `nyx` (environment `production`) has two services:
 
-Required service variables:
+- `nyx`: the FastAPI backend, built from `backend/Dockerfile`.
+- `Postgres`: the managed PostgreSQL database and its 5 GB volume.
 
-- `DATABASE_URL=${{Postgres.DATABASE_URL}}`
+The repository is the source of truth for both services. `.railway/railway.ts` declares the GitHub source, root directory `backend`, Dockerfile build, healthcheck, pre-deploy migration, replica count, serverless setting, and the Postgres database/volume. The service was renamed from `daycraft` to `nyx` in place, so its ID, data, variables, and public domain were preserved. The existing generated service domain stays in `.railway/railway.ts` because omitting it would detach the live endpoint; it is a public value. The full origin used by CI and the Android `API_BASE_URL` is stored in the GitHub secret `NYX_API_ORIGIN`, and the Railway project/environment/service IDs are stored as GitHub secrets rather than committed.
+
+Railway's native GitHub integration deploys `main` automatically; no GitHub `RAILWAY_TOKEN` secret is used. Pull requests only run tests. Infrastructure changes are reviewed and applied locally with:
+
+```powershell
+railway config plan --detailed-exit-code
+railway config apply
+```
+
+`railway.json` Config-as-Code was removed because Railway deprecated it (unread after 2027-01-01). `.github/workflows/railway-check.yml` only typechecks `.railway/railway.ts`; it never talks to Railway and needs no token.
+
+Required service variables are preserved from the live project:
+
+- `DATABASE_URL`: Railway reference to `Postgres.DATABASE_URL`.
 - `JWT_SECRET`: random at least 32 bytes, stored only as a Railway variable.
 - `GOOGLE_CLIENT_IDS`: comma-separated OAuth client IDs accepted by the backend.
 - `ENVIRONMENT=production`, `JWT_ALGORITHM=HS256`, `ACCESS_TOKEN_MINUTES=30`, `REFRESH_TOKEN_DAYS=30`.
 
-Run one API replica. The WebSocket hub is process-local; horizontal scaling requires shared pub/sub such as Redis. PostgreSQL state and version locking remain safe across replicas, but realtime notifications would otherwise be process-local.
+Serverless and multi-replica settings:
+
+- `sleepApplication: true` lets Railway stop the API after idle traffic.
+- `DATABASE_POOL_MODE=null` prevents idle PostgreSQL pool connections from keeping a sleeping container awake. Use `pooled` for an always-on deployment.
+- `REALTIME_MODE=postgres` fans WebSocket invalidations out over PostgreSQL `LISTEN/NOTIFY`. The listener opens when the first local socket connects and closes when the last one disconnects, so it does not keep an idle serverless service awake. With `REALTIME_MODE=local`, run one replica; realtime notifications are otherwise confined to the replica that handled the push.
+- **Replica Limits** are set in `.railway/railway.ts` through `deploy.limitOverride.containers`: `cpu: 1` and `memoryBytes: 1073741824` (1 vCPU / 1 GiB) per replica. This is Railway's per-replica ceiling, not horizontal autoscaling; the service keeps one replica and vertically uses up to that cap. Raise both values if the sync workload needs more headroom. The cap bounds cost; if it is set too low, Railway restarts/crashes the replica instead of letting it exceed the limit.
+- `preDeployCommand` runs `python -m alembic upgrade head` once per deployment. Alembic also takes a PostgreSQL advisory lock, so concurrent `MIGRATE_ON_START=1` fallback starts cannot race.
 
 PostgreSQL point-in-time recovery is currently **disabled** and no recovery bucket is wired. Evaluate Railway PITR pricing/prerequisites and enable it separately if independent cloud recovery is required; sync itself is not a backup guarantee.
 
@@ -71,15 +91,17 @@ PostgreSQL point-in-time recovery is currently **disabled** and no recovery buck
 
 No live Nyx production origin is published in this repository. Configure the deployed origin externally; its health endpoint is `/health`.
 
-`.github/workflows/android-ci.yml` runs domain/network/sync/app unit tests and assembles a debug APK on pull requests and `main` pushes. Its uploaded artifact is named `nyx-debug-apk`.
+`.github/workflows/android-ci.yml` runs domain/network/sync/app unit tests and assembles a debug APK on pull requests and `main` pushes that touch Android sources. Its uploaded artifact is named `nyx-debug-apk`.
 
-`.github/workflows/backend-ci-cd.yml` tests backend changes on Python 3.12. On `main`, the production job installs Railway CLI and runs `railway up ./backend --path-as-root`; migrations and health checks are then handled by Railway. Pull requests never deploy.
+`.github/workflows/backend-ci-cd.yml` tests backend changes on Python 3.12. On `main` it waits for the native Railway deployment and verifies `$NYX_API_ORIGIN/health`; it does not deploy and needs no Railway deploy token. The optional health check reads the `NYX_API_ORIGIN` secret. Pull requests never deploy.
 
-Repository configuration for `paragmraw/nyx` (the empty Nyx GitHub repository at migration start):
+`.github/workflows/railway-check.yml` typechecks the IaC file on `.railway/**` changes without contacting Railway.
 
-- Secret `RAILWAY_TOKEN`: Railway project token scoped to the existing project and production environment. Create it in Railway **Project → Settings → Tokens**, then add it to GitHub Actions secrets.
-- Variable `NYX_API_ORIGIN`: set this to the deployed Nyx API origin. There is no old-origin or other compiled-in fallback; the post-deployment health check is skipped while this variable is empty.
-- Optional GitHub Environment `production` protection rules can require approval before deployment.
+Repository configuration for `paragmraw/nyx`:
+
+- Secret `NYX_API_ORIGIN`: set this to the deployed Nyx API origin. There is no compiled-in fallback; the post-deployment health check is skipped while this secret is empty.
+- Optional GitHub Environment `production` protection rules can require approval for the backend workflow.
+- No `RAILWAY_TOKEN` GitHub secret is required. Railway's GitHub App connection handles deployments; replica limits are applied through the IaC file, not through a token.
 
 No Android signing secrets or Google OAuth client secret are required by these CI jobs.
 
@@ -101,8 +123,8 @@ Google sign-in, two-device conflict resolution, process-restart session restorat
 
 ## Verification completed
 
-- Backend after the Nyx rebrand: 27 tests pass with strict pytest configuration; authentication, Nyx JWT claims, refresh rotation/reuse, sync pagination/conflicts, user isolation, body limits, logging identity, OpenAPI identity, and WebSockets are covered.
-- Database compatibility: PostgreSQL tables and Alembic `0001_initial` remain unchanged. No production migration or deployment was run for this rebrand.
+- Backend after the Nyx rebrand: 31 tests pass with strict pytest configuration; authentication, Nyx JWT claims, refresh rotation/reuse, sync pagination/conflicts, user isolation, body limits, logging identity, OpenAPI identity, WebSockets, health/live, and the multi-replica LISTEN/NOTIFY broker are covered.
+- Database compatibility: PostgreSQL tables and Alembic `0001_initial` remain unchanged. Railway runs `alembic upgrade head` in the pre-deploy step under a PostgreSQL advisory lock.
 - Android: the preceding migration tasks validated domain, network, sync, and app unit tests. `:app:assembleDebug` succeeds after the cloud-origin change; `API_BASE_URL` remains configuration-only with no compiled-in fallback.
 - Automation: workflow YAML, metadata JSON, protected CI paths, and the OpenAPI before/after diff are checked in the Task 5 migration report.
 
@@ -110,7 +132,7 @@ Google sign-in, two-device conflict resolution, process-restart session restorat
 
 1. In Google Cloud Console, configure OAuth consent, create a Web OAuth client, and create a new Android OAuth client for package `com.nyx` using the debug SHA-1 above. Add release/Play SHA-1 values for those builds.
 2. Set the existing Railway service variable `GOOGLE_CLIENT_IDS` to the Web OAuth client ID. Set local `GOOGLE_WEB_CLIENT_ID` to the same value. No OAuth client secret belongs in Android.
-3. Create a production-scoped Railway project token and add it as GitHub Actions secret `RAILWAY_TOKEN` in `paragmraw/nyx`, then configure the `NYX_API_ORIGIN` repository variable.
-4. Commit and push these changes to `main`; backend deployment cannot run in GitHub until that secret exists.
+3. Confirm the Railway GitHub App can access `paragmraw/nyx`, then review and apply `.railway/railway.ts` locally with `railway config plan` / `railway config apply`. Set the GitHub repository secret `NYX_API_ORIGIN`; no `RAILWAY_TOKEN` deploy secret is needed.
+4. Commit and push these changes to `main`; Railway's native GitHub integration deploys `backend/` automatically. The first deploy runs the pre-deploy migration and checks `/health/live`.
 5. Install the APK on two devices, sign in, and test offline edits, conflict behavior, process restart, sign-out on one device, and realtime propagation.
 6. Optionally enable PostgreSQL PITR after reviewing its cost and bucket requirements.

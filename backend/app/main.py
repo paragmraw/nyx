@@ -13,9 +13,9 @@ from app.middleware import (
     SecurityAndBodyLimitMiddleware,
     body_limit_exception_handler,
 )
+from app.realtime import ConnectionHub, RealtimeRouter
 from app.routers import auth, sync, ws
 from app.schemas import HealthResponse
-from app.websocket import ConnectionHub
 
 logger = logging.getLogger("nyx.health")
 
@@ -26,8 +26,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        yield
-        await app.state.database.dispose()
+        await app.state.realtime.start()
+        try:
+            yield
+        finally:
+            await app.state.realtime.stop()
+            await app.state.database.dispose()
 
     app = FastAPI(
         title="Nyx API",
@@ -37,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.database = Database(settings)
     app.state.hub = ConnectionHub()
+    app.state.realtime = RealtimeRouter(settings, app.state.hub, app.state.database)
     app.add_middleware(
         SecurityAndBodyLimitMiddleware,
         max_body_bytes=settings.max_request_bytes,
@@ -46,6 +51,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(sync.router)
     app.include_router(ws.router)
+
+    @app.get("/health/live", tags=["health"])
+    async def live() -> dict[str, str]:
+        # Railway's deploy healthcheck uses this DB-free liveness path so a brief
+        # database outage does not fail an otherwise healthy rollout.
+        return {"status": "ok"}
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     async def health(request: Request) -> JSONResponse:

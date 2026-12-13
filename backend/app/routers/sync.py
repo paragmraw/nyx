@@ -159,7 +159,7 @@ async def push(
         next_cursor = user.cursor
 
     if body.changes:
-        await request.app.state.hub.publish(
+        request.app.state.realtime.publish_soon(
             principal.user_id,
             {
                 "type": "sync",

@@ -49,16 +49,23 @@ pytest
 | `ENVIRONMENT` | No | Use `production` in production. Enables HSTS and PostgreSQL validation. |
 | `LOG_LEVEL` | No | `INFO`. Application logs are JSON and omit credentials/entity payloads. |
 | `MAX_REQUEST_BYTES` | No | `1048576`; applies to HTTP request bodies, including chunked bodies. |
+| `DATABASE_POOL_MODE` | No | `pooled`; use `null` for Railway serverless so idle pool connections do not keep the container awake. |
+| `DATABASE_POOL_SIZE` | No | `5`; pooled mode only. |
+| `DATABASE_MAX_OVERFLOW` | No | `10`; pooled mode only. |
+| `DATABASE_POOL_TIMEOUT_SECONDS` | No | `30`; pooled mode only. |
+| `REALTIME_MODE` | No | `local` (one replica); `postgres` fans invalidations out with `LISTEN/NOTIFY` so any replica can notify any socket; `off` closes WebSockets with 1013. |
+| `REALTIME_CHANNEL` | No | `nyx_realtime`; must be a PostgreSQL identifier. |
 
 Access and refresh JWTs use issuer `nyx` and audience `nyx-api`; the signing algorithm remains `HS256`. Tokens issued with the previous issuer or audience are rejected after the backend cutover, so existing users must authenticate again. Refresh-token rotation and reuse revocation are unchanged.
 
-No CORS middleware or wildcard origins are enabled. The Docker container runs `python -m alembic upgrade head` before starting Uvicorn, so a failed migration prevents startup; `railway.json` checks `/health`. The container runs as a non-root user and expands Railway's `PORT` in its shell-form command.
+No CORS middleware or wildcard origins are enabled. Railway runs `preDeployCommand` (`python -m alembic upgrade head`) once per deployment before the new container serves traffic; Alembic takes a PostgreSQL advisory lock, so a `MIGRATE_ON_START=1` fallback cannot race across replicas. The container runs as a non-root user and expands Railway's `PORT` in its shell-form command. Railway's deploy healthcheck is currently `/health` because the live commit predates the DB-free `/health/live` route; after the next push, switch `healthcheckPath` to `/health/live` (recommended). `/health` remains the readiness probe used by CI.
 
 ## HTTP API
 
 All request and response JSON field names are lower camel case. Validation failures use FastAPI's standard 422 response. Authenticated failures return 401 with `WWW-Authenticate: Bearer`.
 
-- `GET /health` is public. Success: `{"status":"ok","database":"ready"}`. Database failure: HTTP 503 with `{"status":"degraded","database":"unavailable"}`; internals are not exposed.
+- `GET /health/live` is public and does not touch the database. It returns `{"status":"ok"}` and is Railway's deploy healthcheck.
+- `GET /health` is public readiness. Success: `{"status":"ok","database":"ready"}`. Database failure: HTTP 503 with `{"status":"degraded","database":"unavailable"}`; internals are not exposed.
 - `POST /v1/auth/google`, body `{"idToken":"..."}`. Verifies Google's signature, issuer, expiry, and audience. Response: `{"accessToken":"...","refreshToken":"...","tokenType":"bearer","expiresIn":1800,"user":{"id":"uuid","email":"...","displayName":"","avatarUrl":null}}`.
 - `POST /v1/auth/refresh`, body `{"refreshToken":"..."}`; returns the same token response. Only SHA-256 refresh-token hashes are stored. Rotation marks the old token used. Reuse revokes its whole family, including the latest token.
 - `POST /v1/auth/logout` requires an access-JWT Bearer header and returns 204. With body `{"refreshToken":"..."}`, that token must belong to the access-token user and only its family is revoked; this is the native Android behavior so other devices stay signed in. With no body, every refresh-token family for the authenticated user is revoked.
@@ -71,4 +78,15 @@ Allowed `entityType` values: `folders`, `task_lists`, `task_sections`, `tags`, `
 
 `GET /v1/ws` (WebSocket upgrade) requires `Authorization: Bearer <accessToken>`. Query parameter `access_token` is supported only for clients (notably browsers) that cannot set WebSocket headers; prefer headers because URLs may be logged. Authentication failure closes with policy-violation code 1008. Native protocol ping/pong is handled by Uvicorn; application clients may also send `ping` or `{"type":"ping"}` for `{"type":"pong"}`.
 
-A committed nonempty push sends only `{"type":"sync","cursor":123,"originClientId":"device-id"}` to that user's sockets. Entity payloads are never sent over WebSocket. The hub is process-local: run **one API replica** unless it is replaced with a shared pub/sub layer such as Redis. All database state remains safe across replicas, but invalidation would otherwise be local to the replica receiving a push.
+A committed nonempty push sends only `{"type":"sync","cursor":123,"originClientId":"device-id"}` to that user's sockets. Entity payloads are never sent over WebSocket. With `REALTIME_MODE=local`, the hub is process-local: run **one API replica**. With `REALTIME_MODE=postgres`, pushes are broadcast with PostgreSQL `LISTEN/NOTIFY`, so any replica can deliver an invalidation to a socket connected to any other replica. The listener connection opens lazily when the first local socket connects and closes when the last one disconnects, which keeps serverless scale-to-zero viable. All database state remains safe across replicas.
+
+## Railway
+
+The project is defined in `.railway/railway.ts` at the repository root and deployed natively from GitHub (`paragmraw/nyx`, branch `main`, root directory `backend`, Dockerfile). Railway needs no GitHub deploy token. Review and apply infrastructure changes locally with:
+
+```powershell
+railway config plan --detailed-exit-code
+railway config apply
+```
+
+The API service is `nyx`; PostgreSQL is the `Postgres` service. The IaC sets `sleepApplication: true`, `DATABASE_POOL_MODE=null`, `REALTIME_MODE=postgres`, a one-replica baseline, and **Replica Limits** of 1 vCPU / 1 GiB per replica (`deploy.limitOverride.containers`). Raise `limitOverride` if sync load needs more headroom. `.github/workflows/railway-check.yml` only typechecks the IaC file and never contacts Railway.

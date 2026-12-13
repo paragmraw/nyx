@@ -102,6 +102,52 @@ class KtorCloudApiTest {
   }
 
   @Test
+  fun `transient 502 on pull is retried before surfacing failure`() = runTest {
+    val calls = AtomicInteger(0)
+    val engine = MockEngine { request ->
+      when (request.url.encodedPath) {
+        "/v1/sync/pull" -> {
+          if (calls.incrementAndGet() == 1) {
+            respond("", HttpStatusCode.BadGateway)
+          } else {
+            jsonResponse("""{"changes":[],"nextCursor":0,"hasMore":false}""")
+          }
+        }
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+
+    val response = api(engine, store).pull(0)
+
+    assertEquals(0, response.nextCursor)
+    assertEquals(2, calls.get())
+  }
+
+  @Test
+  fun `sign in retries a serverless cold start 502`() = runTest {
+    val calls = AtomicInteger(0)
+    val engine = MockEngine { request ->
+      when (request.url.encodedPath) {
+        "/v1/auth/google" -> {
+          if (calls.incrementAndGet() == 1) {
+            respond("", HttpStatusCode.BadGateway)
+          } else {
+            jsonResponse(Json.encodeToString(authResponse))
+          }
+        }
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val store = FakeSessionStore(null)
+
+    val response = api(engine, store).authenticateGoogle("id-token")
+
+    assertEquals("new-access", response.accessToken)
+    assertEquals(2, calls.get())
+  }
+
+  @Test
   fun `token snapshot never exposes secrets through toString`() {
     val value = StoredTokens("secret-access", "secret-refresh", farFuture(), user).toString()
     assertFalse(value.contains("secret-access"))

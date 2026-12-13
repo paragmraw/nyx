@@ -16,6 +16,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.delay
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -25,12 +27,12 @@ class KtorCloudApi @Inject constructor(
   private val config: CloudConfig,
   private val tokens: AccessTokenCoordinator
 ) : CloudApi {
-  override suspend fun authenticateGoogle(idToken: String): AuthResponse {
+  override suspend fun authenticateGoogle(idToken: String): AuthResponse = withTransientRetry {
     val response = client.post(config.endpoint("/v1/auth/google")) {
       contentType(ContentType.Application.Json)
       setBody(GoogleAuthRequest(idToken))
     }
-    return response.successBody()
+    response.successBody<AuthResponse>()
   }
 
   override suspend fun logout() {
@@ -64,23 +66,58 @@ class KtorCloudApi @Inject constructor(
     }
   }.successBody()
 
-  /** Every authenticated request retries once after a coordinated refresh on 401. */
+  /**
+   * Every authenticated request retries once after a coordinated refresh on 401.
+   * Railway serverless cold starts can return 502/503/504 before the container
+   * accepts traffic, so those statuses get two short retries. The refresh call is
+   * never retried here; replaying a rotated refresh token would revoke the family.
+   */
   private suspend fun authorizedResponse(
     request: suspend (accessToken: String) -> HttpResponse
   ): HttpResponse {
-    val initialToken = tokens.validAccessToken()
-    var response = request(initialToken)
-    if (response.status == HttpStatusCode.Unauthorized) {
-      response.bodyAsText()
-      val refreshed = tokens.afterUnauthorized(initialToken)
-      response = request(refreshed)
+    var token = tokens.validAccessToken()
+    var refreshedAfter401 = false
+    var transientRetries = 0
+    while (true) {
+      val response = request(token)
       if (response.status == HttpStatusCode.Unauthorized) {
         response.bodyAsText()
-        tokens.invalidateSession()
-        throw SessionExpiredException()
+        if (refreshedAfter401) {
+          tokens.invalidateSession()
+          throw SessionExpiredException()
+        }
+        token = tokens.afterUnauthorized(token)
+        refreshedAfter401 = true
+        continue
       }
+      if (response.status.value in TRANSIENT_STATUSES && transientRetries < 2) {
+        response.bodyAsText()
+        delay(1_000L shl transientRetries)
+        transientRetries += 1
+        token = tokens.validAccessToken()
+        continue
+      }
+      return response
     }
-    return response
+  }
+
+  /** Retries the sign-in request across a serverless cold-start gateway error. */
+  private suspend fun <T> withTransientRetry(block: suspend () -> T): T {
+    val delays = longArrayOf(1_000L, 2_000L, 4_000L)
+    var last: Throwable? = null
+    for (attempt in 0..delays.size) {
+      try {
+        return block()
+      } catch (error: CloudApiException) {
+        if (error.httpStatus !in TRANSIENT_STATUSES || attempt == delays.size) throw error
+        last = error
+      } catch (error: IOException) {
+        if (attempt == delays.size) throw error
+        last = error
+      }
+      delay(delays[attempt])
+    }
+    throw last ?: IllegalStateException("Cloud request retry exhausted.")
   }
 
   private suspend inline fun <reified T> HttpResponse.successBody(): T {
@@ -88,5 +125,9 @@ class KtorCloudApi @Inject constructor(
       throw CloudApiException(status.value, "Cloud request failed (HTTP ${status.value}).")
     }
     return body()
+  }
+
+  private companion object {
+    val TRANSIENT_STATUSES = setOf(502, 503, 504)
   }
 }

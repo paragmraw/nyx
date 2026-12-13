@@ -1,0 +1,14 @@
+{
+  "name": "nyx-infrastructure",
+  "private": true,
+  "description": "Railway IaC SDK and typechecking for .railway/railway.ts. The Android app is built with Gradle; Railway deploys backend/ natively from GitHub.",
+  "scripts": {
+    "check:iac": "tsc --noEmit --strict .railway/railway.ts",
+    "railway:plan": "railway config plan --detailed-exit-code",
+    "railway:apply": "railway config apply"
+  },
+  "devDependencies": {
+    "railway": "3.22.0",
+    "typescript": "7.0.2"
+  }
+}

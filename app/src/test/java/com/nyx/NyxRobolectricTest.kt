@@ -33,7 +33,7 @@ import org.robolectric.annotation.Config
 import org.xmlpull.v1.XmlPullParser
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [35])
 class NyxRobolectricTest {
 
   private lateinit var db: NyxDatabase

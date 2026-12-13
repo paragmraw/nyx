@@ -1,4 +1,10 @@
-name: Backend CI/CD
+name: Backend CI
+
+# Railway deploys backend/ natively from the connected GitHub source (service
+# "nyx", root directory /backend). This workflow only tests and verifies the
+# deployed health endpoint; it never needs a Railway token. Infrastructure
+# changes are applied locally with `railway config plan` / `railway config apply`
+# and validated in CI by railway-check.yml.
 
 on:
   pull_request:
@@ -14,6 +20,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -41,40 +51,20 @@ jobs:
       - name: Run backend tests
         run: python -m pytest --strict-config --strict-markers
 
-  deploy-production:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  verify-production:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: production
-    concurrency:
-      group: railway-nyx-production
-      cancel-in-progress: false
     env:
-      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-      RAILWAY_PROJECT_ID: a352e2d6-e03e-42af-a89a-c57d342815ec
-      RAILWAY_SERVICE_ID: e028e2e9-2965-4bbb-b51b-3a1bda11abc0
-      NYX_API_ORIGIN: ${{ vars.NYX_API_ORIGIN }}
+      NYX_API_ORIGIN: ${{ secrets.NYX_API_ORIGIN }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Railway CLI
-        run: npm install --global @railway/cli
-
-      - name: Deploy backend directory to Railway
-        run: |
-          railway up ./backend \
-            --path-as-root \
-            --project "$RAILWAY_PROJECT_ID" \
-            --service "$RAILWAY_SERVICE_ID" \
-            --environment production \
-            --ci \
-            --message "GitHub Actions ${GITHUB_SHA::7}"
-
-      - name: Verify deployed health endpoint
+      - name: Wait for the Railway deployment and verify health
         if: env.NYX_API_ORIGIN != ''
         run: |
+          # The native Railway deploy starts after this workflow's test job.
+          # Allow the Docker build, pre-deploy migration, and cold start to finish.
+          sleep 60
           curl --fail --silent --show-error \
-            --retry 12 --retry-delay 10 --retry-all-errors \
+            --retry 90 --retry-delay 10 --retry-all-errors \
             "$NYX_API_ORIGIN/health"

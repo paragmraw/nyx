@@ -4,7 +4,7 @@ from app.main import app
 from app.routers import auth as auth_module
 from app.routers import sync as sync_module
 from app.security import create_access_token, decode_token
-from app import websocket as websocket_module
+from app import realtime as realtime_module
 from tests.conftest import TEST_JWT_SECRET
 
 
@@ -30,10 +30,10 @@ def test_application_loggers_use_nyx_namespace() -> None:
         main_module.logger.name,
         auth_module.logger.name,
         sync_module.logger.name,
-        websocket_module.logger.name,
+        realtime_module.logger.name,
     ) == (
         "nyx.health",
         "nyx.auth",
         "nyx.sync",
-        "nyx.websocket",
+        "nyx.realtime",
     )

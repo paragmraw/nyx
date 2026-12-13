@@ -13,6 +13,12 @@ local.properties
 # Build output — every module, not just the root and :app
 **/build/
 
+# Railway IaC tooling
+node_modules/
+.railway/.cac-migration.json
+.railway/*.plan.json
+railway-plan.json
+
 # IDE state (the shared project files in .idea/ are tracked selectively)
 .idea/
 
