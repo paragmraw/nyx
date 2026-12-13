@@ -133,6 +133,6 @@ Google sign-in, two-device conflict resolution, process-restart session restorat
 1. In Google Cloud Console, configure OAuth consent, create a Web OAuth client, and create a new Android OAuth client for package `com.nyx` using the debug SHA-1 above. Add release/Play SHA-1 values for those builds.
 2. Set the existing Railway service variable `GOOGLE_CLIENT_IDS` to the Web OAuth client ID. Set local `GOOGLE_WEB_CLIENT_ID` to the same value. No OAuth client secret belongs in Android.
 3. Confirm the Railway GitHub App can access `paragmraw/nyx`, then review and apply `.railway/railway.ts` locally with `railway config plan` / `railway config apply`. Set the GitHub repository secret `NYX_API_ORIGIN`; no `RAILWAY_TOKEN` deploy secret is needed.
-4. Commit and push these changes to `main`; Railway's native GitHub integration deploys `backend/` automatically. The first deploy runs the pre-deploy migration and checks `/health/live`.
+4. Commit and push these changes to `main`; Railway's native GitHub integration deploys `backend/` automatically. The first deploy runs the pre-deploy migration and checks the DB-free `/health/live`; CI verifies `/health` readiness.
 5. Install the APK on two devices, sign in, and test offline edits, conflict behavior, process restart, sign-out on one device, and realtime propagation.
 6. Optionally enable PostgreSQL PITR after reviewing its cost and bucket requirements.

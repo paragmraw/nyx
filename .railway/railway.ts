@@ -30,10 +30,9 @@ export default defineRailway(() => {
       watchPatterns: ["backend/**"],
     },
     deploy: {
-      // /health (readiness) exists on the currently deployed commit. Switch this
-      // to /health/live after the commit containing the DB-free liveness route is
-      // pushed; /health/live is preferred because a DB blip cannot fail a rollout.
-      healthcheckPath: "/health",
+      // DB-free liveness for Railway deploys; /health remains the DB readiness
+      // probe used by CI, so a brief database blip cannot fail a rollout.
+      healthcheckPath: "/health/live",
       healthcheckTimeout: 300,
       preDeployCommand: ["python -m alembic upgrade head"],
       preDeployTimeoutSeconds: 300,

@@ -58,7 +58,7 @@ pytest
 
 Access and refresh JWTs use issuer `nyx` and audience `nyx-api`; the signing algorithm remains `HS256`. Tokens issued with the previous issuer or audience are rejected after the backend cutover, so existing users must authenticate again. Refresh-token rotation and reuse revocation are unchanged.
 
-No CORS middleware or wildcard origins are enabled. Railway runs `preDeployCommand` (`python -m alembic upgrade head`) once per deployment before the new container serves traffic; Alembic takes a PostgreSQL advisory lock, so a `MIGRATE_ON_START=1` fallback cannot race across replicas. The container runs as a non-root user and expands Railway's `PORT` in its shell-form command. Railway's deploy healthcheck is currently `/health` because the live commit predates the DB-free `/health/live` route; after the next push, switch `healthcheckPath` to `/health/live` (recommended). `/health` remains the readiness probe used by CI.
+No CORS middleware or wildcard origins are enabled. Railway runs `preDeployCommand` (`python -m alembic upgrade head`) once per deployment before the new container serves traffic; Alembic takes a PostgreSQL advisory lock, so a `MIGRATE_ON_START=1` fallback cannot race across replicas. The container runs as a non-root user and expands Railway's `PORT` in its shell-form command. Railway's deploy healthcheck is `/health/live` (DB-free); `/health` remains the readiness probe used by CI.
 
 ## HTTP API
 
