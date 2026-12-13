@@ -1,7 +1,6 @@
 package com.nyx.ui
 
 import android.Manifest
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -113,8 +112,6 @@ fun SettingsScreen(
 ) {
   val context = LocalContext.current
   var pendingExportPayload by remember { mutableStateOf<String?>(null) }
-  var showPinDialog by remember { mutableStateOf(false) }
-  var newPinText by remember { mutableStateOf("") }
   var cloudUsername by rememberSaveable { mutableStateOf("") }
   // Deliberately not rememberSaveable: a password must never be written to saved instance state.
   var cloudPassword by remember { mutableStateOf("") }
@@ -334,8 +331,8 @@ fun SettingsScreen(
         )
         Spacer(Modifier.height(10.dp))
         PreferenceSwitchRow(
-          title = "Biometric / PIN App Lock",
-          subtitle = "Require fingerprint, device lock, or 4-digit PIN on launch",
+          title = "Biometric App Lock",
+          subtitle = "Require your fingerprint or device screen lock on launch",
           checked = preferences.biometricLockEnabled,
           onCheckedChange = onToggleBiometricLock,
           testTag = "toggle_biometric_lock"
@@ -349,16 +346,6 @@ fun SettingsScreen(
             modifier = Modifier.testTag("fix_exact_alarms_button")
           ) {
             Text("Allow exact reminder times")
-          }
-        }
-        // Only meaningful while app lock is on.
-        if (preferences.biometricLockEnabled) {
-          Spacer(Modifier.height(8.dp))
-          OutlinedButton(
-            onClick = { showPinDialog = true },
-            modifier = Modifier.testTag("change_pin_button")
-          ) {
-            Text("Change Fallback PIN")
           }
         }
       }
@@ -765,35 +752,6 @@ fun SettingsScreen(
     )
   }
 
-  if (showPinDialog) {
-    AlertDialog(
-      onDismissRequest = { showPinDialog = false },
-      title = { Text("Set Fallback PIN") },
-      text = {
-        OutlinedTextField(
-          value = newPinText,
-          onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) newPinText = it },
-          label = { Text("Enter 4–6 digit PIN") },
-          singleLine = true
-        )
-      },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            if (newPinText.length >= 4) {
-              context.getSharedPreferences("nyx_lock", 0)
-                .edit().putString("pin_code", newPinText).apply()
-              newPinText = ""
-              showPinDialog = false
-            }
-          }
-        ) { Text("Save") }
-      },
-      dismissButton = {
-        TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
-      }
-    )
-  }
 }
 
 @Composable
