@@ -16,12 +16,11 @@ export default defineRailway(() => {
 
   const nyx = service("nyx", {
     // Railway deploys backend/ from main after the repository is connected.
-    // checkSuites is off while the historical Android CI run is red; turn it on
-    // after the next green commit to make Railway wait for GitHub Actions.
+    // CI is green, so Railway waits for GitHub Actions before deploying.
     source: github("paragmraw/nyx", {
       branch: "main",
       rootDirectory: "backend",
-      checkSuites: false,
+      checkSuites: true,
     }),
     build: {
       builder: "DOCKERFILE",
@@ -70,11 +69,10 @@ export default defineRailway(() => {
     },
     networking: {
       privateNetworkEndpoint: "nyx",
-      // This is the existing public Railway-generated domain. It must stay in the
-      // IaC or a future apply would detach the live endpoint; it is not a secret.
-      // The full origin used by CI lives in the NYX_API_ORIGIN GitHub secret.
-      serviceDomains: {
-        "daycraft-production-9067a4c5.up.railway.app": { port: 8080 },
+      // The old Railway-generated daycraft hostname was deleted; this is now the
+      // only public hostname. CI reads the full origin from NYX_API_ORIGIN.
+      customDomains: {
+        "nyx.parag.tech": { port: 8080 },
       },
     },
   });
