@@ -47,14 +47,21 @@ def run_migrations_offline() -> None:
 def do_run_migrations(connection) -> None:
     is_postgres = connection.dialect.name == "postgresql"
     if is_postgres:
+        # A session-scoped advisory lock keeps pre-deploy containers and any MIGRATE_ON_START
+        # fallback from racing. Commit immediately afterwards: the lock survives a commit, and
+        # leaving this autobegun transaction open would make Alembic's DDL commit a no-op that the
+        # connection close then rolls back, reporting a successful upgrade that changed nothing.
         connection.exec_driver_sql(f"SELECT pg_advisory_lock({MIGRATION_LOCK_ID})")
+        connection.commit()
     try:
         context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
         with context.begin_transaction():
             context.run_migrations()
+        connection.commit()
     finally:
         if is_postgres:
             connection.exec_driver_sql(f"SELECT pg_advisory_unlock({MIGRATION_LOCK_ID})")
+            connection.commit()
 
 
 async def run_migrations_online() -> None:
