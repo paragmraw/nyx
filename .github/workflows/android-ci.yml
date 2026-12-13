@@ -43,11 +43,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 25 (matches gradle/gradle-daemon-jvm.properties)
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          distribution: microsoft
+          java-version: "25"
 
       - name: Create CI debug signing key
         run: |

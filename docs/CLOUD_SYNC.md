@@ -43,8 +43,8 @@ Cloud session SharedPreferences are excluded from Auto Backup and device transfe
 Set these values in an untracked `local.properties` file, or use same-named Gradle properties/environment variables:
 
 ```properties
-# Replace this placeholder with the deployed Nyx API origin. There is no compiled-in default.
-API_BASE_URL=https://your-nyx-api-host.example
+# The deployed Nyx API origin. There is no compiled-in default.
+API_BASE_URL=https://nyx.parag.tech
 GOOGLE_WEB_CLIENT_ID=your-web-client-id.apps.googleusercontent.com
 ```
 
