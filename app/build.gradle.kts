@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -37,6 +38,23 @@ fun buildConfigString(value: String): String = buildString {
 }
 
 val cloudApiBaseUrl = configuredValue("API_BASE_URL")
+val assetStatementsOrigin = runCatching {
+  val uri = URI(cloudApiBaseUrl.trim())
+  if (uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
+    buildString {
+      append("https://")
+      append(uri.host)
+      if (uri.port != -1 && uri.port != 443) {
+        append(':')
+        append(uri.port)
+      }
+    }
+  } else {
+    "https://nyx.parag.tech"
+  }
+}.getOrDefault("https://nyx.parag.tech")
+val assetStatementsJson =
+  """[{"relation":["delegate_permission/common.handle_all_urls","delegate_permission/common.get_login_creds"],"target":{"namespace":"web","site":"$assetStatementsOrigin"}}]"""
 
 // Release signing material is never committed: *.jks and local.properties are both gitignored.
 // Values resolve from Gradle properties, the environment, then local.properties, matching the
@@ -65,6 +83,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "API_BASE_URL", buildConfigString(cloudApiBaseUrl))
+    resValue("string", "asset_statements", assetStatementsJson.replace("\"", "\\\""))
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -114,6 +133,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
@@ -169,6 +189,13 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.appcompat)
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services.auth)
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
+  implementation(libs.zxing.core)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)

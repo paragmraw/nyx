@@ -1,23 +1,72 @@
 import logging
-from datetime import datetime, timezone
+import secrets
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select, update
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from webauthn import (
+    generate_authentication_options,
+    generate_registration_options,
+    options_to_json,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers import (
+    base64url_to_bytes,
+    bytes_to_base64url,
+    parse_authentication_credential_json,
+    parse_registration_credential_json,
+)
+from webauthn.helpers.exceptions import WebAuthnException
+from webauthn.helpers.structs import (
+    AttestationConveyancePreference,
+    AuthenticatorSelectionCriteria,
+    AuthenticatorTransport,
+    CredentialDeviceType,
+    PublicKeyCredentialDescriptor,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
 
 from app.config import Settings
-from app.dependencies import Principal, get_current_principal, get_session, unauthorized
-from app.models import RefreshToken, RefreshTokenFamily, User
+from app.dependencies import (
+    Principal,
+    bearer_scheme,
+    get_current_principal,
+    get_session,
+    unauthorized,
+)
+from app.models import (
+    DevicePairingRequest,
+    PasskeyCredential,
+    RefreshToken,
+    RefreshTokenFamily,
+    User,
+    WebAuthnChallenge,
+    uuid_string,
+)
 from app.schemas import (
-    ChangePasswordRequest,
-    CredentialResponse,
-    LoginRequest,
+    LinkedDeviceResponse,
     LogoutRequest,
-    RecoverRequest,
-    RecoveryCodeResponse,
+    PairingApproveResponse,
+    PairingCreateRequest,
+    PairingCreateResponse,
+    PairingLookupRequest,
+    PairingLookupResponse,
+    PairingStatusResponse,
+    PasskeyAuthenticateOptionsRequest,
+    PasskeyAuthenticateVerifyRequest,
+    PasskeyCredentialResponse,
+    PasskeyOptionsResponse,
+    PasskeyRegisterOptionsRequest,
+    PasskeyRegisterVerifyRequest,
+    PasskeyRegistrationResponse,
     RefreshRequest,
-    RegisterRequest,
     TokenResponse,
     UserResponse,
 )
@@ -26,18 +75,22 @@ from app.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
-    generate_recovery_code,
-    hash_password_async,
+    format_pairing_short_code,
+    generate_pairing_secret,
+    generate_pairing_short_code,
     hash_refresh_token,
+    hash_sha256_hex,
     hashes_match,
-    needs_rehash,
-    normalize_recovery_code,
-    verify_dummy_password_async,
-    verify_password_async,
+    normalize_pairing_short_code,
 )
 
 router = APIRouter(prefix="/v1/auth", tags=["authentication"])
 logger = logging.getLogger("nyx.auth")
+
+PAIRING_USER_MAX_FAILED_ATTEMPTS = 10
+PAIRING_ROW_MAX_FAILED_ATTEMPTS = 5
+PAIRING_SHORT_CODE_MAX_RETRIES = 5
+POSTGRES_REGISTRATION_LOCK_KEY = 749201
 
 
 def utc_now() -> datetime:
@@ -56,15 +109,109 @@ def user_response(user: User) -> UserResponse:
     )
 
 
+def _clean_device_label(value: str | None, default: str = "Android device") -> str:
+    if value is None:
+        return default
+    stripped = value.strip()
+    return stripped[:128] if stripped else default
+
+
+def _parse_transports(raw: list[str] | None) -> list[AuthenticatorTransport] | None:
+    if not raw:
+        return None
+    parsed: list[AuthenticatorTransport] = []
+    for item in raw:
+        try:
+            parsed.append(AuthenticatorTransport(item))
+        except ValueError:
+            continue
+    return parsed or None
+
+
+async def get_optional_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> Principal | None:
+    if credentials is None:
+        return None
+    if credentials.scheme.lower() != "bearer":
+        raise unauthorized("missing_access_token")
+    settings: Settings = request.app.state.settings
+    try:
+        claims = decode_token(credentials.credentials, "access", settings)
+    except AuthTokenError as exc:
+        raise unauthorized() from exc
+    async with request.app.state.database.sessions() as session:
+        user = await session.get(User, claims["sub"])
+    if user is None:
+        raise unauthorized()
+    return Principal(user_id=user.id)
+
+
+def _get_pairing_attempts_map(request: Request) -> dict[str, deque[float]]:
+    attempts_map = getattr(request.app.state, "pairing_attempts", None)
+    if attempts_map is None:
+        attempts_map = {}
+        request.app.state.pairing_attempts = attempts_map
+    return attempts_map
+
+
+def _prune_attempts(
+    attempts_map: dict[str, deque[float]],
+    user_id: str,
+    window_seconds: int,
+    now_mono: float,
+) -> deque[float]:
+    cutoff = now_mono - float(window_seconds)
+    if len(attempts_map) > 100:
+        stale_keys = [
+            uid
+            for uid, entries in attempts_map.items()
+            if not entries or entries[-1] <= cutoff
+        ]
+        for uid in stale_keys:
+            del attempts_map[uid]
+    entries = attempts_map.get(user_id)
+    if entries is None:
+        entries = deque()
+        attempts_map[user_id] = entries
+    while entries and entries[0] <= cutoff:
+        entries.popleft()
+    return entries
+
+
+def _check_pairing_rate_limit(request: Request, user_id: str, window_seconds: int) -> None:
+    attempts_map = _get_pairing_attempts_map(request)
+    entries = _prune_attempts(attempts_map, user_id, window_seconds, time.monotonic())
+    if len(entries) >= PAIRING_USER_MAX_FAILED_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="too_many_pairing_attempts",
+        )
+
+
+def _record_pairing_failure(request: Request, user_id: str, window_seconds: int) -> None:
+    attempts_map = _get_pairing_attempts_map(request)
+    now_mono = time.monotonic()
+    entries = _prune_attempts(attempts_map, user_id, window_seconds, now_mono)
+    entries.append(now_mono)
+
+
 async def issue_tokens(
     session: AsyncSession,
     user: User,
     settings: Settings,
     *,
     family_id: str | None = None,
+    device_label: str | None = None,
 ) -> TokenResponse:
+    now = utc_now()
     if family_id is None:
-        family = RefreshTokenFamily(user_id=user.id)
+        family = RefreshTokenFamily(
+            user_id=user.id,
+            device_label=_clean_device_label(device_label) if device_label else None,
+            last_used_at=now,
+        )
         session.add(family)
         await session.flush()
         family_id = family.id
@@ -87,192 +234,878 @@ async def issue_tokens(
     )
 
 
-async def revoke_refresh_families(session: AsyncSession, user_id: str) -> None:
-    """Revokes every refresh family of a user.
-
-    Called whenever the password changes or is reset. A caller cannot name the family it belongs
-    to (an access token carries no family claim), so all of them die and every device signs in
-    again with the new password. That is the safe default for a credential change.
-    """
-    now = utc_now()
-    families = list(
-        (
-            await session.execute(
-                select(RefreshTokenFamily)
-                .where(
-                    RefreshTokenFamily.user_id == user_id,
-                    RefreshTokenFamily.revoked_at.is_(None),
-                )
-                .with_for_update()
-            )
-        ).scalars()
-    )
-    if not families:
-        return
-    for family in families:
-        family.revoked_at = now
-    await session.execute(
-        update(RefreshToken)
-        .where(
-            RefreshToken.family_id.in_([family.id for family in families]),
-            RefreshToken.revoked_at.is_(None),
-        )
-        .values(revoked_at=now)
-    )
-
-
-@router.post("/register", response_model=CredentialResponse, status_code=status.HTTP_201_CREATED)
-async def register(
-    body: RegisterRequest,
+@router.post("/passkeys/register/options", response_model=PasskeyOptionsResponse)
+async def passkey_register_options(
+    body: PasskeyRegisterOptionsRequest,
     request: Request,
+    principal: Principal | None = Depends(get_optional_principal),
     session: AsyncSession = Depends(get_session),
-) -> CredentialResponse:
+) -> PasskeyOptionsResponse:
     settings: Settings = request.app.state.settings
-    username = body.username.strip().lower()
-    recovery_code = generate_recovery_code()
-    # Hash before opening the transaction: scrypt allocates 16 MiB and must not lengthen the
-    # window in which a row lock is held for the username uniqueness check.
-    password_hash = await hash_password_async(body.password)
-    recovery_hash = await hash_password_async(normalize_recovery_code(recovery_code))
-    try:
+    now = utc_now()
+    expires_at = now + timedelta(seconds=settings.webauthn_challenge_ttl_seconds)
+    device_label = _clean_device_label(body.device_label)
+    challenge_bytes = secrets.token_bytes(32)
+    challenge_b64 = bytes_to_base64url(challenge_bytes)
+    challenge_id = uuid_string()
+
+    exclude_credentials: list[PublicKeyCredentialDescriptor] | None = None
+
+    if principal is None:
+        if body.username is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="username_required",
+            )
+        username = body.username.strip().lower()
+        display_name = (body.display_name or body.username).strip() or username
+        user_handle = challenge_id.encode("utf-8")
+
         async with session.begin():
+            if settings.max_users > 0:
+                user_count = await session.scalar(select(func.count()).select_from(User))
+                if (user_count or 0) >= settings.max_users:
+                    raise HTTPException(status_code=403, detail="registration_closed")
             existing = await session.execute(select(User.id).where(User.username == username))
             if existing.scalar_one_or_none() is not None:
                 raise HTTPException(status_code=409, detail="username_taken")
-            user = User(
-                username=username,
-                password_hash=password_hash,
-                recovery_code_hash=recovery_hash,
-                display_name=body.username.strip(),
+            session.add(
+                WebAuthnChallenge(
+                    id=challenge_id,
+                    challenge=challenge_b64,
+                    flow="registration",
+                    user_id=None,
+                    pending_username=username,
+                    pending_display_name=display_name,
+                    device_label=device_label,
+                    expires_at=expires_at,
+                )
             )
-            session.add(user)
+    else:
+        async with session.begin():
+            user = await session.get(User, principal.user_id)
+            if user is None:
+                raise unauthorized("invalid_access_token")
+            creds = list(
+                (
+                    await session.execute(
+                        select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)
+                    )
+                ).scalars()
+            )
+            descriptors = [
+                PublicKeyCredentialDescriptor(
+                    id=base64url_to_bytes(cred.credential_id),
+                    transports=_parse_transports(cred.transports),
+                )
+                for cred in creds
+            ]
+            exclude_credentials = descriptors or None
+            username = user.username or user.id
+            display_name = user.display_name or username
+            user_handle = user.id.encode("utf-8")
+            session.add(
+                WebAuthnChallenge(
+                    id=challenge_id,
+                    challenge=challenge_b64,
+                    flow="registration",
+                    user_id=user.id,
+                    device_label=device_label,
+                    expires_at=expires_at,
+                )
+            )
+
+    options = generate_registration_options(
+        rp_id=settings.webauthn_rp_id,
+        rp_name=settings.webauthn_rp_name,
+        user_name=username,
+        user_id=user_handle,
+        user_display_name=display_name,
+        challenge=challenge_bytes,
+        timeout=settings.webauthn_challenge_ttl_seconds * 1000,
+        attestation=AttestationConveyancePreference.NONE,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key=ResidentKeyRequirement.REQUIRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        ),
+        exclude_credentials=exclude_credentials,
+    )
+    return PasskeyOptionsResponse(
+        challenge_id=challenge_id,
+        options_json=options_to_json(options),
+        expires_in=settings.webauthn_challenge_ttl_seconds,
+    )
+
+
+@router.post(
+    "/passkeys/register/verify",
+    response_model=PasskeyRegistrationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def passkey_register_verify(
+    body: PasskeyRegisterVerifyRequest,
+    request: Request,
+    principal: Principal | None = Depends(get_optional_principal),
+    session: AsyncSession = Depends(get_session),
+) -> PasskeyRegistrationResponse:
+    settings: Settings = request.app.state.settings
+    now = utc_now()
+
+    # Transaction 1: Lock, validate, and burn the challenge BEFORE cryptographic verification.
+    async with session.begin():
+        challenge_row = (
+            await session.execute(
+                select(WebAuthnChallenge)
+                .where(WebAuthnChallenge.id == body.challenge_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if challenge_row is None or challenge_row.flow != "registration":
+            raise HTTPException(status_code=400, detail="invalid_challenge")
+        if challenge_row.user_id is not None:
+            if principal is None:
+                raise unauthorized("missing_access_token")
+            if principal.user_id != challenge_row.user_id:
+                raise HTTPException(status_code=403, detail="challenge_user_mismatch")
+        elif principal is not None:
+            raise HTTPException(status_code=403, detail="challenge_user_mismatch")
+        if challenge_row.used_at is not None:
+            raise HTTPException(status_code=409, detail="challenge_already_used")
+        if aware(challenge_row.expires_at) <= now:
+            raise HTTPException(status_code=410, detail="challenge_expired")
+        burn_result = await session.execute(
+            update(WebAuthnChallenge)
+            .where(
+                WebAuthnChallenge.id == challenge_row.id,
+                WebAuthnChallenge.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        if burn_result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="challenge_already_used")
+
+    # Cryptographic verification runs outside any database transaction.
+    try:
+        parsed_credential = parse_registration_credential_json(body.credential_json)
+        verified = verify_registration_response(
+            credential=parsed_credential,
+            expected_challenge=base64url_to_bytes(challenge_row.challenge),
+            expected_rp_id=settings.webauthn_rp_id,
+            expected_origin=settings.expected_webauthn_origins(),
+            require_user_verification=True,
+        )
+    except (WebAuthnException, ValueError, TypeError, KeyError) as exc:
+        logger.info("Passkey registration verification failed", extra={"event": "passkey_reg_rejected"})
+        raise HTTPException(status_code=400, detail="invalid_passkey_registration") from exc
+
+    transports = [transport.value for transport in (parsed_credential.response.transports or [])]
+    device_label = _clean_device_label(body.device_label or challenge_row.device_label)
+    credential_id_b64 = bytes_to_base64url(verified.credential_id)
+    public_key_b64 = bytes_to_base64url(verified.credential_public_key)
+    backup_eligible = verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE
+    backup_state = bool(verified.credential_backed_up)
+    aaguid = str(verified.aaguid) if verified.aaguid else None
+
+    # Transaction 2: Persist account (if new), passkey credential, and refresh family + tokens.
+    try:
+        async with session.begin():
+            if challenge_row.user_id is None:
+                if request.app.state.database.url.startswith("postgresql"):
+                    await session.execute(
+                        text("SELECT pg_advisory_xact_lock(:key)"),
+                        {"key": POSTGRES_REGISTRATION_LOCK_KEY},
+                    )
+                if settings.max_users > 0:
+                    user_count = await session.scalar(select(func.count()).select_from(User))
+                    if (user_count or 0) >= settings.max_users:
+                        raise HTTPException(status_code=403, detail="registration_closed")
+                existing_user = await session.execute(
+                    select(User.id).where(User.username == challenge_row.pending_username)
+                )
+                if existing_user.scalar_one_or_none() is not None:
+                    raise HTTPException(status_code=409, detail="username_taken")
+                user = User(
+                    id=challenge_row.id,
+                    username=challenge_row.pending_username,
+                    display_name=(
+                        challenge_row.pending_display_name
+                        or challenge_row.pending_username
+                        or "Nyx User"
+                    ),
+                )
+                session.add(user)
+                await session.flush()
+            else:
+                user = await session.get(User, challenge_row.user_id)
+                if user is None:
+                    raise unauthorized("invalid_access_token")
+
+            passkey = PasskeyCredential(
+                user_id=user.id,
+                credential_id=credential_id_b64,
+                public_key=public_key_b64,
+                sign_count=verified.sign_count,
+                device_label=device_label,
+                transports=transports,
+                aaguid=aaguid,
+                backup_eligible=backup_eligible,
+                backup_state=backup_state,
+                last_used_at=now,
+            )
+            session.add(passkey)
             await session.flush()
-            user_id = user.id
-            tokens = await issue_tokens(session, user, settings)
+
+            family = RefreshTokenFamily(
+                user_id=user.id,
+                device_label=device_label,
+                last_used_at=now,
+            )
+            session.add(family)
+            await session.flush()
+            tokens = await issue_tokens(session, user, settings, family_id=family.id)
     except IntegrityError as exc:
-        # Two concurrent registrations can both pass the SELECT; the unique index settles it.
+        async with session.begin():
+            existing_cred = await session.execute(
+                select(PasskeyCredential.id).where(
+                    PasskeyCredential.credential_id == credential_id_b64
+                )
+            )
+            if existing_cred.scalar_one_or_none() is not None:
+                raise HTTPException(status_code=409, detail="credential_already_registered") from exc
         raise HTTPException(status_code=409, detail="username_taken") from exc
-    logger.info("Account registered", extra={"event": "register_succeeded", "user_id": user_id})
-    return CredentialResponse(**tokens.model_dump(), recovery_code=recovery_code)
+
+    logger.info(
+        "Passkey registered",
+        extra={"event": "passkey_registered", "user_id": user.id},
+    )
+    return PasskeyRegistrationResponse(
+        **tokens.model_dump(),
+        passkey=PasskeyCredentialResponse.model_validate(passkey),
+    )
 
 
-@router.post("/login", response_model=TokenResponse)
-async def login(
-    body: LoginRequest,
+@router.post("/passkeys/authenticate/options", response_model=PasskeyOptionsResponse)
+async def passkey_authenticate_options(
+    body: PasskeyAuthenticateOptionsRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> PasskeyOptionsResponse:
+    settings: Settings = request.app.state.settings
+    now = utc_now()
+    expires_at = now + timedelta(seconds=settings.webauthn_challenge_ttl_seconds)
+    challenge_bytes = secrets.token_bytes(32)
+    challenge_b64 = bytes_to_base64url(challenge_bytes)
+    challenge_id = uuid_string()
+
+    allow_credentials: list[PublicKeyCredentialDescriptor] = []
+    target_user_id: str | None = None
+
+    async with session.begin():
+        if body.username is not None and body.username.strip():
+            uname = body.username.strip().lower()
+            user = (
+                await session.execute(select(User).where(User.username == uname))
+            ).scalar_one_or_none()
+            if user is not None:
+                target_user_id = user.id
+                creds = list(
+                    (
+                        await session.execute(
+                            select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)
+                        )
+                    ).scalars()
+                )
+                allow_credentials = [
+                    PublicKeyCredentialDescriptor(
+                        id=base64url_to_bytes(cred.credential_id),
+                        transports=_parse_transports(cred.transports),
+                    )
+                    for cred in creds
+                ]
+        session.add(
+            WebAuthnChallenge(
+                id=challenge_id,
+                challenge=challenge_b64,
+                flow="authentication",
+                user_id=target_user_id,
+                expires_at=expires_at,
+            )
+        )
+
+    options = generate_authentication_options(
+        rp_id=settings.webauthn_rp_id,
+        challenge=challenge_bytes,
+        timeout=settings.webauthn_challenge_ttl_seconds * 1000,
+        allow_credentials=allow_credentials or None,
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    return PasskeyOptionsResponse(
+        challenge_id=challenge_id,
+        options_json=options_to_json(options),
+        expires_in=settings.webauthn_challenge_ttl_seconds,
+    )
+
+
+@router.post("/passkeys/authenticate/verify", response_model=TokenResponse)
+async def passkey_authenticate_verify(
+    body: PasskeyAuthenticateVerifyRequest,
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> TokenResponse:
     settings: Settings = request.app.state.settings
-    username = body.username.strip().lower()
-    async with session.begin():
-        result = await session.execute(select(User).where(User.username == username))
-        user = result.scalar_one_or_none()
-        stored_hash = user.password_hash if user is not None else None
+    now = utc_now()
 
-    # scrypt (16 MiB, tens of milliseconds) runs with no transaction open, so a burst of failed
-    # logins cannot pin database connections. `user` stays usable: sessions do not expire on commit.
-    if user is None or stored_hash is None:
-        await verify_dummy_password_async(body.password)
-    if user is None or not await verify_password_async(body.password, stored_hash):
-        logger.info("Login rejected", extra={"event": "login_rejected"})
-        raise HTTPException(status_code=401, detail="invalid_credentials")
-
+    # Transaction 1: Lock, validate, and burn the challenge BEFORE cryptographic verification.
     async with session.begin():
-        if needs_rehash(stored_hash):
-            # Stored work factors are below the current ones; upgrade them transparently.
-            user.password_hash = await hash_password_async(body.password)
+        challenge_row = (
+            await session.execute(
+                select(WebAuthnChallenge)
+                .where(WebAuthnChallenge.id == body.challenge_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if challenge_row is None or challenge_row.flow != "authentication":
+            raise HTTPException(status_code=400, detail="invalid_challenge")
+        if challenge_row.used_at is not None:
+            raise HTTPException(status_code=409, detail="challenge_already_used")
+        if aware(challenge_row.expires_at) <= now:
+            raise HTTPException(status_code=410, detail="challenge_expired")
+        burn_result = await session.execute(
+            update(WebAuthnChallenge)
+            .where(
+                WebAuthnChallenge.id == challenge_row.id,
+                WebAuthnChallenge.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        if burn_result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="challenge_already_used")
+
+    try:
+        parsed_credential = parse_authentication_credential_json(body.credential_json)
+    except (WebAuthnException, ValueError, TypeError, KeyError) as exc:
+        logger.info("Passkey assertion malformed", extra={"event": "passkey_auth_rejected"})
+        raise HTTPException(status_code=401, detail="invalid_passkey") from exc
+
+    cred_id_b64 = parsed_credential.id
+    async with session.begin():
+        cred = (
+            await session.execute(
+                select(PasskeyCredential).where(PasskeyCredential.credential_id == cred_id_b64)
+            )
+        ).scalar_one_or_none()
+
+    if cred is None or (challenge_row.user_id is not None and cred.user_id != challenge_row.user_id):
+        logger.info("Passkey credential unknown", extra={"event": "passkey_auth_rejected"})
+        raise HTTPException(status_code=401, detail="invalid_passkey")
+
+    # Cryptographic verification runs outside any database transaction.
+    try:
+        verified = verify_authentication_response(
+            credential=parsed_credential,
+            expected_challenge=base64url_to_bytes(challenge_row.challenge),
+            expected_rp_id=settings.webauthn_rp_id,
+            expected_origin=settings.expected_webauthn_origins(),
+            credential_public_key=base64url_to_bytes(cred.public_key),
+            credential_current_sign_count=cred.sign_count,
+            require_user_verification=True,
+        )
+    except (WebAuthnException, ValueError, TypeError, KeyError) as exc:
+        logger.info("Passkey assertion rejected", extra={"event": "passkey_auth_rejected"})
+        raise HTTPException(status_code=401, detail="invalid_passkey") from exc
+
+    device_label = _clean_device_label(body.device_label)
+    backup_eligible = verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE
+    backup_state = bool(verified.credential_backed_up)
+
+    # Transaction 2: Atomically update PasskeyCredential sign_count and issue tokens.
+    async with session.begin():
+        sign_count_guard = (
+            PasskeyCredential.sign_count == 0
+            if verified.new_sign_count == 0
+            else PasskeyCredential.sign_count < verified.new_sign_count
+        )
+        update_result = await session.execute(
+            update(PasskeyCredential)
+            .where(
+                PasskeyCredential.id == cred.id,
+                sign_count_guard,
+            )
+            .values(
+                sign_count=verified.new_sign_count,
+                last_used_at=now,
+                backup_eligible=backup_eligible,
+                backup_state=backup_state,
+            )
+        )
+        if update_result.rowcount != 1:
+            raise HTTPException(status_code=401, detail="invalid_passkey")
+
+        user = await session.get(User, cred.user_id)
+        if user is None:
+            raise HTTPException(status_code=401, detail="invalid_passkey")
+
+        family = RefreshTokenFamily(
+            user_id=user.id,
+            device_label=device_label,
+            last_used_at=now,
+        )
+        session.add(family)
+        await session.flush()
+        tokens = await issue_tokens(session, user, settings, family_id=family.id)
         user_id = user.id
-        response = await issue_tokens(session, user, settings)
-    logger.info("Login succeeded", extra={"event": "login_succeeded", "user_id": user_id})
-    return response
+
+    logger.info("Passkey authenticated", extra={"event": "passkey_authenticated", "user_id": user_id})
+    return tokens
 
 
-@router.post("/recover", response_model=CredentialResponse)
-async def recover_password(
-    body: RecoverRequest,
-    request: Request,
+@router.get("/passkeys", response_model=list[PasskeyCredentialResponse])
+async def list_passkeys(
+    principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_session),
-) -> CredentialResponse:
-    """Resets a forgotten password with the account's recovery code.
-
-    There is no email provider, so the code printed at registration (and re-issuable from
-    Settings) is the only proof of ownership. A successful recovery rotates the code, revokes
-    every existing session, and signs this device in with the new password.
-    """
-    settings: Settings = request.app.state.settings
-    username = body.username.strip().lower()
+) -> list[PasskeyCredentialResponse]:
     async with session.begin():
-        result = await session.execute(select(User).where(User.username == username))
-        user = result.scalar_one_or_none()
-        stored_code_hash = user.recovery_code_hash if user is not None else None
-
-    submitted_code = normalize_recovery_code(body.recovery_code)
-    if user is None or stored_code_hash is None:
-        # Same work as a real verification, so timing does not reveal which usernames have codes.
-        await verify_dummy_password_async(submitted_code)
-    if user is None or not await verify_password_async(submitted_code, stored_code_hash):
-        logger.info("Password recovery rejected", extra={"event": "recover_rejected"})
-        raise HTTPException(status_code=401, detail="invalid_recovery_code")
-
-    rotated_code = generate_recovery_code()
-    password_hash = await hash_password_async(body.new_password)
-    code_hash = await hash_password_async(normalize_recovery_code(rotated_code))
-    async with session.begin():
-        await revoke_refresh_families(session, user.id)
-        user.password_hash = password_hash
-        user.recovery_code_hash = code_hash
-        user_id = user.id
-        tokens = await issue_tokens(session, user, settings)
-    logger.info("Password recovered", extra={"event": "recover_succeeded", "user_id": user_id})
-    return CredentialResponse(**tokens.model_dump(), recovery_code=rotated_code)
+        rows = list(
+            (
+                await session.execute(
+                    select(PasskeyCredential)
+                    .where(PasskeyCredential.user_id == principal.user_id)
+                    .order_by(PasskeyCredential.created_at.desc())
+                )
+            ).scalars()
+        )
+    return [PasskeyCredentialResponse.model_validate(row) for row in rows]
 
 
-@router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
-async def change_password(
-    body: ChangePasswordRequest,
+@router.delete("/passkeys/{passkey_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_passkey(
+    passkey_id: str,
     principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Changes the password of the signed-in account and signs every device out."""
     async with session.begin():
-        user = await session.get(User, principal.user_id)
-        stored_hash = user.password_hash if user is not None else None
-
-    if user is None or stored_hash is None:
-        await verify_dummy_password_async(body.current_password)
-    if user is None or not await verify_password_async(body.current_password, stored_hash):
-        logger.info("Password change rejected", extra={"event": "password_change_rejected"})
-        raise HTTPException(status_code=401, detail="invalid_credentials")
-
-    new_hash = await hash_password_async(body.new_password)
-    async with session.begin():
-        await revoke_refresh_families(session, user.id)
-        user.password_hash = new_hash
-        user_id = user.id
-    logger.info("Password changed", extra={"event": "password_changed", "user_id": user_id})
+        row = (
+            await session.execute(
+                select(PasskeyCredential)
+                .where(
+                    PasskeyCredential.id == passkey_id,
+                    PasskeyCredential.user_id == principal.user_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="passkey_not_found")
+        await session.delete(row)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/recovery-code", response_model=RecoveryCodeResponse)
-async def rotate_recovery_code(
+@router.get("/devices", response_model=list[LinkedDeviceResponse])
+async def list_devices(
     principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_session),
-) -> RecoveryCodeResponse:
-    """Issues a fresh recovery code, replacing any previous one.
-
-    Accounts created before recovery codes existed start without one, so this is also how they
-    gain the ability to reset a forgotten password.
-    """
-    code = generate_recovery_code()
-    code_hash = await hash_password_async(normalize_recovery_code(code))
+) -> list[LinkedDeviceResponse]:
     async with session.begin():
-        user = await session.get(User, principal.user_id)
-        if user is None:
-            raise unauthorized("invalid_access_token")
-        user.recovery_code_hash = code_hash
-        user_id = user.id
-    logger.info("Recovery code issued", extra={"event": "recovery_code_issued", "user_id": user_id})
-    return RecoveryCodeResponse(recovery_code=code)
+        rows = list(
+            (
+                await session.execute(
+                    select(RefreshTokenFamily)
+                    .where(
+                        RefreshTokenFamily.user_id == principal.user_id,
+                        RefreshTokenFamily.revoked_at.is_(None),
+                    )
+                    .order_by(RefreshTokenFamily.created_at.desc())
+                )
+            ).scalars()
+        )
+    return [
+        LinkedDeviceResponse(
+            id=row.id,
+            device_label=row.device_label or "Android device",
+            created_at=row.created_at,
+            last_used_at=row.last_used_at,
+        )
+        for row in rows
+    ]
+
+
+@router.delete("/devices/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_device(
+    family_id: str,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    now = utc_now()
+    async with session.begin():
+        family = (
+            await session.execute(
+                select(RefreshTokenFamily)
+                .where(
+                    RefreshTokenFamily.id == family_id,
+                    RefreshTokenFamily.user_id == principal.user_id,
+                    RefreshTokenFamily.revoked_at.is_(None),
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if family is None:
+            raise HTTPException(status_code=404, detail="device_not_found")
+        family.revoked_at = now
+        await session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.family_id == family.id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/pairing/create", response_model=PairingCreateResponse, status_code=status.HTTP_201_CREATED)
+async def create_pairing(
+    request: Request,
+    body: PairingCreateRequest = Body(default_factory=PairingCreateRequest),
+    session: AsyncSession = Depends(get_session),
+) -> PairingCreateResponse:
+    settings: Settings = request.app.state.settings
+    now = utc_now()
+    expires_at = now + timedelta(seconds=settings.pairing_ttl_seconds)
+    device_label = _clean_device_label(body.device_label)
+    pairing_id = uuid_string()
+    qr_token = generate_pairing_secret(24)
+    poll_token = generate_pairing_secret(32)
+    qr_token_hash = hash_sha256_hex(qr_token)
+    poll_token_hash = hash_sha256_hex(poll_token)
+
+    short_code_clean: str | None = None
+    async with session.begin():
+        for _ in range(PAIRING_SHORT_CODE_MAX_RETRIES):
+            candidate = generate_pairing_short_code()
+            collision = (
+                await session.execute(
+                    select(DevicePairingRequest.id).where(
+                        DevicePairingRequest.short_code == candidate,
+                        DevicePairingRequest.status == "pending",
+                        DevicePairingRequest.expires_at > now,
+                    )
+                )
+            ).scalar_one_or_none()
+            if collision is None:
+                short_code_clean = candidate
+                break
+        if short_code_clean is None:
+            raise HTTPException(status_code=503, detail="pairing_code_unavailable")
+
+        session.add(
+            DevicePairingRequest(
+                id=pairing_id,
+                short_code=short_code_clean,
+                qr_token_hash=qr_token_hash,
+                poll_token_hash=poll_token_hash,
+                device_label=device_label,
+                status="pending",
+                expires_at=expires_at,
+            )
+        )
+
+    formatted_code = format_pairing_short_code(short_code_clean)
+    qr_payload = f"nyx://pair?v=1&id={pairing_id}&token={qr_token}&code={short_code_clean}"
+    return PairingCreateResponse(
+        pairing_id=pairing_id,
+        short_code=formatted_code,
+        qr_payload=qr_payload,
+        poll_token=poll_token,
+        expires_at=expires_at,
+        expires_in=settings.pairing_ttl_seconds,
+    )
+
+
+async def _find_and_validate_pairing(
+    session: AsyncSession,
+    body: PairingLookupRequest,
+    request: Request,
+    principal: Principal,
+    settings: Settings,
+    now: datetime,
+) -> tuple[DevicePairingRequest | None, HTTPException | None]:
+    if body.pairing_id is not None:
+        stmt = (
+            select(DevicePairingRequest)
+            .where(DevicePairingRequest.id == body.pairing_id)
+            .with_for_update()
+        )
+    else:
+        normalized_code = normalize_pairing_short_code(body.short_code or "")
+        stmt = (
+            select(DevicePairingRequest)
+            .where(DevicePairingRequest.short_code == normalized_code)
+            .order_by(
+                case((DevicePairingRequest.status == "pending", 0), else_=1),
+                DevicePairingRequest.created_at.desc(),
+            )
+            .limit(1)
+            .with_for_update()
+        )
+
+    row = (await session.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        _record_pairing_failure(request, principal.user_id, settings.pairing_ttl_seconds)
+        return None, HTTPException(status_code=404, detail="pairing_not_found")
+
+    if body.qr_token is not None:
+        if not hashes_match(row.qr_token_hash, hash_sha256_hex(body.qr_token)):
+            _record_pairing_failure(request, principal.user_id, settings.pairing_ttl_seconds)
+            if row.status == "pending":
+                new_status = case(
+                    (
+                        DevicePairingRequest.failed_lookup_attempts + 1
+                        >= PAIRING_ROW_MAX_FAILED_ATTEMPTS,
+                        "cancelled",
+                    ),
+                    else_=DevicePairingRequest.status,
+                )
+                await session.execute(
+                    update(DevicePairingRequest)
+                    .where(
+                        DevicePairingRequest.id == row.id,
+                        DevicePairingRequest.status == "pending",
+                    )
+                    .values(
+                        failed_lookup_attempts=DevicePairingRequest.failed_lookup_attempts + 1,
+                        status=new_status,
+                    )
+                )
+            return None, HTTPException(status_code=404, detail="pairing_not_found")
+
+    if row.status == "expired" or (row.status == "pending" and aware(row.expires_at) <= now):
+        if row.status == "pending":
+            await session.execute(
+                update(DevicePairingRequest)
+                .where(
+                    DevicePairingRequest.id == row.id,
+                    DevicePairingRequest.status == "pending",
+                )
+                .values(status="expired")
+            )
+        return None, HTTPException(status_code=410, detail="pairing_expired")
+
+    if row.status != "pending":
+        return None, HTTPException(status_code=409, detail="pairing_already_used")
+
+    return row, None
+
+
+@router.post("/pairing/lookup", response_model=PairingLookupResponse)
+async def lookup_pairing(
+    body: PairingLookupRequest,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> PairingLookupResponse:
+    settings: Settings = request.app.state.settings
+    _check_pairing_rate_limit(request, principal.user_id, settings.pairing_ttl_seconds)
+    now = utc_now()
+
+    error_to_raise: HTTPException | None = None
+    response_payload: PairingLookupResponse | None = None
+    async with session.begin():
+        row, error_to_raise = await _find_and_validate_pairing(
+            session, body, request, principal, settings, now
+        )
+        if row is not None and error_to_raise is None:
+            remaining = max(1, int((aware(row.expires_at) - now).total_seconds()))
+            response_payload = PairingLookupResponse(
+                pairing_id=row.id,
+                device_label=row.device_label,
+                short_code=format_pairing_short_code(row.short_code),
+                expires_at=aware(row.expires_at),
+                expires_in=remaining,
+            )
+
+    if error_to_raise is not None or response_payload is None:
+        raise error_to_raise or HTTPException(status_code=404, detail="pairing_not_found")
+    return response_payload
+
+
+@router.post("/pairing/approve", response_model=PairingApproveResponse)
+async def approve_pairing(
+    body: PairingLookupRequest,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> PairingApproveResponse:
+    settings: Settings = request.app.state.settings
+    _check_pairing_rate_limit(request, principal.user_id, settings.pairing_ttl_seconds)
+    now = utc_now()
+
+    error_to_raise: HTTPException | None = None
+    response_payload: PairingApproveResponse | None = None
+    async with session.begin():
+        row, error_to_raise = await _find_and_validate_pairing(
+            session, body, request, principal, settings, now
+        )
+        if row is not None and error_to_raise is None:
+            family = RefreshTokenFamily(
+                user_id=principal.user_id,
+                device_label=row.device_label,
+                last_used_at=now,
+            )
+            session.add(family)
+            await session.flush()
+            approve_result = await session.execute(
+                update(DevicePairingRequest)
+                .where(
+                    DevicePairingRequest.id == row.id,
+                    DevicePairingRequest.status == "pending",
+                )
+                .values(
+                    status="approved",
+                    user_id=principal.user_id,
+                    issued_family_id=family.id,
+                    approved_at=now,
+                )
+            )
+            if approve_result.rowcount != 1:
+                raise HTTPException(status_code=409, detail="pairing_already_used")
+            response_payload = PairingApproveResponse(
+                pairing_id=row.id,
+                status="approved",
+                device_label=row.device_label,
+                family_id=family.id,
+            )
+
+    if error_to_raise is not None or response_payload is None:
+        raise error_to_raise or HTTPException(status_code=404, detail="pairing_not_found")
+    logger.info(
+        "Device pairing approved",
+        extra={"event": "pairing_approved", "user_id": principal.user_id},
+    )
+    return response_payload
+
+
+@router.get("/pairing/{pairing_id}/status", response_model=PairingStatusResponse)
+async def pairing_status(
+    pairing_id: str,
+    request: Request,
+    poll_token: str | None = Header(default=None, alias="X-Pairing-Poll-Token"),
+    session: AsyncSession = Depends(get_session),
+) -> PairingStatusResponse:
+    settings: Settings = request.app.state.settings
+    if not poll_token:
+        raise HTTPException(status_code=401, detail="invalid_poll_token")
+    now = utc_now()
+
+    error_to_raise: HTTPException | None = None
+    response_payload: PairingStatusResponse | None = None
+    async with session.begin():
+        row = (
+            await session.execute(
+                select(DevicePairingRequest)
+                .where(DevicePairingRequest.id == pairing_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            error_to_raise = HTTPException(status_code=404, detail="pairing_not_found")
+        elif not hashes_match(row.poll_token_hash, hash_sha256_hex(poll_token)):
+            error_to_raise = HTTPException(status_code=401, detail="invalid_poll_token")
+        elif row.status == "pending":
+            if aware(row.expires_at) <= now:
+                await session.execute(
+                    update(DevicePairingRequest)
+                    .where(
+                        DevicePairingRequest.id == row.id,
+                        DevicePairingRequest.status == "pending",
+                    )
+                    .values(status="expired")
+                )
+                error_to_raise = HTTPException(status_code=410, detail="pairing_expired")
+            else:
+                remaining = max(0, int((aware(row.expires_at) - now).total_seconds()))
+                response_payload = PairingStatusResponse(status="pending", expires_in=remaining)
+        elif row.status == "expired":
+            error_to_raise = HTTPException(status_code=410, detail="pairing_expired")
+        elif row.status == "cancelled":
+            error_to_raise = HTTPException(status_code=410, detail="pairing_cancelled")
+        elif row.status == "consumed":
+            error_to_raise = HTTPException(status_code=410, detail="pairing_already_used")
+        elif row.status == "approved":
+            family: RefreshTokenFamily | None = None
+            if row.issued_family_id is not None:
+                family = (
+                    await session.execute(
+                        select(RefreshTokenFamily)
+                        .where(RefreshTokenFamily.id == row.issued_family_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+            user = await session.get(User, row.user_id) if row.user_id is not None else None
+            if family is None or family.revoked_at is not None or user is None:
+                await session.execute(
+                    update(DevicePairingRequest)
+                    .where(
+                        DevicePairingRequest.id == row.id,
+                        DevicePairingRequest.status == "approved",
+                    )
+                    .values(status="cancelled")
+                )
+                error_to_raise = HTTPException(status_code=410, detail="pairing_cancelled")
+            else:
+                consume_result = await session.execute(
+                    update(DevicePairingRequest)
+                    .where(
+                        DevicePairingRequest.id == row.id,
+                        DevicePairingRequest.status == "approved",
+                    )
+                    .values(status="consumed", consumed_at=now)
+                )
+                if consume_result.rowcount != 1:
+                    error_to_raise = HTTPException(status_code=410, detail="pairing_already_used")
+                else:
+                    family.last_used_at = now
+                    tokens = await issue_tokens(session, user, settings, family_id=family.id)
+                    response_payload = PairingStatusResponse(
+                        status="approved",
+                        expires_in=0,
+                        tokens=tokens,
+                    )
+
+    if error_to_raise is not None or response_payload is None:
+        raise error_to_raise or HTTPException(status_code=404, detail="pairing_not_found")
+    return response_payload
+
+
+@router.post("/pairing/{pairing_id}/cancel", status_code=status.HTTP_204_NO_CONTENT)
+async def cancel_pairing(
+    pairing_id: str,
+    poll_token: str | None = Header(default=None, alias="X-Pairing-Poll-Token"),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    if not poll_token:
+        raise HTTPException(status_code=401, detail="invalid_poll_token")
+    async with session.begin():
+        row = (
+            await session.execute(
+                select(DevicePairingRequest)
+                .where(DevicePairingRequest.id == pairing_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="pairing_not_found")
+        if not hashes_match(row.poll_token_hash, hash_sha256_hex(poll_token)):
+            raise HTTPException(status_code=401, detail="invalid_poll_token")
+        if row.status == "pending":
+            await session.execute(
+                update(DevicePairingRequest)
+                .where(
+                    DevicePairingRequest.id == row.id,
+                    DevicePairingRequest.status == "pending",
+                )
+                .values(status="cancelled")
+            )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -326,18 +1159,53 @@ async def refresh_auth(
                 family.revoked_at = family.revoked_at or now
                 token.revoked_at = token.revoked_at or now
             else:
-                token.rotated_at = now
-                user = await session.get(User, token.user_id)
-                if user is None:
-                    family.revoked_at = now
-                    failure = "unknown_user"
-                else:
-                    token_response = await issue_tokens(
-                        session,
-                        user,
-                        settings,
-                        family_id=family.id,
+                rotate_result = await session.execute(
+                    update(RefreshToken)
+                    .where(
+                        RefreshToken.id == token.id,
+                        RefreshToken.rotated_at.is_(None),
+                        RefreshToken.revoked_at.is_(None),
                     )
+                    .values(rotated_at=now)
+                )
+                family_check = await session.execute(
+                    update(RefreshTokenFamily)
+                    .where(
+                        RefreshTokenFamily.id == family.id,
+                        RefreshTokenFamily.revoked_at.is_(None),
+                    )
+                    .values(last_used_at=now)
+                )
+                if rotate_result.rowcount != 1 or family_check.rowcount != 1:
+                    failure = "token_reuse"
+                    await session.execute(
+                        update(RefreshTokenFamily)
+                        .where(
+                            RefreshTokenFamily.id == family.id,
+                            RefreshTokenFamily.revoked_at.is_(None),
+                        )
+                        .values(revoked_at=now)
+                    )
+                    await session.execute(
+                        update(RefreshToken)
+                        .where(
+                            RefreshToken.family_id == family.id,
+                            RefreshToken.revoked_at.is_(None),
+                        )
+                        .values(revoked_at=now)
+                    )
+                else:
+                    user = await session.get(User, token.user_id)
+                    if user is None:
+                        family.revoked_at = now
+                        failure = "unknown_user"
+                    else:
+                        token_response = await issue_tokens(
+                            session,
+                            user,
+                            settings,
+                            family_id=family.id,
+                        )
 
     if failure is not None or token_response is None:
         logger.info(
@@ -362,8 +1230,6 @@ async def logout(
     settings: Settings = request.app.state.settings
     now = utc_now()
     if body is None:
-        # Native clients may log out with access auth alone: revoke every session for
-        # that user, without accepting a user identifier from the request.
         async with session.begin():
             result = await session.execute(
                 select(RefreshTokenFamily)

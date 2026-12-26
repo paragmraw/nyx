@@ -9,6 +9,14 @@ import com.nyx.core.network.CloudConfig
 import com.nyx.core.network.api.AuthResponse
 import com.nyx.core.network.api.CloudApi
 import com.nyx.core.network.api.CloudUser
+import com.nyx.core.network.api.LinkedDeviceSummary
+import com.nyx.core.network.api.PairingApproveResponse
+import com.nyx.core.network.api.PairingCreateResponse
+import com.nyx.core.network.api.PairingLookupResponse
+import com.nyx.core.network.api.PairingStatusResponse
+import com.nyx.core.network.api.PasskeyCredentialSummary
+import com.nyx.core.network.api.PasskeyOptionsResponse
+import com.nyx.core.network.api.PasskeyRegistrationResponse
 import com.nyx.core.network.api.PullResponse
 import com.nyx.core.network.api.PushChange
 import com.nyx.core.network.api.PushRequest
@@ -196,22 +204,60 @@ private class FakeCloudApi : CloudApi {
   var pushHandler: (PushRequest) -> PushResponse = { PushResponse(emptyList()) }
   var pullHandler: (Long) -> PullResponse = { PullResponse(emptyList(), it, false) }
 
-  override suspend fun register(username: String, password: String): AuthResponse =
+  override suspend fun beginPasskeyRegistration(
+    username: String?,
+    displayName: String?,
+    deviceLabel: String
+  ): PasskeyOptionsResponse = throw UnsupportedOperationException()
+
+  override suspend fun completePasskeyRegistration(
+    challengeId: String,
+    credentialJson: String,
+    deviceLabel: String,
+    authenticated: Boolean
+  ): PasskeyRegistrationResponse = throw UnsupportedOperationException()
+
+  override suspend fun beginPasskeyAuthentication(username: String?): PasskeyOptionsResponse =
     throw UnsupportedOperationException()
 
-  override suspend fun login(username: String, password: String): AuthResponse =
-    throw UnsupportedOperationException()
-
-  override suspend fun recover(
-    username: String,
-    recoveryCode: String,
-    newPassword: String
+  override suspend fun completePasskeyAuthentication(
+    challengeId: String,
+    credentialJson: String,
+    deviceLabel: String
   ): AuthResponse = throw UnsupportedOperationException()
 
-  override suspend fun changePassword(currentPassword: String, newPassword: String) =
+  override suspend fun listPasskeys(): List<PasskeyCredentialSummary> =
     throw UnsupportedOperationException()
 
-  override suspend fun rotateRecoveryCode(): String = throw UnsupportedOperationException()
+  override suspend fun deletePasskey(passkeyId: String) = throw UnsupportedOperationException()
+
+  override suspend fun listDevices(): List<LinkedDeviceSummary> =
+    throw UnsupportedOperationException()
+
+  override suspend fun revokeDevice(familyId: String) = throw UnsupportedOperationException()
+
+  override suspend fun createPairing(deviceLabel: String): PairingCreateResponse =
+    throw UnsupportedOperationException()
+
+  override suspend fun lookupPairing(
+    pairingId: String?,
+    qrToken: String?,
+    shortCode: String?
+  ): PairingLookupResponse = throw UnsupportedOperationException()
+
+  override suspend fun approvePairing(
+    pairingId: String?,
+    qrToken: String?,
+    shortCode: String?
+  ): PairingApproveResponse = throw UnsupportedOperationException()
+
+  override suspend fun pollPairingStatus(
+    pairingId: String,
+    pollToken: String
+  ): PairingStatusResponse = throw UnsupportedOperationException()
+
+  override suspend fun cancelPairing(pairingId: String, pollToken: String) =
+    throw UnsupportedOperationException()
 
   override suspend fun logout() = Unit
 

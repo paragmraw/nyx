@@ -11,6 +11,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
@@ -34,13 +35,18 @@ import java.util.concurrent.atomic.AtomicInteger
 class KtorCloudApiTest {
   private val user = CloudUser("user-1", "nyx-user", "User")
   private val authResponse = AuthResponse("new-access", "new-refresh", "bearer", 3600, user)
+  private val passkeySummary = PasskeyCredentialSummary(
+    id = "pk-1",
+    credentialId = "cred-id-1",
+    deviceLabel = "Pixel 9",
+    transports = listOf("internal"),
+    createdAt = "2026-12-26T07:00:00Z"
+  )
 
   @Test
   fun `concurrent 401 responses share one refresh and retry`() = runTest {
     val refreshCalls = AtomicInteger(0)
     val oldAccessCalls = AtomicInteger(0)
-    // Hold the first 401 open until both requests have read the old token, so the
-    // shared-refresh assertion does not depend on coroutine scheduling.
     val bothOldRequestsStarted = CompletableDeferred<Unit>()
     val engine = MockEngine { request ->
       when (request.url.encodedPath) {
@@ -131,121 +137,228 @@ class KtorCloudApiTest {
   }
 
   @Test
-  fun `login posts the username and password to the login endpoint`() = runTest {
-    val engine = MockEngine { request ->
-      assertEquals("/v1/auth/login", request.url.encodedPath)
-      val body = Json.decodeFromString<LoginRequest>((request.body as TextContent).text)
-      assertEquals("nyx-user", body.username)
-      assertEquals("correct horse battery", body.password)
-      jsonResponse(Json.encodeToString(authResponse))
-    }
-    val store = FakeSessionStore(null)
-
-    val response = api(engine, store).login("nyx-user", "correct horse battery")
-
-    assertEquals("new-access", response.accessToken)
-    assertEquals("nyx-user", response.user.username)
-  }
-
-  @Test
-  fun `registration retries a serverless cold start 502`() = runTest {
-    val calls = AtomicInteger(0)
+  fun `new-account passkey registration options and verify send unauthenticated requests and retry 502`() = runTest {
+    val optionCalls = AtomicInteger(0)
+    val regResponse = PasskeyRegistrationResponse(
+      accessToken = "acc-1",
+      refreshToken = "ref-1",
+      expiresIn = 3600,
+      user = user,
+      passkey = passkeySummary
+    )
     val engine = MockEngine { request ->
       when (request.url.encodedPath) {
-        "/v1/auth/register" -> {
-          if (calls.incrementAndGet() == 1) {
+        "/v1/auth/passkeys/register/options" -> {
+          assertNull(request.headers[HttpHeaders.Authorization])
+          val body = Json.decodeFromString<PasskeyRegisterOptionsRequest>((request.body as TextContent).text)
+          assertEquals("nyx-user", body.username)
+          assertEquals("Pixel 9", body.deviceLabel)
+          if (optionCalls.incrementAndGet() == 1) {
             respond("", HttpStatusCode.BadGateway)
           } else {
-            jsonResponse(Json.encodeToString(authResponse))
+            jsonResponse(Json.encodeToString(PasskeyOptionsResponse("chal-1", """{"challenge":"abc"}""", 300)))
           }
+        }
+        "/v1/auth/passkeys/register/verify" -> {
+          assertNull(request.headers[HttpHeaders.Authorization])
+          val body = Json.decodeFromString<PasskeyVerifyRequest>((request.body as TextContent).text)
+          assertEquals("chal-1", body.challengeId)
+          assertEquals("""{"id":"cred"}""", body.credentialJson)
+          jsonResponse(Json.encodeToString(regResponse), HttpStatusCode.Created)
         }
         else -> respond("", HttpStatusCode.NotFound)
       }
     }
-    val store = FakeSessionStore(null)
+    val api = api(engine, FakeSessionStore(null))
 
-    val response = api(engine, store).register("nyx-user", "correct horse battery")
+    val opts = api.beginPasskeyRegistration("nyx-user", "User", "Pixel 9")
+    assertEquals("chal-1", opts.challengeId)
+    assertEquals(2, optionCalls.get())
 
-    assertEquals("new-access", response.accessToken)
-    assertEquals(2, calls.get())
+    val verified = api.completePasskeyRegistration("chal-1", """{"id":"cred"}""", "Pixel 9", authenticated = false)
+    assertEquals("acc-1", verified.accessToken)
+    assertEquals("pk-1", verified.passkey?.id)
   }
 
   @Test
-  fun `taken username surfaces the 409 status for the repository to explain`() = runTest {
+  fun `authenticated add-passkey options and verify attach bearer token`() = runTest {
     val engine = MockEngine { request ->
-      assertEquals("/v1/auth/register", request.url.encodedPath)
-      respond("", HttpStatusCode.Conflict)
-    }
-
-    val error = runCatching {
-      api(engine, FakeSessionStore(null)).register("nyx-user", "correct horse battery")
-    }.exceptionOrNull()
-
-    assertEquals(409, (error as CloudApiException).httpStatus)
-  }
-
-  @Test
-  fun `recovery posts the username, code and new password`() = runTest {
-    val engine = MockEngine { request ->
-      assertEquals("/v1/auth/recover", request.url.encodedPath)
-      val body = Json.decodeFromString<RecoverRequest>((request.body as TextContent).text)
-      assertEquals("nyx-user", body.username)
-      assertEquals("K7QM-3ZP4-AAAA-BBBB", body.recoveryCode)
-      assertEquals("brand new password", body.newPassword)
-      jsonResponse(Json.encodeToString(authResponse.copy(recoveryCode = "ZZZZ-YYYY-XXXX-WWWW")))
-    }
-
-    val response = api(engine, FakeSessionStore(null))
-      .recover("nyx-user", "K7QM-3ZP4-AAAA-BBBB", "brand new password")
-
-    assertEquals("ZZZZ-YYYY-XXXX-WWWW", response.recoveryCode)
-  }
-
-  @Test
-  fun `password change sends an authorized request and accepts 204`() = runTest {
-    val engine = MockEngine { request ->
-      assertEquals("/v1/auth/password", request.url.encodedPath)
       assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
-      val body = Json.decodeFromString<ChangePasswordRequest>((request.body as TextContent).text)
-      assertEquals("correct horse battery", body.currentPassword)
-      assertEquals("brand new password", body.newPassword)
-      respond("", HttpStatusCode.NoContent)
-    }
-    val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
-
-    api(engine, store).changePassword("correct horse battery", "brand new password")
-  }
-
-  @Test
-  fun `password change surfaces a rejected current password as 401`() = runTest {
-    val engine = MockEngine { request ->
       when (request.url.encodedPath) {
-        "/v1/auth/password" -> respond("", HttpStatusCode.Unauthorized)
-        // The coordinator retries once after a refresh; keep that path failing too.
-        "/v1/auth/refresh" -> respond("", HttpStatusCode.Unauthorized)
+        "/v1/auth/passkeys/register/options" -> {
+          val body = Json.decodeFromString<PasskeyRegisterOptionsRequest>((request.body as TextContent).text)
+          assertNull(body.username)
+          assertEquals("Pixel Tablet", body.deviceLabel)
+          jsonResponse(Json.encodeToString(PasskeyOptionsResponse("chal-2", """{"challenge":"def"}""", 300)))
+        }
+        "/v1/auth/passkeys/register/verify" -> {
+          jsonResponse(
+            Json.encodeToString(
+              PasskeyRegistrationResponse("access", "refresh", "bearer", 3600, user, passkeySummary)
+            ),
+            HttpStatusCode.Created
+          )
+        }
         else -> respond("", HttpStatusCode.NotFound)
       }
     }
     val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+    val api = api(engine, store)
 
-    val error = runCatching {
-      api(engine, store).changePassword("wrong", "brand new password")
-    }.exceptionOrNull()
-
-    // A dead refresh token means the session is over, so the caller sees the expired-session type.
-    assertTrue(error is SessionExpiredException || (error as? CloudApiException)?.httpStatus == 401)
+    val opts = api.beginPasskeyRegistration(username = null, displayName = null, deviceLabel = "Pixel Tablet")
+    val verified = api.completePasskeyRegistration(opts.challengeId, """{"id":"cred2"}""", "Pixel Tablet", authenticated = true)
+    assertEquals("pk-1", verified.passkey?.id)
   }
 
   @Test
-  fun `recovery code rotation returns the issued code`() = runTest {
+  fun `passkey authentication options and verify exchange assertion for session`() = runTest {
     val engine = MockEngine { request ->
-      assertEquals("/v1/auth/recovery-code", request.url.encodedPath)
+      when (request.url.encodedPath) {
+        "/v1/auth/passkeys/authenticate/options" -> {
+          val body = Json.decodeFromString<PasskeyAuthenticateOptionsRequest>((request.body as TextContent).text)
+          assertEquals("nyx-user", body.username)
+          jsonResponse(Json.encodeToString(PasskeyOptionsResponse("auth-chal", """{"rpId":"nyx.parag.tech"}""", 300)))
+        }
+        "/v1/auth/passkeys/authenticate/verify" -> {
+          val body = Json.decodeFromString<PasskeyVerifyRequest>((request.body as TextContent).text)
+          assertEquals("auth-chal", body.challengeId)
+          assertEquals("Pixel 9", body.deviceLabel)
+          jsonResponse(Json.encodeToString(authResponse))
+        }
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val api = api(engine, FakeSessionStore(null))
+
+    val opts = api.beginPasskeyAuthentication("nyx-user")
+    val result = api.completePasskeyAuthentication(opts.challengeId, """{"id":"cred-1"}""", "Pixel 9")
+    assertEquals("new-access", result.accessToken)
+    assertEquals("nyx-user", result.user.username)
+  }
+
+  @Test
+  fun `passkey and device management endpoints list and delete with bearer auth`() = runTest {
+    val engine = MockEngine { request ->
       assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
-      jsonResponse("""{"recoveryCode":"ZZZZ-YYYY-XXXX-WWWW"}""")
+      when {
+        request.method == HttpMethod.Get && request.url.encodedPath == "/v1/auth/passkeys" ->
+          jsonResponse(Json.encodeToString(listOf(passkeySummary)))
+        request.method == HttpMethod.Delete && request.url.encodedPath == "/v1/auth/passkeys/pk%2F1" ->
+          respond("", HttpStatusCode.NoContent)
+        request.method == HttpMethod.Get && request.url.encodedPath == "/v1/auth/devices" ->
+          jsonResponse(Json.encodeToString(listOf(LinkedDeviceSummary("fam-1", "Pixel 9", "2026-12-26T07:00:00Z"))))
+        request.method == HttpMethod.Delete && request.url.encodedPath == "/v1/auth/devices/fam-1" ->
+          respond("", HttpStatusCode.NoContent)
+        else -> respond("", HttpStatusCode.NotFound)
+      }
     }
     val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+    val api = api(engine, store)
 
-    assertEquals("ZZZZ-YYYY-XXXX-WWWW", api(engine, store).rotateRecoveryCode())
+    assertEquals(1, api.listPasskeys().size)
+    api.deletePasskey("pk/1")
+    assertEquals("fam-1", api.listDevices().single().id)
+    api.revokeDevice("fam-1")
+  }
+
+  @Test
+  fun `pairing endpoints cover create, lookup, approve, status poll header and cancel`() = runTest {
+    val engine = MockEngine { request ->
+      when (request.url.encodedPath) {
+        "/v1/auth/pairing/create" -> {
+          val body = Json.decodeFromString<PairingCreateRequest>((request.body as TextContent).text)
+          assertEquals("Pixel Tablet", body.deviceLabel)
+          jsonResponse(
+            Json.encodeToString(
+              PairingCreateResponse(
+                pairingId = "pair-1",
+                shortCode = "ABCD-EFGH",
+                qrPayload = "nyx://pair?v=1&id=pair-1&token=qt-1&code=ABCDEFGH",
+                pollToken = "poll-secret",
+                expiresAt = "2026-12-26T07:02:30Z",
+                expiresIn = 150
+              )
+            ),
+            HttpStatusCode.Created
+          )
+        }
+        "/v1/auth/pairing/lookup" -> {
+          assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
+          val body = Json.decodeFromString<PairingLookupRequest>((request.body as TextContent).text)
+          assertEquals("ABCDEFGH", body.shortCode)
+          jsonResponse(
+            Json.encodeToString(
+              PairingLookupResponse("pair-1", "Pixel Tablet", "ABCD-EFGH", "2026-12-26T07:02:30Z", 140)
+            )
+          )
+        }
+        "/v1/auth/pairing/approve" -> {
+          assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
+          jsonResponse(
+            Json.encodeToString(PairingApproveResponse("pair-1", "approved", "Pixel Tablet", "fam-2"))
+          )
+        }
+        "/v1/auth/pairing/pair-1/status" -> {
+          assertEquals("poll-secret", request.headers["X-Pairing-Poll-Token"])
+          jsonResponse(Json.encodeToString(PairingStatusResponse("approved", 0, authResponse)))
+        }
+        "/v1/auth/pairing/pair-1/cancel" -> {
+          assertEquals("poll-secret", request.headers["X-Pairing-Poll-Token"])
+          respond("", HttpStatusCode.NoContent)
+        }
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val store = FakeSessionStore(StoredTokens("access", "refresh", farFuture(), user))
+    val api = api(engine, store)
+
+    val created = api.createPairing("Pixel Tablet")
+    assertEquals("pair-1", created.pairingId)
+
+    val lookup = api.lookupPairing(null, null, "ABCDEFGH")
+    assertEquals("Pixel Tablet", lookup.deviceLabel)
+
+    val approved = api.approvePairing(null, null, "ABCDEFGH")
+    assertEquals("fam-2", approved.familyId)
+
+    val status = api.pollPairingStatus("pair-1", "poll-secret")
+    assertEquals("approved", status.status)
+    assertEquals("new-access", status.tokens?.accessToken)
+
+    api.cancelPairing("pair-1", "poll-secret")
+  }
+
+  @Test
+  fun `error responses extract detail field into CloudApiException`() = runTest {
+    val engine = MockEngine { request ->
+      when (request.url.encodedPath) {
+        "/v1/auth/passkeys/register/options" -> respond(
+          """{"detail":"username_taken"}""",
+          HttpStatusCode.Conflict,
+          headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        )
+        "/v1/auth/pairing/pair-1/status" -> respond(
+          """{"detail":"pairing_expired"}""",
+          HttpStatusCode.Gone,
+          headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        )
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val api = api(engine, FakeSessionStore(null))
+
+    val conflict = runCatching {
+      api.beginPasskeyRegistration("alice", "Alice", "Pixel 9")
+    }.exceptionOrNull() as CloudApiException
+    assertEquals(409, conflict.httpStatus)
+    assertEquals("username_taken", conflict.detail)
+    assertTrue(conflict.message.orEmpty().contains("username_taken"))
+
+    val gone = runCatching {
+      api.pollPairingStatus("pair-1", "poll-secret")
+    }.exceptionOrNull() as CloudApiException
+    assertEquals(410, gone.httpStatus)
+    assertEquals("pairing_expired", gone.detail)
   }
 
   @Test
@@ -264,9 +377,12 @@ class KtorCloudApiTest {
     return KtorCloudApi(client, config, AccessTokenCoordinator(client, config, store))
   }
 
-  private fun io.ktor.client.engine.mock.MockRequestHandleScope.jsonResponse(body: String) = respond(
+  private fun io.ktor.client.engine.mock.MockRequestHandleScope.jsonResponse(
+    body: String,
+    status: HttpStatusCode = HttpStatusCode.OK
+  ) = respond(
     body,
-    HttpStatusCode.OK,
+    status,
     headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
   )
 

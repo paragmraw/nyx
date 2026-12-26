@@ -1,5 +1,6 @@
 package com.nyx.ui
 
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nyx.core.database.dao.TaskDao
@@ -10,8 +11,13 @@ import com.nyx.core.domain.model.TaskItem
 import com.nyx.core.domain.model.UserPreferences
 import com.nyx.core.domain.repository.BackupRepository
 import com.nyx.core.domain.repository.PreferencesRepository
+import com.nyx.core.network.api.LinkedDeviceSummary
+import com.nyx.core.network.api.PairingCreateResponse
+import com.nyx.core.network.api.PairingLookupResponse
+import com.nyx.core.network.api.PasskeyCredentialSummary
 import com.nyx.core.network.auth.AuthRepository
 import com.nyx.core.network.auth.AuthState
+import com.nyx.core.network.auth.PasskeyCredentialClient
 import com.nyx.core.sync.CloudSyncState
 import com.nyx.core.sync.SyncEngine
 import com.nyx.core.sync.SyncScheduler
@@ -19,6 +25,8 @@ import com.nyx.feature.focus.FocusTimerController
 import com.nyx.system.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,8 +51,31 @@ class NyxAppViewModel @Inject constructor(
 ) : ViewModel() {
 
   val authState: StateFlow<AuthState> = authRepository.state
-  val recoveryCode: StateFlow<String?> = authRepository.recoveryCode
   val cloudSyncState: StateFlow<CloudSyncState> = syncEngine.state
+
+  private val _activePairing = MutableStateFlow<PairingCreateResponse?>(null)
+  val activePairing: StateFlow<PairingCreateResponse?> = _activePairing.asStateFlow()
+
+  private val _pairingSecondsRemaining = MutableStateFlow(0L)
+  val pairingSecondsRemaining: StateFlow<Long> = _pairingSecondsRemaining.asStateFlow()
+
+  private val _pairingLookup = MutableStateFlow<PairingLookupResponse?>(null)
+  val pairingLookup: StateFlow<PairingLookupResponse?> = _pairingLookup.asStateFlow()
+
+  private val _passkeys = MutableStateFlow<List<PasskeyCredentialSummary>>(emptyList())
+  val passkeys: StateFlow<List<PasskeyCredentialSummary>> = _passkeys.asStateFlow()
+
+  private val _linkedDevices = MutableStateFlow<List<LinkedDeviceSummary>>(emptyList())
+  val linkedDevices: StateFlow<List<LinkedDeviceSummary>> = _linkedDevices.asStateFlow()
+
+  private val _isLoadingDevices = MutableStateFlow(false)
+  val isLoadingDevices: StateFlow<Boolean> = _isLoadingDevices.asStateFlow()
+
+  private val _deviceManagementError = MutableStateFlow<String?>(null)
+  val deviceManagementError: StateFlow<String?> = _deviceManagementError.asStateFlow()
+
+  private var pairingPollJob: Job? = null
+  private var pairingCountdownJob: Job? = null
 
   val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
     .stateIn(
@@ -132,43 +163,168 @@ class NyxAppViewModel @Inject constructor(
     focusTimerController.configure(taskId = taskId, taskTitle = taskTitle.ifBlank { "Task Focus" })
   }
 
-  fun signIn(username: String, password: String) {
+  fun signInWithPasskey(passkeyClient: PasskeyCredentialClient, usernameHint: String? = null) {
     viewModelScope.launch {
-      authRepository.signIn(username, password).onSuccess { syncScheduler.requestImmediate() }
+      authRepository.signInWithPasskey(
+        passkeyClient = passkeyClient,
+        deviceLabel = currentDeviceLabel(),
+        usernameHint = usernameHint
+      ).onSuccess {
+        syncScheduler.requestImmediate()
+      }
     }
   }
 
-  fun registerCloudAccount(username: String, password: String) {
+  fun registerWithPasskey(passkeyClient: PasskeyCredentialClient, username: String) {
     viewModelScope.launch {
-      authRepository.register(username, password).onSuccess { syncScheduler.requestImmediate() }
+      authRepository.registerWithPasskey(
+        passkeyClient = passkeyClient,
+        username = username,
+        deviceLabel = currentDeviceLabel()
+      ).onSuccess {
+        syncScheduler.requestImmediate()
+      }
     }
+  }
+
+  fun addPasskeyToCurrentDevice(passkeyClient: PasskeyCredentialClient) {
+    viewModelScope.launch {
+      _deviceManagementError.value = null
+      authRepository.addPasskey(
+        passkeyClient = passkeyClient,
+        deviceLabel = currentDeviceLabel()
+      ).onSuccess {
+        loadPasskeysAndDevices()
+      }.onFailure { err ->
+        _deviceManagementError.value = err.message
+      }
+    }
+  }
+
+  fun startDevicePairing() {
+    pairingPollJob?.cancel()
+    pairingCountdownJob?.cancel()
+    viewModelScope.launch {
+      authRepository.startPairing(currentDeviceLabel())
+        .onSuccess { created ->
+          val expiresAtMillis = System.currentTimeMillis() + (created.expiresIn * 1_000L)
+          _activePairing.value = created
+          _pairingSecondsRemaining.value = created.expiresIn.coerceAtLeast(0L)
+          pairingCountdownJob = viewModelScope.launch {
+            while (true) {
+              val remaining = ((expiresAtMillis - System.currentTimeMillis()) / 1_000L)
+                .coerceAtLeast(0L)
+              _pairingSecondsRemaining.value = remaining
+              if (remaining <= 0L) break
+              delay(1_000L)
+            }
+          }
+          pairingPollJob = viewModelScope.launch {
+            authRepository.pollPairingUntilCompleted(
+              pairingId = created.pairingId,
+              pollToken = created.pollToken,
+              expiresAtMillis = expiresAtMillis
+            ).onSuccess {
+              pairingCountdownJob?.cancel()
+              _activePairing.value = null
+              _pairingSecondsRemaining.value = 0L
+              syncScheduler.requestImmediate()
+            }.onFailure {
+              pairingCountdownJob?.cancel()
+              _pairingSecondsRemaining.value = 0L
+            }
+          }
+        }
+    }
+  }
+
+  fun cancelDevicePairing() {
+    pairingPollJob?.cancel()
+    pairingPollJob = null
+    pairingCountdownJob?.cancel()
+    pairingCountdownJob = null
+    _activePairing.value = null
+    _pairingSecondsRemaining.value = 0L
+    authRepository.clearMessages()
+  }
+
+  fun lookupPairingCode(qrPayloadOrCode: String) {
+    viewModelScope.launch {
+      authRepository.lookupPairing(qrPayloadOrCode)
+        .onSuccess { _pairingLookup.value = it }
+    }
+  }
+
+  fun clearPairingLookup() {
+    _pairingLookup.value = null
+    authRepository.clearMessages()
+  }
+
+  fun approveDevicePairing(lookup: PairingLookupResponse) {
+    viewModelScope.launch {
+      authRepository.approvePairing(lookup)
+        .onSuccess {
+          _pairingLookup.value = null
+          loadPasskeysAndDevices()
+        }
+    }
+  }
+
+  fun loadPasskeysAndDevices() {
+    viewModelScope.launch {
+      _isLoadingDevices.value = true
+      _deviceManagementError.value = null
+      authRepository.loadPasskeysAndDevices()
+        .onSuccess { (keys, devices) ->
+          _passkeys.value = keys
+          _linkedDevices.value = devices
+        }
+        .onFailure { err ->
+          _deviceManagementError.value = err.message ?: "Unable to load passkeys and devices."
+        }
+      _isLoadingDevices.value = false
+    }
+  }
+
+  fun deletePasskey(id: String) {
+    viewModelScope.launch {
+      _deviceManagementError.value = null
+      authRepository.deletePasskey(id)
+        .onSuccess { loadPasskeysAndDevices() }
+        .onFailure { err -> _deviceManagementError.value = err.message }
+    }
+  }
+
+  fun revokeDevice(familyId: String) {
+    viewModelScope.launch {
+      _deviceManagementError.value = null
+      authRepository.revokeDevice(familyId)
+        .onSuccess { loadPasskeysAndDevices() }
+        .onFailure { err -> _deviceManagementError.value = err.message }
+    }
+  }
+
+  fun clearAuthMessages() {
+    authRepository.clearMessages()
   }
 
   fun signOutOfCloud() {
+    cancelDevicePairing()
+    _pairingLookup.value = null
+    _passkeys.value = emptyList()
+    _linkedDevices.value = emptyList()
+    _deviceManagementError.value = null
     viewModelScope.launch { authRepository.signOut() }
-  }
-
-  fun recoverPassword(username: String, recoveryCode: String, newPassword: String) {
-    viewModelScope.launch {
-      authRepository.recover(username, recoveryCode, newPassword)
-        .onSuccess { syncScheduler.requestImmediate() }
-    }
-  }
-
-  fun changeCloudPassword(currentPassword: String, newPassword: String) {
-    viewModelScope.launch { authRepository.changePassword(currentPassword, newPassword) }
-  }
-
-  fun reissueRecoveryCode() {
-    viewModelScope.launch { authRepository.rotateRecoveryCode() }
-  }
-
-  fun dismissRecoveryCode() {
-    authRepository.clearRecoveryCode()
   }
 
   fun syncCloudNow() {
     viewModelScope.launch { syncEngine.syncNow() }
+  }
+
+  override fun onCleared() {
+    pairingPollJob?.cancel()
+    pairingCountdownJob?.cancel()
+    super.onCleared()
   }
 
   fun exportBackupJson(onPayloadReady: (String) -> Unit) {
@@ -210,5 +366,17 @@ class NyxAppViewModel @Inject constructor(
         .onSuccess { _backupStatus.value = "Backup restored successfully." }
         .onFailure { err -> _backupStatus.value = "Import failed: ${err.message}" }
     }
+  }
+
+  private fun currentDeviceLabel(): String {
+    val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+    val model = Build.MODEL?.trim().orEmpty()
+    val combined = when {
+      model.isEmpty() -> manufacturer
+      manufacturer.isEmpty() -> model
+      model.startsWith(manufacturer, ignoreCase = true) -> model
+      else -> "$manufacturer $model"
+    }
+    return combined.ifBlank { "Android device" }.take(128)
   }
 }

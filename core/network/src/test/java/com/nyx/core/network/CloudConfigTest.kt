@@ -26,7 +26,7 @@ class CloudConfigTest {
   }
 
   @Test
-  fun `username and password sign-in needs no identity provider configuration`() {
+  fun `passwordless auth needs only the API origin configuration`() {
     // The only cloud setting left is the API origin; nothing OAuth-specific is required.
     assertEquals("https://example.com", CloudConfig("https://example.com").apiBaseUrl)
   }

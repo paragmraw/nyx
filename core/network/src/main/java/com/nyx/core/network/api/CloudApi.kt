@@ -1,30 +1,69 @@
 package com.nyx.core.network.api
 
 interface CloudApi {
-  /** Creates an account and returns its first token pair. Fails with 409 on a taken username. */
-  suspend fun register(username: String, password: String): AuthResponse
+  /** Requests WebAuthn registration options (new account if [username] is non-null, or add passkey if signed in). */
+  suspend fun beginPasskeyRegistration(
+    username: String?,
+    displayName: String?,
+    deviceLabel: String
+  ): PasskeyOptionsResponse
 
-  /** Exchanges a username and password for a token pair. Fails with 401 on bad credentials. */
-  suspend fun login(username: String, password: String): AuthResponse
+  /** Completes WebAuthn registration and returns tokens plus the persisted passkey summary. */
+  suspend fun completePasskeyRegistration(
+    challengeId: String,
+    credentialJson: String,
+    deviceLabel: String,
+    authenticated: Boolean
+  ): PasskeyRegistrationResponse
 
-  /**
-   * Resets a forgotten password with the account's recovery code. Fails with 401 when the username
-   * and code do not match. The response carries a freshly rotated code.
-   */
-  suspend fun recover(username: String, recoveryCode: String, newPassword: String): AuthResponse
+  /** Requests WebAuthn assertion options for discoverable or username-hinted passkey sign-in. */
+  suspend fun beginPasskeyAuthentication(username: String?): PasskeyOptionsResponse
 
-  /** Changes the password of the signed-in account; every device is signed out as a result. */
-  suspend fun changePassword(currentPassword: String, newPassword: String)
+  /** Verifies a WebAuthn assertion and issues a new RefreshTokenFamily session. */
+  suspend fun completePasskeyAuthentication(
+    challengeId: String,
+    credentialJson: String,
+    deviceLabel: String
+  ): AuthResponse
 
-  /** Issues a new recovery code for the signed-in account, replacing any previous one. */
-  suspend fun rotateRecoveryCode(): String
+  suspend fun listPasskeys(): List<PasskeyCredentialSummary>
+  suspend fun deletePasskey(passkeyId: String)
+  suspend fun listDevices(): List<LinkedDeviceSummary>
+  suspend fun revokeDevice(familyId: String)
+
+  /** Creates a short-lived QR/code pairing request on an unauthenticated device. */
+  suspend fun createPairing(deviceLabel: String): PairingCreateResponse
+
+  /** Looks up a pending pairing request by QR token or short code on a signed-in device. */
+  suspend fun lookupPairing(
+    pairingId: String?,
+    qrToken: String?,
+    shortCode: String?
+  ): PairingLookupResponse
+
+  /** Approves a pending pairing request and issues an independent RefreshTokenFamily for the new device. */
+  suspend fun approvePairing(
+    pairingId: String?,
+    qrToken: String?,
+    shortCode: String?
+  ): PairingApproveResponse
+
+  /** Polls pairing status using the creator's secret [pollToken]. */
+  suspend fun pollPairingStatus(pairingId: String, pollToken: String): PairingStatusResponse
+
+  /** Cancels a pending pairing request using the creator's secret [pollToken]. */
+  suspend fun cancelPairing(pairingId: String, pollToken: String)
 
   suspend fun logout()
   suspend fun pull(cursor: Long, limit: Int = 200): PullResponse
   suspend fun push(request: PushRequest): PushResponse
 }
 
-open class CloudApiException(val httpStatus: Int, message: String) : Exception(message)
+open class CloudApiException(
+  val httpStatus: Int,
+  message: String,
+  val detail: String? = null
+) : Exception(message)
 
 class AuthenticationRequiredException : CloudApiException(401, "Sign in to use cloud sync.")
 

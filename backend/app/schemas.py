@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 ALLOWED_ENTITY_TYPES = frozenset(
@@ -54,30 +54,82 @@ class HealthResponse(ApiModel):
 USERNAME_PATTERN = r"^[A-Za-z0-9._-]+$"
 
 
-class RegisterRequest(RequestModel):
-    """A new account. The username is stored lowercased, so uniqueness is case-insensitive."""
-
-    username: str = Field(min_length=3, max_length=32, pattern=USERNAME_PATTERN)
-    password: str = Field(min_length=8, max_length=128)
-
-
-class LoginRequest(RequestModel):
-    # Login is deliberately laxer than registration: unknown or legacy usernames must fail with
-    # one generic credential error instead of a distinguishing 422 shape.
-    username: str = Field(min_length=1, max_length=32)
-    password: str = Field(min_length=1, max_length=128)
+def _normalize_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped if stripped else None
 
 
-class RecoverRequest(RequestModel):
-    username: str = Field(min_length=1, max_length=32)
-    # Grouping hyphens and case are normalised server-side, so the field only bounds the size.
-    recovery_code: str = Field(min_length=1, max_length=64)
-    new_password: str = Field(min_length=8, max_length=128)
+def _normalize_device_label(value: object, default: str = "Android device") -> str:
+    if not isinstance(value, str):
+        return default
+    stripped = value.strip()
+    return stripped[:128] if stripped else default
 
 
-class ChangePasswordRequest(RequestModel):
-    current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=8, max_length=128)
+class PasskeyRegisterOptionsRequest(RequestModel):
+    """Starts passkey registration (unauthenticated for new account, Bearer for additional key)."""
+
+    username: str | None = Field(default=None, min_length=3, max_length=32, pattern=USERNAME_PATTERN)
+    display_name: str | None = Field(default=None, max_length=255)
+    device_label: str = Field(default="Android device", max_length=128)
+
+    @field_validator("display_name", mode="before")
+    @classmethod
+    def clean_display_name(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("device_label", mode="before")
+    @classmethod
+    def clean_device_label(cls, value: object) -> str:
+        return _normalize_device_label(value)
+
+
+class PasskeyRegisterVerifyRequest(RequestModel):
+    challenge_id: str = Field(min_length=1, max_length=64)
+    credential_json: str | dict[str, Any]
+    device_label: str | None = Field(default=None, max_length=128)
+
+    @field_validator("device_label", mode="before")
+    @classmethod
+    def clean_optional_device_label(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped[:128] if stripped else None
+        return None
+
+
+class PasskeyAuthenticateOptionsRequest(RequestModel):
+    username: str | None = Field(default=None, max_length=32)
+
+
+class PasskeyAuthenticateVerifyRequest(RequestModel):
+    challenge_id: str = Field(min_length=1, max_length=64)
+    credential_json: str | dict[str, Any]
+    device_label: str = Field(default="Android device", max_length=128)
+
+    @field_validator("device_label", mode="before")
+    @classmethod
+    def clean_device_label(cls, value: object) -> str:
+        return _normalize_device_label(value)
+
+
+class PasskeyOptionsResponse(ApiModel):
+    challenge_id: str
+    options_json: str
+    expires_in: int
+
+
+class PasskeyCredentialResponse(ApiModel):
+    id: str
+    credential_id: str
+    device_label: str
+    transports: list[str]
+    created_at: datetime
+    last_used_at: datetime | None
 
 
 class RefreshRequest(RequestModel):
@@ -102,14 +154,84 @@ class TokenResponse(ApiModel):
     user: UserResponse
 
 
-class CredentialResponse(TokenResponse):
-    """A token pair plus the one-and-only-once view of the account's recovery code."""
-
-    recovery_code: str
+class PasskeyRegistrationResponse(TokenResponse):
+    passkey: PasskeyCredentialResponse
 
 
-class RecoveryCodeResponse(ApiModel):
-    recovery_code: str
+class LinkedDeviceResponse(ApiModel):
+    id: str
+    device_label: str
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+class PairingCreateRequest(RequestModel):
+    device_label: str = Field(default="Android device", max_length=128)
+
+    @field_validator("device_label", mode="before")
+    @classmethod
+    def clean_device_label(cls, value: object) -> str:
+        return _normalize_device_label(value)
+
+
+class PairingCreateResponse(ApiModel):
+    pairing_id: str
+    short_code: str
+    qr_payload: str
+    poll_token: str
+    expires_at: datetime
+    expires_in: int
+
+
+class PairingLookupRequest(RequestModel):
+    pairing_id: str | None = Field(default=None, max_length=64)
+    qr_token: str | None = Field(default=None, max_length=256)
+    short_code: str | None = Field(default=None, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_exclusive_lookup_mode(self) -> "PairingLookupRequest":
+        self.pairing_id = _normalize_optional_text(self.pairing_id)
+        self.qr_token = _normalize_optional_text(self.qr_token)
+        self.short_code = _normalize_optional_text(self.short_code)
+
+        qr_mode = self.pairing_id is not None and self.qr_token is not None and self.short_code is None
+        short_alnum = (
+            "".join(ch for ch in self.short_code.upper() if ch.isalnum())
+            if self.short_code is not None
+            else ""
+        )
+        code_mode = (
+            self.short_code is not None
+            and len(short_alnum) > 0
+            and self.pairing_id is None
+            and self.qr_token is None
+        )
+        if not (qr_mode or code_mode):
+            raise ValueError(
+                "Provide either pairingId and qrToken, or shortCode, not both."
+            )
+        return self
+
+
+class PairingLookupResponse(ApiModel):
+    pairing_id: str
+    device_label: str
+    short_code: str
+    expires_at: datetime
+    expires_in: int
+
+
+class PairingApproveResponse(ApiModel):
+    pairing_id: str
+    status: Literal["approved"] = "approved"
+    device_label: str
+    family_id: str
+
+
+class PairingStatusResponse(ApiModel):
+    status: Literal["pending", "approved"]
+    expires_in: int
+    tokens: TokenResponse | None = None
 
 
 class RemoteChange(ApiModel):

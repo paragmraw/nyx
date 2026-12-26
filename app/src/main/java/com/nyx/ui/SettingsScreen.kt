@@ -8,7 +8,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +30,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -66,13 +67,16 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.domain.model.AccentPalette
 import com.nyx.core.domain.model.AppThemeMode
 import com.nyx.core.domain.model.UserPreferences
+import com.nyx.core.network.api.LinkedDeviceSummary
+import com.nyx.core.network.api.PairingCreateResponse
+import com.nyx.core.network.api.PairingLookupResponse
+import com.nyx.core.network.api.PasskeyCredentialSummary
 import com.nyx.core.network.auth.AuthState
 import com.nyx.core.platform.ExactAlarmPermission
 import com.nyx.core.platform.NotificationPermission
@@ -87,15 +91,27 @@ fun SettingsScreen(
   preferences: UserPreferences,
   backupStatus: String?,
   authState: AuthState,
-  recoveryCode: String?,
   cloudSyncState: CloudSyncState,
-  onSignIn: (String, String) -> Unit,
-  onRegister: (String, String) -> Unit,
+  activePairing: PairingCreateResponse? = null,
+  pairingSecondsRemaining: Long = 0L,
+  pairingLookup: PairingLookupResponse? = null,
+  passkeys: List<PasskeyCredentialSummary> = emptyList(),
+  linkedDevices: List<LinkedDeviceSummary> = emptyList(),
+  isLoadingDevices: Boolean = false,
+  deviceManagementError: String? = null,
+  onSignInWithPasskey: () -> Unit,
+  onRegisterWithPasskey: (String) -> Unit,
+  onAddPasskey: () -> Unit = {},
+  onStartPairing: () -> Unit = {},
+  onCancelPairing: () -> Unit = {},
+  onLookupPairing: (String) -> Unit = {},
+  onClearPairingLookup: () -> Unit = {},
+  onApprovePairing: (PairingLookupResponse) -> Unit = {},
+  onLoadPasskeysAndDevices: () -> Unit = {},
+  onDeletePasskey: (String) -> Unit = {},
+  onRevokeDevice: (String) -> Unit = {},
+  onClearAuthMessages: () -> Unit = {},
   onSignOut: () -> Unit,
-  onRecoverPassword: (String, String, String) -> Unit,
-  onChangePassword: (String, String) -> Unit,
-  onReissueRecoveryCode: () -> Unit,
-  onRecoveryCodeDismissed: () -> Unit,
   onSyncNow: () -> Unit,
   onSelectThemeMode: (AppThemeMode) -> Unit,
   onSelectAccent: (AccentPalette) -> Unit,
@@ -113,27 +129,21 @@ fun SettingsScreen(
   val context = LocalContext.current
   var pendingExportPayload by remember { mutableStateOf<String?>(null) }
   var cloudUsername by rememberSaveable { mutableStateOf("") }
-  // Deliberately not rememberSaveable: a password must never be written to saved instance state.
-  var cloudPassword by remember { mutableStateOf("") }
-  var showRecoverDialog by remember { mutableStateOf(false) }
-  var showChangePasswordDialog by remember { mutableStateOf(false) }
-  var recoverUsername by rememberSaveable { mutableStateOf("") }
-  var recoverCode by remember { mutableStateOf("") }
-  var recoverNewPassword by remember { mutableStateOf("") }
-  var currentPasswordInput by remember { mutableStateOf("") }
-  var newPasswordInput by remember { mutableStateOf("") }
+  var showApprovePairingDialog by remember { mutableStateOf(false) }
+  var showManageDevicesDialog by remember { mutableStateOf(false) }
 
-  // Clear the fields once a session exists so signing out later does not reveal the old password.
   LaunchedEffect(authState.isSignedIn) {
     if (authState.isSignedIn) {
       cloudUsername = ""
-      cloudPassword = ""
-      recoverCode = ""
-      recoverNewPassword = ""
-      currentPasswordInput = ""
-      newPasswordInput = ""
-      showRecoverDialog = false
-      showChangePasswordDialog = false
+    } else {
+      showApprovePairingDialog = false
+      showManageDevicesDialog = false
+    }
+  }
+
+  LaunchedEffect(authState.notice) {
+    if (showApprovePairingDialog && authState.notice?.startsWith("Approved linking") == true) {
+      showApprovePairingDialog = false
     }
   }
 
@@ -391,7 +401,7 @@ fun SettingsScreen(
     item {
       NyxSectionHeader(
         title = "Cloud & Offline Sync",
-        subtitle = "Username sign-in, multi-device sync and conflict preservation"
+        subtitle = "Passkeys, QR device linking, multi-device sync and conflict preservation"
       )
       Spacer(Modifier.height(10.dp))
       NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -457,92 +467,126 @@ fun SettingsScreen(
               modifier = Modifier.testTag("cloud_sign_out_button")
             ) { Text("Sign out") }
           }
-          Spacer(Modifier.height(4.dp))
+          Spacer(Modifier.height(8.dp))
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
+            OutlinedButton(
+              onClick = {
+                onClearAuthMessages()
+                onClearPairingLookup()
+                showApprovePairingDialog = true
+              },
+              enabled = !authState.isBusy && authState.configurationMessage == null,
+              modifier = Modifier.testTag("cloud_approve_device_button")
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.QrCode2,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(Modifier.size(6.dp))
+              Text("Link a New Device")
+            }
             TextButton(
-              onClick = { showChangePasswordDialog = true },
-              enabled = !authState.isBusy,
-              modifier = Modifier.testTag("cloud_change_password_button")
-            ) { Text("Change password") }
-            TextButton(
-              onClick = onReissueRecoveryCode,
-              enabled = !authState.isBusy,
-              modifier = Modifier.testTag("cloud_recovery_code_button")
-            ) { Text("Recovery code") }
+              onClick = {
+                onClearAuthMessages()
+                onLoadPasskeysAndDevices()
+                showManageDevicesDialog = true
+              },
+              enabled = !authState.isBusy && authState.configurationMessage == null,
+              modifier = Modifier.testTag("cloud_manage_devices_button")
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Devices,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(Modifier.size(6.dp))
+              Text("Passkeys & Linked Devices")
+            }
           }
         } else {
           Text(
-            text = "Sign in to sync across devices, or create a new account. " +
-              "Signing out never deletes local Nyx data.",
+            text = "Sign in with a passkey, create a new passwordless account, or link this " +
+              "device via QR or code from an already signed-in device. Signing out never deletes " +
+              "local Nyx data.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
-          Spacer(Modifier.height(10.dp))
-          val credentialsReady = cloudUsername.isNotBlank() && cloudPassword.isNotEmpty()
-          val credentialsEnabled = !authState.isBusy && authState.configurationMessage == null
+          Spacer(Modifier.height(12.dp))
+          val authEnabled = !authState.isBusy && authState.configurationMessage == null
+          Button(
+            onClick = {
+              onClearAuthMessages()
+              onSignInWithPasskey()
+            },
+            enabled = authEnabled,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("cloud_passkey_sign_in_button")
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Key,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(if (authState.isBusy) "Signing in…" else "Sign in with Passkey")
+          }
+          Spacer(Modifier.height(12.dp))
           OutlinedTextField(
             value = cloudUsername,
             onValueChange = { cloudUsername = it },
-            label = { Text("Username") },
+            label = { Text("Username for new account") },
             singleLine = true,
             enabled = !authState.isBusy,
             keyboardOptions = KeyboardOptions(
               keyboardType = KeyboardType.Ascii,
-              imeAction = ImeAction.Next
+              imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+              onDone = {
+                if (cloudUsername.isNotBlank() && authEnabled) {
+                  onRegisterWithPasskey(cloudUsername)
+                }
+              }
             ),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("cloud_username_field")
           )
-          Spacer(Modifier.height(8.dp))
-          OutlinedTextField(
-            value = cloudPassword,
-            onValueChange = { cloudPassword = it },
-            label = { Text("Password") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Password,
-              imeAction = ImeAction.Done
-            ),
-            // Submitting from the keyboard mirrors the Sign in button.
-            keyboardActions = KeyboardActions(
-              onDone = {
-                if (credentialsReady && credentialsEnabled) onSignIn(cloudUsername, cloudPassword)
-              }
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("cloud_password_field")
-          )
-          Spacer(Modifier.height(12.dp))
+          Spacer(Modifier.height(10.dp))
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            Button(
-              onClick = { onSignIn(cloudUsername, cloudPassword) },
-              enabled = credentialsReady && credentialsEnabled,
-              modifier = Modifier.testTag("cloud_sign_in_button")
-            ) { Text(if (authState.isBusy) "Signing in…" else "Sign in") }
             OutlinedButton(
-              onClick = { onRegister(cloudUsername, cloudPassword) },
-              enabled = credentialsReady && credentialsEnabled,
-              modifier = Modifier.testTag("cloud_register_button")
-            ) { Text("Create account") }
+              onClick = {
+                onClearAuthMessages()
+                onRegisterWithPasskey(cloudUsername)
+              },
+              enabled = cloudUsername.isNotBlank() && authEnabled,
+              modifier = Modifier.testTag("cloud_passkey_register_button")
+            ) { Text("Create account with Passkey") }
+            OutlinedButton(
+              onClick = {
+                onClearAuthMessages()
+                onStartPairing()
+              },
+              enabled = authEnabled,
+              modifier = Modifier.testTag("cloud_link_device_button")
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.QrCode2,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(Modifier.size(6.dp))
+              Text("Link via QR or Code")
+            }
           }
-          TextButton(
-            onClick = {
-              recoverUsername = cloudUsername
-              showRecoverDialog = true
-            },
-            enabled = !authState.isBusy && authState.configurationMessage == null,
-            modifier = Modifier.testTag("cloud_forgot_password_button")
-          ) { Text("Forgot password?") }
         }
         authState.error?.let { message ->
           Spacer(Modifier.height(8.dp))
@@ -636,155 +680,41 @@ fun SettingsScreen(
     }
   }
 
-  // Shown once after registration, a recovery, or an explicit re-issue. It is the only copy: the
-  // backend stores a hash, so a dismissed dialog cannot be reopened.
-  if (recoveryCode != null) {
-    AlertDialog(
-      onDismissRequest = onRecoveryCodeDismissed,
-      title = { Text("Save your recovery code") },
-      text = {
-        Column {
-          SelectionContainer {
-            Text(
-              text = recoveryCode,
-              style = MaterialTheme.typography.titleMedium,
-              modifier = Modifier.testTag("recovery_code_value")
-            )
-          }
-          Spacer(Modifier.height(12.dp))
-          Text(
-            text = "This is the only way to reset a forgotten password: Nyx has no email recovery. " +
-              "It is shown once and replaces any earlier code.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-        }
-      },
-      confirmButton = {
-        TextButton(
-          onClick = onRecoveryCodeDismissed,
-          modifier = Modifier.testTag("recovery_code_dismiss")
-        ) { Text("I've saved it") }
+  if (activePairing != null) {
+    PairingWaitDialog(
+      pairing = activePairing,
+      remainingSeconds = pairingSecondsRemaining,
+      error = authState.error,
+      onCancel = onCancelPairing
+    )
+  }
+
+  if (showApprovePairingDialog) {
+    ApproveDevicePairingDialog(
+      isBusy = authState.isBusy,
+      lookupResult = pairingLookup,
+      error = authState.error,
+      onLookup = onLookupPairing,
+      onConfirmApprove = onApprovePairing,
+      onClearLookup = onClearPairingLookup,
+      onDismiss = {
+        showApprovePairingDialog = false
+        onClearPairingLookup()
       }
     )
   }
 
-  if (showRecoverDialog) {
-    AlertDialog(
-      onDismissRequest = { showRecoverDialog = false },
-      title = { Text("Reset password") },
-      text = {
-        Column {
-          Text(
-            text = "Enter your recovery code to set a new password. Every device is signed out.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          Spacer(Modifier.height(12.dp))
-          OutlinedTextField(
-            value = recoverUsername,
-            onValueChange = { recoverUsername = it },
-            label = { Text("Username") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("recover_username_field")
-          )
-          Spacer(Modifier.height(8.dp))
-          OutlinedTextField(
-            value = recoverCode,
-            onValueChange = { recoverCode = it },
-            label = { Text("Recovery code") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Ascii,
-              imeAction = ImeAction.Next
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("recover_code_field")
-          )
-          Spacer(Modifier.height(8.dp))
-          OutlinedTextField(
-            value = recoverNewPassword,
-            onValueChange = { recoverNewPassword = it },
-            label = { Text("New password") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("recover_new_password_field")
-          )
-        }
-      },
-      confirmButton = {
-        TextButton(
-          onClick = { onRecoverPassword(recoverUsername, recoverCode, recoverNewPassword) },
-          enabled = !authState.isBusy && recoverCode.isNotBlank() && recoverNewPassword.isNotEmpty(),
-          modifier = Modifier.testTag("recover_submit_button")
-        ) { Text("Reset password") }
-      },
-      dismissButton = {
-        TextButton(onClick = { showRecoverDialog = false }) { Text("Cancel") }
-      }
-    )
-  }
-
-  if (showChangePasswordDialog) {
-    AlertDialog(
-      onDismissRequest = { showChangePasswordDialog = false },
-      title = { Text("Change password") },
-      text = {
-        Column {
-          Text(
-            text = "Every device, including this one, will need the new password.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          Spacer(Modifier.height(12.dp))
-          OutlinedTextField(
-            value = currentPasswordInput,
-            onValueChange = { currentPasswordInput = it },
-            label = { Text("Current password") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("current_password_field")
-          )
-          Spacer(Modifier.height(8.dp))
-          OutlinedTextField(
-            value = newPasswordInput,
-            onValueChange = { newPasswordInput = it },
-            label = { Text("New password") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("new_password_field")
-          )
-        }
-      },
-      confirmButton = {
-        TextButton(
-          onClick = { onChangePassword(currentPasswordInput, newPasswordInput) },
-          enabled = !authState.isBusy &&
-            currentPasswordInput.isNotEmpty() &&
-            newPasswordInput.isNotEmpty(),
-          modifier = Modifier.testTag("change_password_submit_button")
-        ) { Text("Change password") }
-      },
-      dismissButton = {
-        TextButton(onClick = { showChangePasswordDialog = false }) { Text("Cancel") }
-      }
+  if (showManageDevicesDialog) {
+    PasskeysAndDevicesDialog(
+      passkeys = passkeys,
+      devices = linkedDevices,
+      isLoading = isLoadingDevices,
+      isBusy = authState.isBusy,
+      error = deviceManagementError,
+      onAddPasskey = onAddPasskey,
+      onDeletePasskey = onDeletePasskey,
+      onRevokeDevice = onRevokeDevice,
+      onDismiss = { showManageDevicesDialog = false }
     )
   }
 

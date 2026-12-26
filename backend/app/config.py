@@ -1,7 +1,15 @@
+import base64
+import re
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_SHA256_FINGERPRINT_RE = re.compile(r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
+_DEFAULT_ASSETLINKS_FINGERPRINTS = (
+    "A5:54:6F:81:A7:96:99:A2:65:5B:7D:58:2C:7E:88:62:A6:95:24:05:F4:31:51:2B:40:F5:73:58:E0:90:AF:1C,"
+    "55:54:38:FD:99:A4:09:A0:C2:FD:D7:3B:45:9E:FA:E1:95:17:B0:E8:D3:C9:4C:61:7B:CA:87:52:7B:2C:84:B2"
+)
 
 
 class Settings(BaseSettings):
@@ -35,6 +43,16 @@ class Settings(BaseSettings):
     realtime_mode: Literal["local", "postgres", "off"] = "local"
     realtime_channel: str = "nyx_realtime"
 
+    # Passwordless WebAuthn / AssetLinks / QR Device Pairing
+    webauthn_rp_id: str = "nyx.parag.tech"
+    webauthn_rp_name: str = "Nyx"
+    webauthn_allowed_origins: str = ""
+    assetlinks_package_name: str = "com.nyx"
+    assetlinks_sha256_fingerprints: str = _DEFAULT_ASSETLINKS_FINGERPRINTS
+    webauthn_challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
+    pairing_ttl_seconds: int = Field(default=150, ge=60, le=300)
+    max_users: int = Field(default=3, ge=0, le=100)
+
     # Hermes AI planning assistant (Ollama Cloud or self-hosted compatible endpoint).
     ollama_base_url: str = "https://ollama.com/api"
     ollama_model: str = "deepseek-v4.1-flash"
@@ -59,10 +77,43 @@ class Settings(BaseSettings):
     def normalize_strings(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value
 
-    @field_validator("ollama_base_url", "ollama_model", mode="before")
+    @field_validator(
+        "webauthn_rp_id",
+        "webauthn_rp_name",
+        "webauthn_allowed_origins",
+        "assetlinks_package_name",
+        "ollama_base_url",
+        "ollama_model",
+        mode="before",
+    )
     @classmethod
-    def normalize_ollama_strings(cls, value: object) -> object:
+    def strip_strings(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("webauthn_rp_id", "webauthn_rp_name", "assetlinks_package_name")
+    @classmethod
+    def validate_non_empty_auth_setting(cls, value: str) -> str:
+        if not value:
+            raise ValueError("WebAuthn/AssetLinks setting must not be empty")
+        return value
+
+    @field_validator("assetlinks_sha256_fingerprints", mode="before")
+    @classmethod
+    def normalize_and_validate_fingerprints(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        tokens: list[str] = []
+        for raw in value.split(","):
+            cleaned = raw.strip().upper()
+            if not cleaned:
+                continue
+            if not _SHA256_FINGERPRINT_RE.match(cleaned):
+                raise ValueError(
+                    "ASSETLINKS_SHA256_FINGERPRINTS entries must be colon-separated 32-byte uppercase hex SHA-256 digests"
+                )
+            if cleaned not in tokens:
+                tokens.append(cleaned)
+        return ",".join(tokens)
 
     @field_validator("ollama_api_key", mode="before")
     @classmethod
@@ -91,3 +142,25 @@ class Settings(BaseSettings):
         if self.realtime_mode == "postgres" and self.database_url.startswith("sqlite"):
             raise ValueError("REALTIME_MODE=postgres requires a PostgreSQL DATABASE_URL")
         return self
+
+    def parsed_assetlinks_fingerprints(self) -> list[str]:
+        result: list[str] = []
+        for raw in self.assetlinks_sha256_fingerprints.split(","):
+            cleaned = raw.strip().upper()
+            if cleaned and cleaned not in result:
+                result.append(cleaned)
+        return result
+
+    def expected_webauthn_origins(self) -> list[str]:
+        origins: list[str] = [f"https://{self.webauthn_rp_id}"]
+        for raw in self.webauthn_allowed_origins.split(","):
+            cleaned = raw.strip()
+            if cleaned and cleaned not in origins:
+                origins.append(cleaned)
+        for fingerprint in self.parsed_assetlinks_fingerprints():
+            raw_bytes = bytes.fromhex(fingerprint.replace(":", ""))
+            b64url = base64.urlsafe_b64encode(raw_bytes).rstrip(b"=").decode("ascii")
+            android_origin = f"android:apk-key-hash:{b64url}"
+            if android_origin not in origins:
+                origins.append(android_origin)
+        return origins

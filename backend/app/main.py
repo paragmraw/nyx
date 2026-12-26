@@ -14,7 +14,7 @@ from app.middleware import (
     body_limit_exception_handler,
 )
 from app.realtime import ConnectionHub, RealtimeRouter
-from app.routers import assistant, auth, sync, ws
+from app.routers import assistant, auth, sync, well_known, ws
 from app.schemas import HealthResponse
 from app.services.ollama_client import OllamaClient
 
@@ -44,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.database = Database(settings)
     app.state.hub = ConnectionHub()
     app.state.realtime = RealtimeRouter(settings, app.state.hub, app.state.database)
+    app.state.pairing_attempts = {}
     app.state.ollama_client = OllamaClient(
         base_url=settings.ollama_base_url,
         default_model=settings.ollama_model,
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         production=settings.environment == "production",
     )
     app.add_exception_handler(RequestBodyLimitExceeded, body_limit_exception_handler)
+    app.include_router(well_known.router)
     app.include_router(auth.router)
     app.include_router(sync.router)
     app.include_router(assistant.router)

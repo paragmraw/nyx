@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -58,7 +59,86 @@ class RefreshTokenFamily(Base):
     user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    device_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class PasskeyCredential(Base):
+    __tablename__ = "passkey_credentials"
+    __table_args__ = (
+        CheckConstraint("sign_count >= 0", name="ck_passkey_credentials_sign_count_nonnegative"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_string)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    credential_id: Mapped[str] = mapped_column(
+        String(512), unique=True, index=True, nullable=False
+    )
+    public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    sign_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    device_label: Mapped[str] = mapped_column(String(128), nullable=False, default="Android device")
+    transports: Mapped[list[str]] = mapped_column(JSON_PAYLOAD, nullable=False, default=list)
+    aaguid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    backup_eligible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    backup_state: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WebAuthnChallenge(Base):
+    __tablename__ = "webauthn_challenges"
+    __table_args__ = (
+        CheckConstraint(
+            "flow IN ('registration', 'authentication')",
+            name="ck_webauthn_challenges_flow",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_string)
+    challenge: Mapped[str] = mapped_column(
+        String(255), unique=True, index=True, nullable=False
+    )
+    flow: Mapped[str] = mapped_column(String(32), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    pending_username: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pending_display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class DevicePairingRequest(Base):
+    __tablename__ = "device_pairing_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'consumed', 'expired', 'cancelled')",
+            name="ck_device_pairing_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_string)
+    short_code: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    qr_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    poll_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    device_label: Mapped[str] = mapped_column(String(128), nullable=False, default="New device")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    failed_lookup_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    issued_family_id: Mapped[str | None] = mapped_column(
+        ForeignKey("refresh_token_families.id", ondelete="SET NULL"), nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

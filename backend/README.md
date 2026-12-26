@@ -21,7 +21,7 @@ FastAPI authentication and offline-first multi-device sync for Nyx. Production u
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
 
-   Set `DATABASE_URL` and a random `JWT_SECRET`. Accounts are created through `POST /v1/auth/register`; no identity provider needs to be configured. Do not use a real secret in source control.
+   Set `DATABASE_URL` and a random `JWT_SECRET`. Accounts are created passwordlessly via passkeys (`POST /v1/auth/passkeys/register/options` + `/verify`) or linked via QR/short code (`POST /v1/auth/pairing/create`); no external identity provider needs to be configured. Do not use a real secret in source control.
 
 4. Run migrations and the development server:
 
@@ -30,7 +30,7 @@ FastAPI authentication and offline-first multi-device sync for Nyx. Production u
    uvicorn app.main:app --reload --port 8000
    ```
 
-Tests use a temporary async SQLite database through the same SQLAlchemy models/routes, including JSON payload round trips. They never enable a production authentication bypass: passwords are hashed and verified by the real `app.security` code in every test.
+Tests use a temporary async SQLite database through the same SQLAlchemy models/routes, including JSON payload round trips. They never enable a production authentication bypass: WebAuthn ceremonies, token rotation, and pairing checks are verified through the real `app.routers.auth` and `app.security` code in every test.
 
 ```powershell
 pytest
@@ -54,6 +54,14 @@ pytest
 | `DATABASE_POOL_TIMEOUT_SECONDS` | No | `30`; pooled mode only. |
 | `REALTIME_MODE` | No | `local` (one replica); `postgres` fans invalidations out with `LISTEN/NOTIFY` so any replica can notify any socket; `off` closes WebSockets with 1013. |
 | `REALTIME_CHANNEL` | No | `nyx_realtime`; must be a PostgreSQL identifier. |
+| `WEBAUTHN_RP_ID` | No | `nyx.parag.tech`; WebAuthn Relying Party ID. |
+| `WEBAUTHN_RP_NAME` | No | `Nyx`; WebAuthn Relying Party display name. |
+| `WEBAUTHN_ALLOWED_ORIGINS` | No | Comma-separated extra WebAuthn origins (in addition to `https://<WEBAUTHN_RP_ID>` and derived `android:apk-key-hash:...` origins). |
+| `ASSETLINKS_PACKAGE_NAME` | No | `com.nyx`; Android `package_name` served in `/.well-known/assetlinks.json`. |
+| `ASSETLINKS_SHA256_FINGERPRINTS` | No | Comma-separated uppercase colon-hex SHA-256 signing certificate fingerprints (defaults to workspace debug and upload keys). |
+| `WEBAUTHN_CHALLENGE_TTL_SECONDS` | No | `300` (30..900); TTL for WebAuthn registration/authentication challenges. |
+| `PAIRING_TTL_SECONDS` | No | `150` (60..300); TTL for QR/code device linking requests. |
+| `MAX_USERS` | No | `3` (0..100, `0` = unlimited); maximum number of registered user accounts. |
 
 Access and refresh JWTs use issuer `nyx` and audience `nyx-api`; the signing algorithm remains `HS256`. Tokens issued with the previous issuer or audience are rejected after the backend cutover, so existing users must authenticate again. Refresh-token rotation and reuse revocation are unchanged.
 
@@ -65,13 +73,19 @@ All request and response JSON field names are lower camel case. Validation failu
 
 - `GET /health/live` is public and does not touch the database. It returns `{"status":"ok"}` and is Railway's deploy healthcheck.
 - `GET /health` is public readiness. Success: `{"status":"ok","database":"ready"}`. Database failure: HTTP 503 with `{"status":"degraded","database":"unavailable"}`; internals are not exposed.
-- `POST /v1/auth/register`, body `{"username":"nyx-user","password":"at-least-8-chars"}`. Creates the account and returns 201 with the first token pair plus `recoveryCode`, the one-time code that resets a forgotten password. `username` is 3-32 characters of letters, digits, `.`, `_` or `-`, is stored lowercased, and is unique case-insensitively; a duplicate returns 409 `{"detail":"username_taken"}`.
-- `POST /v1/auth/login`, body `{"username":"nyx-user","password":"..."}`. Returns `{"accessToken":"...","refreshToken":"...","tokenType":"bearer","expiresIn":1800,"user":{"id":"uuid","username":"nyx-user","displayName":"nyx-user"}}`. A wrong password and an unknown username both return 401 `{"detail":"invalid_credentials"}` so login cannot be used to enumerate accounts. Passwords are stored as salted scrypt hashes; a hash made with older work factors is upgraded transparently on the next successful login.
-- `POST /v1/auth/recover`, body `{"username":"...","recoveryCode":"K7QM-3ZP4-...","newPassword":"..."}`. Resets a forgotten password and returns the same shape as registration with a freshly rotated code. Case and hyphens in the code are ignored. A wrong code and an unknown username both return 401 `{"detail":"invalid_recovery_code"}`. Every refresh family is revoked, so all devices must sign in again; the calling device gets the new token pair. The used code stops working.
-- `POST /v1/auth/password` requires access auth, body `{"currentPassword":"...","newPassword":"..."}`. Returns 204 and revokes every refresh family, including the caller's: an access token carries no family claim, so this is the only safe scope for a credential change. A wrong current password returns 401 `{"detail":"invalid_credentials"}`.
-- `POST /v1/auth/recovery-code` requires access auth and returns 200 `{"recoveryCode":"..."}`, replacing any previous code. Only its scrypt hash is stored, so the response is the single chance to see it. Accounts created before recovery codes existed use this to get their first one.
-- `POST /v1/auth/refresh`, body `{"refreshToken":"..."}`; returns the same token response. Only SHA-256 refresh-token hashes are stored. Rotation marks the old token used. Reuse revokes its whole family, including the latest token.
+- `GET /.well-known/assetlinks.json` is public and returns Digital Asset Links entries for `ASSETLINKS_PACKAGE_NAME` and `ASSETLINKS_SHA256_FINGERPRINTS` (`delegate_permission/common.handle_all_urls` and `delegate_permission/common.get_login_creds`).
+- `POST /v1/auth/passkeys/register/options` starts passkey registration. Unauthenticated calls require `username` (3-32 chars `[A-Za-z0-9._-]`) and enforce `MAX_USERS` (`403 registration_closed`) and username uniqueness (`409 username_taken`). Authenticated calls add a passkey to the signed-in account and populate `excludeCredentials`.
+- `POST /v1/auth/passkeys/register/verify` consumes the single-use `WebAuthnChallenge`, verifies the WebAuthn attestation response (`py_webauthn`) with user verification required, persists `PasskeyCredential`, and returns `201` with a token pair + `passkey`.
+- `POST /v1/auth/passkeys/authenticate/options` starts passkey sign-in (optional `username`; unknown usernames return empty `allowCredentials` to avoid enumeration).
+- `POST /v1/auth/passkeys/authenticate/verify` consumes the single-use challenge, verifies the WebAuthn assertion and `sign_count` rules (`0 -> 0` allowed; monotonic increase required once `> 0`), creates a new `RefreshTokenFamily`, and returns `200` with a token pair.
+- `GET /v1/auth/passkeys` and `DELETE /v1/auth/passkeys/{passkeyId}` (authenticated) list and remove registered passkeys.
+- `GET /v1/auth/devices` and `DELETE /v1/auth/devices/{familyId}` (authenticated) list and revoke active `RefreshTokenFamily` sessions.
+- `POST /v1/auth/pairing/create` (public) creates a short-lived QR/code linking request (`pairingId`, `shortCode`, `qrPayload`, `pollToken`, `expiresAt`, `expiresIn`).
+- `POST /v1/auth/pairing/lookup` and `POST /v1/auth/pairing/approve` (authenticated) look up and approve a pending pairing request by `pairingId`+`qrToken` or `shortCode` (rate-limited with `429` on repeated failures), issuing an independent `RefreshTokenFamily` for the new device.
+- `GET /v1/auth/pairing/{pairingId}/status` and `POST /v1/auth/pairing/{pairingId}/cancel` (public, authenticated by `X-Pairing-Poll-Token`) poll for single-use token issuance upon approval or cancel a pending request.
+- `POST /v1/auth/refresh`, body `{"refreshToken":"..."}`; returns the same token response. Only SHA-256 refresh-token hashes are stored. Rotation marks the old token used and stamps `lastUsedAt`. Reuse revokes its whole family, including the latest token.
 - `POST /v1/auth/logout` requires an access-JWT Bearer header and returns 204. With body `{"refreshToken":"..."}`, that token must belong to the access-token user and only its family is revoked; this is the native Android behavior so other devices stay signed in. With no body, every refresh-token family for the authenticated user is revoked.
+- Legacy password routes (`/v1/auth/register`, `/v1/auth/login`, `/v1/auth/recover`, `/v1/auth/password`, `/v1/auth/recovery-code`) are removed and return `404`.
 - `GET /v1/sync/pull?cursor=0&limit=100` requires access auth. `cursor` is nonnegative; `limit` is 1..200. Response: `{"changes":[RemoteChange],"nextCursor":0,"hasMore":false}`. `RemoteChange` is `{"entityType":"tasks","entityId":"...","version":1,"updatedAtMillis":0,"deleted":false,"payload":{}}`. Versions are allocated from a locked per-user cursor. Results are ordered by version and capped at the cursor snapshot taken for the request.
 - `POST /v1/sync/push` requires access auth. Body: `{"clientId":"device-id","changes":[{"entityType":"tasks","entityId":"id","baseVersion":0,"updatedAtMillis":0,"deleted":false,"payload":{}}]}`. Maximum 100 changes and 64 KiB UTF-8 JSON per payload. Response: `{"results":[{"entityType":"tasks","entityId":"id","status":"applied","version":1,"change":RemoteChange}],"nextCursor":1}`. A conflict returns the current server row and does not overwrite it. A conflict for an absent row (`baseVersion` other than 0/1) uses `version:0` and `change:null`. Each batch is one transaction; a per-user `SELECT FOR UPDATE` prevents version collisions.
 

@@ -4,10 +4,11 @@ import com.nyx.core.network.CloudConfig
 import com.nyx.core.network.auth.AccessTokenCoordinator
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
-import io.ktor.client.request.get
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -15,8 +16,12 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,56 +32,166 @@ class KtorCloudApi @Inject constructor(
   private val config: CloudConfig,
   private val tokens: AccessTokenCoordinator
 ) : CloudApi {
-  override suspend fun register(username: String, password: String): AuthResponse = withTransientRetry {
-    val response = client.post(config.endpoint("/v1/auth/register")) {
-      contentType(ContentType.Application.Json)
-      setBody(RegisterRequest(username, password))
-    }
-    response.successBody<AuthResponse>()
-  }
-
-  override suspend fun login(username: String, password: String): AuthResponse = withTransientRetry {
-    val response = client.post(config.endpoint("/v1/auth/login")) {
-      contentType(ContentType.Application.Json)
-      setBody(LoginRequest(username, password))
-    }
-    response.successBody<AuthResponse>()
-  }
-
-  override suspend fun recover(
-    username: String,
-    recoveryCode: String,
-    newPassword: String
-  ): AuthResponse = withTransientRetry {
-    val response = client.post(config.endpoint("/v1/auth/recover")) {
-      contentType(ContentType.Application.Json)
-      setBody(RecoverRequest(username, recoveryCode, newPassword))
-    }
-    response.successBody<AuthResponse>()
-  }
-
-  override suspend fun changePassword(currentPassword: String, newPassword: String) {
-    val response = authorizedResponse { token ->
-      client.post(config.endpoint("/v1/auth/password")) {
-        header(HttpHeaders.Authorization, "Bearer $token")
-        contentType(ContentType.Application.Json)
-        setBody(ChangePasswordRequest(currentPassword, newPassword))
+  override suspend fun beginPasskeyRegistration(
+    username: String?,
+    displayName: String?,
+    deviceLabel: String
+  ): PasskeyOptionsResponse {
+    val body = PasskeyRegisterOptionsRequest(
+      username = username,
+      displayName = displayName,
+      deviceLabel = deviceLabel
+    )
+    return if (username == null) {
+      authorizedResponse { token ->
+        client.post(config.endpoint("/v1/auth/passkeys/register/options")) {
+          header(HttpHeaders.Authorization, "Bearer $token")
+          contentType(ContentType.Application.Json)
+          setBody(body)
+        }
+      }.successBody()
+    } else {
+      withTransientRetry {
+        client.post(config.endpoint("/v1/auth/passkeys/register/options")) {
+          contentType(ContentType.Application.Json)
+          setBody(body)
+        }.successBody()
       }
     }
-    if (!response.status.isSuccess()) {
-      throw CloudApiException(
-        response.status.value,
-        "Password change failed (HTTP ${response.status.value})."
-      )
-    }
-    response.bodyAsText()
   }
 
-  override suspend fun rotateRecoveryCode(): String = authorizedResponse { token ->
-    client.post(config.endpoint("/v1/auth/recovery-code")) {
+  override suspend fun completePasskeyRegistration(
+    challengeId: String,
+    credentialJson: String,
+    deviceLabel: String,
+    authenticated: Boolean
+  ): PasskeyRegistrationResponse {
+    val body = PasskeyVerifyRequest(
+      challengeId = challengeId,
+      credentialJson = credentialJson,
+      deviceLabel = deviceLabel
+    )
+    return if (authenticated) {
+      authorizedResponse { token ->
+        client.post(config.endpoint("/v1/auth/passkeys/register/verify")) {
+          header(HttpHeaders.Authorization, "Bearer $token")
+          contentType(ContentType.Application.Json)
+          setBody(body)
+        }
+      }.successBody()
+    } else {
+      withTransientRetry {
+        client.post(config.endpoint("/v1/auth/passkeys/register/verify")) {
+          contentType(ContentType.Application.Json)
+          setBody(body)
+        }.successBody()
+      }
+    }
+  }
+
+  override suspend fun beginPasskeyAuthentication(username: String?): PasskeyOptionsResponse =
+    withTransientRetry {
+      client.post(config.endpoint("/v1/auth/passkeys/authenticate/options")) {
+        contentType(ContentType.Application.Json)
+        setBody(PasskeyAuthenticateOptionsRequest(username = username))
+      }.successBody()
+    }
+
+  override suspend fun completePasskeyAuthentication(
+    challengeId: String,
+    credentialJson: String,
+    deviceLabel: String
+  ): AuthResponse = withTransientRetry {
+    client.post(config.endpoint("/v1/auth/passkeys/authenticate/verify")) {
+      contentType(ContentType.Application.Json)
+      setBody(
+        PasskeyVerifyRequest(
+          challengeId = challengeId,
+          credentialJson = credentialJson,
+          deviceLabel = deviceLabel
+        )
+      )
+    }.successBody()
+  }
+
+  override suspend fun listPasskeys(): List<PasskeyCredentialSummary> = authorizedResponse { token ->
+    client.get(config.endpoint("/v1/auth/passkeys")) {
       header(HttpHeaders.Authorization, "Bearer $token")
     }
-  }.successBody<RecoveryCodeResponse>().recoveryCode
+  }.successBody()
+
+  override suspend fun deletePasskey(passkeyId: String) {
+    val response = authorizedResponse { token ->
+      client.delete(config.endpoint("/v1/auth/passkeys/${passkeyId.encodeURLPathPart()}")) {
+        header(HttpHeaders.Authorization, "Bearer $token")
+      }
+    }
+    response.requireSuccess("Delete passkey failed (HTTP ${response.status.value}).")
+  }
+
+  override suspend fun listDevices(): List<LinkedDeviceSummary> = authorizedResponse { token ->
+    client.get(config.endpoint("/v1/auth/devices")) {
+      header(HttpHeaders.Authorization, "Bearer $token")
+    }
+  }.successBody()
+
+  override suspend fun revokeDevice(familyId: String) {
+    val response = authorizedResponse { token ->
+      client.delete(config.endpoint("/v1/auth/devices/${familyId.encodeURLPathPart()}")) {
+        header(HttpHeaders.Authorization, "Bearer $token")
+      }
+    }
+    response.requireSuccess("Revoke device failed (HTTP ${response.status.value}).")
+  }
+
+  override suspend fun createPairing(deviceLabel: String): PairingCreateResponse = withTransientRetry {
+    client.post(config.endpoint("/v1/auth/pairing/create")) {
+      contentType(ContentType.Application.Json)
+      setBody(PairingCreateRequest(deviceLabel = deviceLabel))
+    }.successBody()
+  }
+
+  override suspend fun lookupPairing(
+    pairingId: String?,
+    qrToken: String?,
+    shortCode: String?
+  ): PairingLookupResponse = authorizedResponse { token ->
+    client.post(config.endpoint("/v1/auth/pairing/lookup")) {
+      header(HttpHeaders.Authorization, "Bearer $token")
+      contentType(ContentType.Application.Json)
+      setBody(PairingLookupRequest(pairingId = pairingId, qrToken = qrToken, shortCode = shortCode))
+    }
+  }.successBody()
+
+  override suspend fun approvePairing(
+    pairingId: String?,
+    qrToken: String?,
+    shortCode: String?
+  ): PairingApproveResponse = authorizedResponse { token ->
+    client.post(config.endpoint("/v1/auth/pairing/approve")) {
+      header(HttpHeaders.Authorization, "Bearer $token")
+      contentType(ContentType.Application.Json)
+      setBody(PairingLookupRequest(pairingId = pairingId, qrToken = qrToken, shortCode = shortCode))
+    }
+  }.successBody()
+
+  override suspend fun pollPairingStatus(
+    pairingId: String,
+    pollToken: String
+  ): PairingStatusResponse = client.get(
+    config.endpoint("/v1/auth/pairing/${pairingId.encodeURLPathPart()}/status")
+  ) {
+    header(HEADER_PAIRING_POLL_TOKEN, pollToken)
+  }.successBody()
+
+  override suspend fun cancelPairing(pairingId: String, pollToken: String) {
+    val response = client.post(
+      config.endpoint("/v1/auth/pairing/${pairingId.encodeURLPathPart()}/cancel")
+    ) {
+      header(HEADER_PAIRING_POLL_TOKEN, pollToken)
+    }
+    response.requireSuccess("Cancel pairing failed (HTTP ${response.status.value}).")
+  }
 
   override suspend fun logout() {
     val response = authorizedResponse { token ->
@@ -87,10 +202,7 @@ class KtorCloudApi @Inject constructor(
         setBody(LogoutRequest(tokens.currentRefreshToken()))
       }
     }
-    if (!response.status.isSuccess()) {
-      throw CloudApiException(response.status.value, "Cloud sign-out failed (HTTP ${response.status.value}).")
-    }
-    response.bodyAsText()
+    response.requireSuccess("Cloud sign-out failed (HTTP ${response.status.value}).")
   }
 
   override suspend fun pull(cursor: Long, limit: Int): PullResponse = authorizedResponse { token ->
@@ -165,12 +277,37 @@ class KtorCloudApi @Inject constructor(
 
   private suspend inline fun <reified T> HttpResponse.successBody(): T {
     if (!status.isSuccess()) {
-      throw CloudApiException(status.value, "Cloud request failed (HTTP ${status.value}).")
+      throw toCloudApiException("Cloud request failed (HTTP ${status.value}).")
     }
     return body()
   }
 
+  private suspend fun HttpResponse.requireSuccess(fallbackMessage: String) {
+    if (!status.isSuccess()) {
+      throw toCloudApiException(fallbackMessage)
+    }
+    bodyAsText()
+  }
+
+  private suspend fun HttpResponse.toCloudApiException(fallbackMessage: String): CloudApiException {
+    val rawBody = runCatching { bodyAsText() }.getOrNull().orEmpty()
+    val detail = extractDetail(rawBody)
+    val message = if (detail != null) "$fallbackMessage ($detail)" else fallbackMessage
+    return CloudApiException(status.value, message, detail)
+  }
+
+  private fun extractDetail(rawBody: String): String? {
+    if (rawBody.isBlank()) return null
+    return runCatching {
+      val element = DETAIL_JSON.parseToJsonElement(rawBody)
+      val detail = element.jsonObject["detail"] ?: return@runCatching null
+      (detail as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+  }
+
   private companion object {
+    const val HEADER_PAIRING_POLL_TOKEN = "X-Pairing-Poll-Token"
     val TRANSIENT_STATUSES = setOf(502, 503, 504)
+    val DETAIL_JSON = Json { ignoreUnknownKeys = true }
   }
 }

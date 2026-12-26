@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,6 +70,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.nyx.auth.AndroidCredentialManagerPasskeyClient
+import com.nyx.auth.findFragmentActivity
 import com.nyx.core.designsystem.components.NyxAmbientBackground
 import com.nyx.core.designsystem.theme.NyxMotion
 import com.nyx.feature.calendar.CalendarFeatureRoute
@@ -102,8 +105,18 @@ fun NyxAppShell(
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
   val authState by viewModel.authState.collectAsStateWithLifecycle()
-  val recoveryCode by viewModel.recoveryCode.collectAsStateWithLifecycle()
   val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+  val activePairing by viewModel.activePairing.collectAsStateWithLifecycle()
+  val pairingSecondsRemaining by viewModel.pairingSecondsRemaining.collectAsStateWithLifecycle()
+  val pairingLookup by viewModel.pairingLookup.collectAsStateWithLifecycle()
+  val passkeys by viewModel.passkeys.collectAsStateWithLifecycle()
+  val linkedDevices by viewModel.linkedDevices.collectAsStateWithLifecycle()
+  val isLoadingDevices by viewModel.isLoadingDevices.collectAsStateWithLifecycle()
+  val deviceManagementError by viewModel.deviceManagementError.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  val passkeyClient = remember(context) {
+    AndroidCredentialManagerPasskeyClient(context.findFragmentActivity())
+  }
   val navController = rememberNavController()
   // Wired so TopAppBar can actually collapse on scroll. The bar's `scrolledContainerColor` was
   // dead configuration before this existed: with no scroll connection the bar never entered its
@@ -390,15 +403,29 @@ fun NyxAppShell(
                 preferences = preferences,
                 backupStatus = backupStatus,
                 authState = authState,
-                recoveryCode = recoveryCode,
                 cloudSyncState = cloudSyncState,
-                onSignIn = viewModel::signIn,
-                onRegister = viewModel::registerCloudAccount,
+                activePairing = activePairing,
+                pairingSecondsRemaining = pairingSecondsRemaining,
+                pairingLookup = pairingLookup,
+                passkeys = passkeys,
+                linkedDevices = linkedDevices,
+                isLoadingDevices = isLoadingDevices,
+                deviceManagementError = deviceManagementError,
+                onSignInWithPasskey = { viewModel.signInWithPasskey(passkeyClient) },
+                onRegisterWithPasskey = { username ->
+                  viewModel.registerWithPasskey(passkeyClient, username)
+                },
+                onAddPasskey = { viewModel.addPasskeyToCurrentDevice(passkeyClient) },
+                onStartPairing = viewModel::startDevicePairing,
+                onCancelPairing = viewModel::cancelDevicePairing,
+                onLookupPairing = viewModel::lookupPairingCode,
+                onClearPairingLookup = viewModel::clearPairingLookup,
+                onApprovePairing = viewModel::approveDevicePairing,
+                onLoadPasskeysAndDevices = viewModel::loadPasskeysAndDevices,
+                onDeletePasskey = viewModel::deletePasskey,
+                onRevokeDevice = viewModel::revokeDevice,
+                onClearAuthMessages = viewModel::clearAuthMessages,
                 onSignOut = viewModel::signOutOfCloud,
-                onRecoverPassword = viewModel::recoverPassword,
-                onChangePassword = viewModel::changeCloudPassword,
-                onReissueRecoveryCode = viewModel::reissueRecoveryCode,
-                onRecoveryCodeDismissed = viewModel::dismissRecoveryCode,
                 onSyncNow = viewModel::syncCloudNow,
                 onSelectThemeMode = viewModel::setThemeMode,
                 onSelectAccent = viewModel::setAccentPalette,
