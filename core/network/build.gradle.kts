@@ -32,8 +32,7 @@ dependencies {
   implementation(libs.hilt.android)
   ksp(libs.hilt.compiler)
 
-  implementation(libs.ktor.client.android)
-  implementation(libs.ktor.client.cio)
+  implementation(libs.ktor.client.okhttp)
   implementation(libs.ktor.client.content.negotiation)
   implementation(libs.ktor.client.websockets)
   implementation(libs.ktor.serialization.kotlinx.json)
