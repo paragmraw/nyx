@@ -26,9 +26,6 @@ import com.nyx.core.network.assistant.AssistantProposalDto
 import com.nyx.core.network.assistant.AssistantSessionDetailDto
 import com.nyx.core.network.assistant.AssistantSessionSummaryDto
 import com.nyx.core.network.assistant.HermesResponseParser
-import com.nyx.core.network.assistant.OllamaCredentialsStore
-import com.nyx.core.network.assistant.OllamaDirectClient
-import com.nyx.core.network.assistant.ParsedHermesResponse
 import com.nyx.core.network.assistant.ProposedTaskItemDto
 import com.nyx.core.network.assistant.SendMessageRequestDto
 import com.nyx.core.network.assistant.UpdateProposalRequestDto
@@ -39,8 +36,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.add
@@ -58,13 +55,6 @@ import javax.inject.Singleton
 @Singleton
 class HermesAssistantRepositoryImpl(
   private val assistantApi: AssistantApi,
-  private val directOllamaChat: suspend (
-    userMessage: String,
-    mode: AssistantMode,
-    history: List<AssistantMessage>,
-    workspaceContext: WorkspaceContextSnapshotDto?
-  ) -> ParsedHermesResponse,
-  private val ollamaCredentialsStore: OllamaCredentialsStore,
   private val sessionStore: SessionStore,
   private val cloudConfig: CloudConfig,
   private val taskRepository: TaskRepository,
@@ -78,8 +68,6 @@ class HermesAssistantRepositoryImpl(
   @Inject
   constructor(
     assistantApi: AssistantApi,
-    ollamaDirectClient: OllamaDirectClient,
-    ollamaCredentialsStore: OllamaCredentialsStore,
     sessionStore: SessionStore,
     cloudConfig: CloudConfig,
     taskRepository: TaskRepository,
@@ -89,8 +77,6 @@ class HermesAssistantRepositoryImpl(
     localAssistant: AiProductivityAssistant
   ) : this(
     assistantApi = assistantApi,
-    directOllamaChat = ollamaDirectClient::sendChat,
-    ollamaCredentialsStore = ollamaCredentialsStore,
     sessionStore = sessionStore,
     cloudConfig = cloudConfig,
     taskRepository = taskRepository,
@@ -108,30 +94,19 @@ class HermesAssistantRepositoryImpl(
 
   override val sessions: Flow<List<AssistantSession>> = _sessions.asStateFlow()
 
-  override val connectionMode: Flow<AssistantConnectionMode> = combine(
-    sessionStore.session,
-    ollamaCredentialsStore.settings
-  ) { session, ollamaSettings ->
-    resolveConnectionMode(
-      hasCloudSession = session != null,
-      hasOllamaKey = ollamaSettings.hasApiKey
-    )
+  override val connectionMode: Flow<AssistantConnectionMode> = sessionStore.session.map { session ->
+    resolveConnectionMode(hasCloudSession = session != null)
   }
 
-  private fun resolveConnectionMode(
-    hasCloudSession: Boolean,
-    hasOllamaKey: Boolean
-  ): AssistantConnectionMode = when {
-    hasCloudSession && cloudConfig.validationError() == null -> AssistantConnectionMode.CLOUD_BACKEND
-    hasOllamaKey -> AssistantConnectionMode.DIRECT_OLLAMA
-    else -> AssistantConnectionMode.OFFLINE_FALLBACK
-  }
+  private fun resolveConnectionMode(hasCloudSession: Boolean): AssistantConnectionMode =
+    if (hasCloudSession && cloudConfig.validationError() == null) {
+      AssistantConnectionMode.CLOUD_BACKEND
+    } else {
+      AssistantConnectionMode.OFFLINE_FALLBACK
+    }
 
-  private suspend fun currentMode(): AssistantConnectionMode {
-    val hasCloudSession = sessionStore.session.value != null
-    val hasOllamaKey = !ollamaCredentialsStore.readApiKey().isNullOrBlank()
-    return resolveConnectionMode(hasCloudSession, hasOllamaKey)
-  }
+  private fun currentMode(): AssistantConnectionMode =
+    resolveConnectionMode(hasCloudSession = sessionStore.session.value != null)
 
   override suspend fun refreshSessions(): Result<List<AssistantSession>> = runSafely {
     when (currentMode()) {
@@ -159,7 +134,6 @@ class HermesAssistantRepositoryImpl(
         }
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         val sorted = localSessions.values.sortedByDescending { it.updatedAtMillis }
         _sessions.value = sorted
@@ -180,7 +154,6 @@ class HermesAssistantRepositoryImpl(
         created
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> {
         val created = AssistantSession(
           id = UUID.randomUUID().toString(),
@@ -210,7 +183,6 @@ class HermesAssistantRepositoryImpl(
         loaded
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         localSessions[sessionId]
           ?: throw NoSuchElementException("Assistant session not found.")
@@ -228,7 +200,6 @@ class HermesAssistantRepositoryImpl(
         }
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         localSessions.remove(sessionId)
         _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
@@ -288,43 +259,6 @@ class HermesAssistantRepositoryImpl(
         updated
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA -> {
-        val existing = mutex.withLock {
-          localSessions[sessionId]
-            ?: throw NoSuchElementException("Assistant session not found.")
-        }
-        val parsed = directOllamaChat(
-          cleanContent,
-          mode,
-          existing.messages,
-          workspaceContext
-        )
-        val timestamp = nowMillis()
-        val proposal = parsed.proposal?.let { parsedProposal ->
-          val cleanItems = HermesResponseParser.sanitizeParentLinks(parsedProposal.items)
-          if (cleanItems.isEmpty()) {
-            null
-          } else {
-            AssistantProposal(
-              id = UUID.randomUUID().toString(),
-              sessionId = sessionId,
-              title = parsedProposal.title,
-              summary = parsedProposal.summary,
-              status = ProposalStatus.PENDING_REVIEW,
-              items = cleanItems,
-              createdAtMillis = timestamp
-            )
-          }
-        }
-        appendLocalTurn(
-          sessionId = sessionId,
-          userContent = cleanContent,
-          assistantReply = parsed.reply.ifBlank { "I reviewed your request." },
-          proposal = proposal,
-          timestamp = timestamp
-        )
-      }
-
       AssistantConnectionMode.OFFLINE_FALLBACK -> {
         mutex.withLock {
           if (!localSessions.containsKey(sessionId)) {
@@ -372,7 +306,6 @@ class HermesAssistantRepositoryImpl(
         updated
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         val (session, currentProposal) = findProposalInMap(localSessions, proposal.id)
           ?: throw NoSuchElementException("Proposal not found.")
@@ -413,7 +346,6 @@ class HermesAssistantRepositoryImpl(
         response.committedTaskIds.size
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> {
         val (session, proposal) = mutex.withLock {
           findProposalInMap(localSessions, proposalId)
@@ -501,7 +433,6 @@ class HermesAssistantRepositoryImpl(
         rejected
       }
 
-      AssistantConnectionMode.DIRECT_OLLAMA,
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         val (session, proposal) = findProposalInMap(localSessions, proposalId)
           ?: throw NoSuchElementException("Proposal not found.")
@@ -656,7 +587,7 @@ class HermesAssistantRepositoryImpl(
       val reply = buildString {
         append(schedule.trimEnd())
         append("\n\n")
-        append("Tip: Add your Ollama API key in Settings for personalized AI scheduling with deepseek-v4.1-flash.")
+        append("Tip: Sign in to Nyx Cloud for live Hermes AI planning with memory and tools.")
       }
       reply to null
     }
@@ -664,7 +595,7 @@ class HermesAssistantRepositoryImpl(
     AssistantMode.CHAT -> {
       val reply = "I'm running in offline mode right now. Try the **Plan My Day**, " +
         "**Break Down Project**, or **Brain Dump** skills below for structured proposals — " +
-        "or add your Ollama API key in Settings to chat directly with deepseek-v4.1-flash."
+        "or sign in to Nyx Cloud to chat with the backend-managed Hermes agent."
       reply to null
     }
   }

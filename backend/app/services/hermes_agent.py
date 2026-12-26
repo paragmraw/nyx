@@ -13,8 +13,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AssistantProposal, SyncEntity, User, utc_now, uuid_string
+from app.models import AssistantMemory, AssistantProposal, SyncEntity, User, utc_now, uuid_string
 from app.schemas import AssistantMode, ProposedTaskItem, WorkspaceContextSnapshot
+from app.services.hermes_skills import select_skill
+from app.services.ollama_client import OllamaClient
 
 logger = logging.getLogger("nyx.hermes")
 
@@ -23,12 +25,15 @@ _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.IGNORECASE | 
 _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 _VALID_PRIORITIES = frozenset({"NONE", "LOW", "MEDIUM", "HIGH"})
+_VALID_MEMORY_CATEGORIES = frozenset({"preference", "goal", "context", "workflow"})
 _DONE_STATUSES = frozenset({"COMPLETED", "ARCHIVED", "CANCELLED", "DONE"})
 
 _MAX_CONTEXT_TASKS = 60
 _MAX_CONTEXT_LISTS = 30
 _MAX_CONTEXT_HABITS = 30
 _MAX_PROPOSED_ITEMS = 100
+_MAX_MEMORIES_PER_USER = 50
+_MAX_AGENT_STEPS = 5
 
 MODE_INSTRUCTIONS: dict[AssistantMode, str] = {
     "chat": (
@@ -446,6 +451,386 @@ def build_chat_messages(
             messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": user_content})
     return messages
+
+
+HERMES_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_active_tasks",
+            "description": "List the user's active tasks from their Nyx workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "priority": {
+                        "type": "string",
+                        "enum": ["NONE", "LOW", "MEDIUM", "HIGH"],
+                        "description": "Optional priority filter.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring filter on task title.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of tasks to return (default 25).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_projects_and_lists",
+            "description": "List the user's task lists and folders so tasks can be matched to existing lists.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_habits_and_focus",
+            "description": "Inspect the user's active habits and recent focus minutes.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_user_memory",
+            "description": (
+                "Persist a concise, durable fact about the user's preferences, recurring goals, "
+                "schedule constraints, or workflow rules so future sessions remember it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "Short unique snake_case key."},
+                    "content": {"type": "string", "description": "Concise memory statement."},
+                    "category": {
+                        "type": "string",
+                        "enum": ["preference", "goal", "context", "workflow"],
+                    },
+                },
+                "required": ["key", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_user_memory",
+            "description": "Remove an outdated or corrected memory by key.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "Memory key to remove."},
+                },
+                "required": ["key"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stage_task_proposal",
+            "description": (
+                "Stage a structured task or project breakdown proposal for mandatory user review. "
+                "Does NOT write tasks directly to the workspace."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Concise plan title."},
+                    "summary": {"type": "string", "description": "1-2 sentence overview."},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "tempId": {"type": "string"},
+                                "parentTempId": {"type": ["string", "null"]},
+                                "title": {"type": "string"},
+                                "notes": {"type": "string"},
+                                "priority": {
+                                    "type": "string",
+                                    "enum": ["HIGH", "MEDIUM", "LOW", "NONE"],
+                                },
+                                "dueDateIso": {"type": ["string", "null"]},
+                                "estimatedPomodoros": {"type": "integer"},
+                                "listName": {"type": ["string", "null"]},
+                                "tags": {"type": "array", "items": {"type": "string"}},
+                            },
+                            "required": ["tempId", "title"],
+                        },
+                    },
+                },
+                "required": ["title", "items"],
+            },
+        },
+    },
+]
+
+
+def _normalize_memory_key(raw: Any) -> str:
+    cleaned = _trim_str(raw, 128).lower()
+    cleaned = re.sub(r"[^a-z0-9._-]+", "_", cleaned).strip("_")
+    return cleaned[:128]
+
+
+def _normalize_memory_category(raw: Any) -> str:
+    if isinstance(raw, str):
+        lowered = raw.strip().lower()
+        if lowered in _VALID_MEMORY_CATEGORIES:
+            return lowered
+    return "context"
+
+
+async def _load_user_memories(session: AsyncSession, user_id: str) -> list[dict[str, str]]:
+    result = await session.execute(
+        select(AssistantMemory)
+        .where(AssistantMemory.user_id == user_id)
+        .order_by(AssistantMemory.updated_at.desc())
+        .limit(_MAX_MEMORIES_PER_USER)
+    )
+    return [
+        {"key": row.key, "category": row.category, "content": row.content}
+        for row in result.scalars().all()
+    ]
+
+
+async def _save_user_memory(
+    session: AsyncSession,
+    user_id: str,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    key = _normalize_memory_key(args.get("key"))
+    content = _trim_str(args.get("content"), 2_000)
+    category = _normalize_memory_category(args.get("category"))
+    if not key or not content:
+        return {"ok": False, "error": "Both key and content are required."}
+
+    async with session.begin():
+        result = await session.execute(
+            select(AssistantMemory).where(
+                AssistantMemory.user_id == user_id,
+                AssistantMemory.key == key,
+            )
+        )
+        existing = result.scalar_one_or_none()
+        if existing is not None:
+            existing.content = content
+            existing.category = category
+            existing.updated_at = utc_now()
+            await session.flush()
+            return {"ok": True, "action": "updated", "key": key, "category": category}
+
+        all_result = await session.execute(
+            select(AssistantMemory)
+            .where(AssistantMemory.user_id == user_id)
+            .order_by(AssistantMemory.updated_at.asc())
+        )
+        existing_rows = list(all_result.scalars().all())
+        if len(existing_rows) >= _MAX_MEMORIES_PER_USER:
+            await session.delete(existing_rows[0])
+
+        session.add(
+            AssistantMemory(
+                user_id=user_id,
+                key=key,
+                content=content,
+                category=category,
+            )
+        )
+        await session.flush()
+    return {"ok": True, "action": "saved", "key": key, "category": category}
+
+
+async def _delete_user_memory(
+    session: AsyncSession,
+    user_id: str,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    key = _normalize_memory_key(args.get("key"))
+    if not key:
+        return {"ok": False, "error": "key is required."}
+    async with session.begin():
+        result = await session.execute(
+            select(AssistantMemory).where(
+                AssistantMemory.user_id == user_id,
+                AssistantMemory.key == key,
+            )
+        )
+        existing = result.scalar_one_or_none()
+        if existing is None:
+            return {"ok": False, "error": "memory_not_found", "key": key}
+        await session.delete(existing)
+    return {"ok": True, "action": "deleted", "key": key}
+
+
+def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
+    if isinstance(raw_args, dict):
+        return raw_args
+    if isinstance(raw_args, str):
+        try:
+            decoded = json.loads(raw_args)
+            if isinstance(decoded, dict):
+                return decoded
+        except ValueError:
+            return {}
+    return {}
+
+
+def _build_agent_system_prompt(
+    *,
+    mode: AssistantMode,
+    memories: list[dict[str, str]],
+    context: dict[str, Any],
+) -> str:
+    skill = select_skill(mode)
+    memory_json = json.dumps(memories, ensure_ascii=False, separators=(",", ":"))
+    context_summary = json.dumps(
+        {
+            "todayUtc": context.get("todayUtc"),
+            "taskCount": len(context.get("activeTasks", [])),
+            "listCount": len(context.get("lists", [])),
+            "habitCount": len(context.get("habits", [])),
+            "recentFocusMinutes": context.get("recentFocusMinutes", 0),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return (
+        f"{SYSTEM_PROMPT}\n"
+        "AGENTIC TOOLS:\n"
+        "- You have tools to inspect tasks, lists, habits/focus, manage persistent user memory, "
+        "and stage task proposals for review.\n"
+        "- Call `stage_task_proposal` whenever proposing tasks (never claim tasks are already saved).\n"
+        "- When you finish using tools and respond to the user, either return the strict JSON schema "
+        "above (with `proposal: null` if you already called `stage_task_proposal`) or a concise "
+        "plain-text strategic reply.\n"
+        f"ACTIVE SKILL: {skill.name} — {skill.description}\n"
+        f"SKILL RUBRIC:\n{skill.rubric}\n"
+        f"CURRENT MODE: {mode}\n"
+        f"MODE INSTRUCTION: {MODE_INSTRUCTIONS[mode]}\n"
+        f"USER MEMORIES (JSON): {memory_json}\n"
+        f"WORKSPACE SUMMARY (JSON): {context_summary}"
+    )
+
+
+async def run_hermes_agent_loop(
+    session: AsyncSession,
+    ollama_client: OllamaClient,
+    *,
+    user_id: str,
+    history: list[tuple[str, str]],
+    user_content: str,
+    mode: AssistantMode,
+    context: dict[str, Any],
+) -> tuple[str, ParsedProposal | None, list[str]]:
+    """Run the lean Hermes multi-step tool-calling loop with cross-session memory."""
+    async with session.begin():
+        memories = await _load_user_memories(session, user_id)
+
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": _build_agent_system_prompt(
+                mode=mode,
+                memories=memories,
+                context=context,
+            ),
+        }
+    ]
+    for role, content in history:
+        if role in ("user", "assistant"):
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": user_content})
+
+    staged_proposal: ParsedProposal | None = None
+    tools_used: list[str] = []
+    final_content = ""
+
+    for _step in range(_MAX_AGENT_STEPS):
+        turn = await ollama_client.chat_with_tools(messages, tools=HERMES_TOOLS)
+        if not turn.tool_calls:
+            final_content = turn.content
+            break
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": turn.content,
+                "tool_calls": turn.tool_calls,
+            }
+        )
+
+        for call in turn.tool_calls:
+            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+            tool_name = str(fn.get("name") or "").strip()
+            args = _parse_tool_arguments(fn.get("arguments"))
+            if tool_name:
+                tools_used.append(tool_name)
+
+            if tool_name == "list_active_tasks":
+                tasks = list(context.get("activeTasks", []))
+                prio = _trim_str(args.get("priority"), 16).upper()
+                if prio in _VALID_PRIORITIES:
+                    tasks = [t for t in tasks if str(t.get("priority", "NONE")).upper() == prio]
+                query = _trim_str(args.get("query"), 128).lower()
+                if query:
+                    tasks = [t for t in tasks if query in str(t.get("title", "")).lower()]
+                raw_limit = args.get("limit")
+                limit = int(raw_limit) if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 25
+                limit = max(1, min(_MAX_CONTEXT_TASKS, limit))
+                result_payload: dict[str, Any] = {"tasks": tasks[:limit], "totalMatching": len(tasks)}
+            elif tool_name == "list_projects_and_lists":
+                result_payload = {"lists": list(context.get("lists", []))}
+            elif tool_name == "list_habits_and_focus":
+                result_payload = {
+                    "habits": list(context.get("habits", [])),
+                    "recentFocusMinutes": context.get("recentFocusMinutes", 0),
+                }
+            elif tool_name == "save_user_memory":
+                result_payload = await _save_user_memory(session, user_id, args)
+            elif tool_name == "delete_user_memory":
+                result_payload = await _delete_user_memory(session, user_id, args)
+            elif tool_name == "stage_task_proposal":
+                parsed = _parse_proposal(args)
+                if parsed is None:
+                    result_payload = {
+                        "ok": False,
+                        "error": "Proposal must include at least one valid item with a title.",
+                    }
+                else:
+                    staged_proposal = parsed
+                    result_payload = {
+                        "ok": True,
+                        "status": "staged_for_review",
+                        "title": parsed.title,
+                        "itemCount": len(parsed.items),
+                    }
+            else:
+                result_payload = {"ok": False, "error": f"unknown_tool:{tool_name}"}
+
+            messages.append(
+                {
+                    "role": "tool",
+                    "name": tool_name or "unknown",
+                    "content": json.dumps(result_payload, ensure_ascii=False, separators=(",", ":")),
+                }
+            )
+    else:
+        # Step limit reached — ask for one concise final synthesis without tools.
+        final_turn = await ollama_client.chat_with_tools(messages, tools=None)
+        final_content = final_turn.content
+
+    reply_text, parsed_from_text = parse_hermes_response(final_content)
+    final_proposal = staged_proposal if staged_proposal is not None else parsed_from_text
+    if staged_proposal is not None and not _THINK_BLOCK_RE.sub("", final_content).strip():
+        reply_text = staged_proposal.summary or f"I prepared a plan: {staged_proposal.title}."
+    return reply_text, final_proposal, tools_used
 
 
 def _topological_order_selected(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

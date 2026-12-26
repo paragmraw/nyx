@@ -87,7 +87,6 @@ import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantRole
 import com.nyx.core.domain.model.AssistantSession
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.domain.model.ProposalStatus
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -162,26 +161,9 @@ fun AssistantScreen(
         itemVerticalAlignment = Alignment.CenterVertically
       ) {
         ConnectionModeBadge(mode = state.connectionMode)
-        val modelLabel = state.ollamaSettings.model.ifBlank {
-          OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL
-        }
-        Surface(
-          shape = RoundedCornerShape(NyxRadius.chip),
-          color = MaterialTheme.colorScheme.surfaceContainerHigh,
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-          Text(
-            text = modelLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-          )
-        }
       }
 
-      if (!state.ollamaSettings.hasApiKey &&
-        state.connectionMode != AssistantConnectionMode.CLOUD_BACKEND
-      ) {
+      if (state.connectionMode != AssistantConnectionMode.CLOUD_BACKEND) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = MaterialTheme.shapes.small,
@@ -202,16 +184,16 @@ fun AssistantScreen(
               modifier = Modifier.size(18.dp)
             )
             Text(
-              text = "Running offline. Add an Ollama API key for live AI planning.",
+              text = "Sign in to Nyx Cloud for live Hermes AI planning with memory and tools.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSecondaryContainer,
               modifier = Modifier.weight(1f)
             )
             TextButton(
               onClick = onOpenSettings,
-              modifier = Modifier.testTag("assistant_configure_ollama_button")
+              modifier = Modifier.testTag("assistant_sign_in_button")
             ) {
-              Text("Configure Ollama")
+              Text("Sign In")
             }
           }
         }
@@ -466,14 +448,9 @@ fun AssistantScreen(
 private fun ConnectionModeBadge(mode: AssistantConnectionMode) {
   val (label, containerColor, contentColor) = when (mode) {
     AssistantConnectionMode.CLOUD_BACKEND -> Triple(
-      "Cloud + Ollama",
+      "Hermes · Cloud",
       MaterialTheme.colorScheme.primaryContainer,
       MaterialTheme.colorScheme.onPrimaryContainer
-    )
-    AssistantConnectionMode.DIRECT_OLLAMA -> Triple(
-      "Direct Ollama",
-      MaterialTheme.colorScheme.secondaryContainer,
-      MaterialTheme.colorScheme.onSecondaryContainer
     )
     AssistantConnectionMode.OFFLINE_FALLBACK -> Triple(
       "Offline",

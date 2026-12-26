@@ -26,7 +26,6 @@ enum class AssistantRole {
 @Serializable
 enum class AssistantConnectionMode {
   CLOUD_BACKEND,
-  DIRECT_OLLAMA,
   OFFLINE_FALLBACK
 }
 
@@ -75,16 +74,3 @@ data class AssistantSession(
   val proposals: List<AssistantProposal> = emptyList(),
   val pendingProposalCount: Int = 0
 )
-
-@Serializable
-data class OllamaSettingsSummary(
-  val baseUrl: String = DEFAULT_OLLAMA_BASE_URL,
-  val model: String = DEFAULT_OLLAMA_MODEL,
-  val hasApiKey: Boolean = false,
-  val maskedKey: String = ""
-) {
-  companion object {
-    const val DEFAULT_OLLAMA_BASE_URL = "https://ollama.com/api"
-    const val DEFAULT_OLLAMA_MODEL = "deepseek-v4.1-flash"
-  }
-}

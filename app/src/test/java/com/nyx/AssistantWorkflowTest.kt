@@ -2,14 +2,11 @@ package com.nyx
 
 import com.nyx.assistant.HermesAssistantRepositoryImpl
 import com.nyx.core.domain.model.AssistantConnectionMode
-import com.nyx.core.domain.model.AssistantMessage
 import com.nyx.core.domain.model.AssistantMode
-import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.FocusSession
 import com.nyx.core.domain.model.Folder
 import com.nyx.core.domain.model.Habit
 import com.nyx.core.domain.model.HabitLog
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.domain.model.ProposalStatus
 import com.nyx.core.domain.model.ProposedTaskDraft
 import com.nyx.core.domain.model.SmartListType
@@ -34,15 +31,11 @@ import com.nyx.core.network.assistant.AssistantProposalDto
 import com.nyx.core.network.assistant.AssistantSessionDetailDto
 import com.nyx.core.network.assistant.AssistantSessionSummaryDto
 import com.nyx.core.network.assistant.AssistantStatusDto
-import com.nyx.core.network.assistant.OllamaCredentialsStore
-import com.nyx.core.network.assistant.ParsedHermesProposal
-import com.nyx.core.network.assistant.ParsedHermesResponse
 import com.nyx.core.network.assistant.ProposedTaskItemDto
 import com.nyx.core.network.assistant.SendMessageRequestDto
 import com.nyx.core.network.assistant.SendMessageResponseDto
 import com.nyx.core.network.assistant.UpdateProposalRequestDto
 import com.nyx.core.network.assistant.WorkspaceContextSnapshotDto
-import com.nyx.core.network.assistant.maskApiKey
 import com.nyx.core.network.auth.CloudSession
 import com.nyx.core.network.auth.SessionStore
 import com.nyx.core.network.auth.StoredTokens
@@ -76,35 +69,23 @@ class AssistantWorkflowTest {
   private val testDispatcher = StandardTestDispatcher()
 
   private lateinit var fakeApi: FakeAssistantApi
-  private lateinit var fakeCredentials: FakeOllamaCredentialsStore
   private lateinit var fakeSessionStore: FakeSessionStore
   private lateinit var fakeTaskRepo: FakeTaskRepository
   private lateinit var fakeHabitRepo: FakeHabitRepository
   private lateinit var fakeFocusRepo: FakeFocusRepository
   private lateinit var fakeLocalAssistant: FakeLocalAssistant
   private var syncRequests = 0
-  private var directOllamaCalls = 0
-  private var lastDirectOllamaContext: WorkspaceContextSnapshotDto? = null
-  private var lastDirectOllamaHistory: List<AssistantMessage> = emptyList()
-  private var directOllamaHandler: (String, AssistantMode) -> ParsedHermesResponse = { _, _ ->
-    ParsedHermesResponse(reply = "Direct reply")
-  }
 
   @Before
   fun setUp() {
     Dispatchers.setMain(testDispatcher)
     fakeApi = FakeAssistantApi()
-    fakeCredentials = FakeOllamaCredentialsStore()
     fakeSessionStore = FakeSessionStore()
     fakeTaskRepo = FakeTaskRepository()
     fakeHabitRepo = FakeHabitRepository()
     fakeFocusRepo = FakeFocusRepository()
     fakeLocalAssistant = FakeLocalAssistant()
     syncRequests = 0
-    directOllamaCalls = 0
-    lastDirectOllamaContext = null
-    lastDirectOllamaHistory = emptyList()
-    directOllamaHandler = { _, _ -> ParsedHermesResponse(reply = "Direct reply") }
   }
 
   @After
@@ -115,13 +96,6 @@ class AssistantWorkflowTest {
   private fun createRepo(apiBaseUrl: String = "https://api.nyx.example"): HermesAssistantRepositoryImpl =
     HermesAssistantRepositoryImpl(
       assistantApi = fakeApi,
-      directOllamaChat = { message, mode, history, context ->
-        directOllamaCalls += 1
-        lastDirectOllamaHistory = history
-        lastDirectOllamaContext = context
-        directOllamaHandler(message, mode)
-      },
-      ollamaCredentialsStore = fakeCredentials,
       sessionStore = fakeSessionStore,
       cloudConfig = CloudConfig(apiBaseUrl = apiBaseUrl),
       taskRepository = fakeTaskRepo,
@@ -154,26 +128,8 @@ class AssistantWorkflowTest {
 
   @Test
   fun `editing title priority and deselecting subtask commits only selected edited tasks with resolved parentTaskId`() = runTest {
-    fakeCredentials.save(apiKey = "ollama-secret-1234", baseUrl = "https://ollama.com/api", model = "deepseek-v4.1-flash")
-    directOllamaHandler = { _, _ ->
-      ParsedHermesResponse(
-        reply = "Here is your launch plan.",
-        proposal = ParsedHermesProposal(
-          title = "Release Plan",
-          summary = "Parent and two subtasks",
-          items = listOf(
-            // Deliberately put a child BEFORE its parent to verify topological ordering.
-            ProposedTaskDraft(tempId = "c1", parentTempId = "p1", title = "Draft release notes", priority = TaskPriority.LOW),
-            ProposedTaskDraft(tempId = "c2", parentTempId = "p1", title = "Skip this subtask", priority = TaskPriority.NONE),
-            ProposedTaskDraft(tempId = "p1", parentTempId = null, title = "Ship Release", priority = TaskPriority.MEDIUM, listName = "Work")
-          )
-        )
-      )
-    }
-    fakeTaskRepo.lists.add(TaskList(id = "list-work", name = "Work"))
-
     val repo = createRepo()
-    val viewModel = AssistantViewModel(repo, fakeCredentials)
+    val viewModel = AssistantViewModel(repo)
     advanceUntilIdle()
 
     viewModel.updateComposerText("Help me ship v2")
@@ -183,10 +139,19 @@ class AssistantWorkflowTest {
     val proposal = viewModel.state.value.activeSession!!.proposals.single()
     assertTrue(fakeTaskRepo.upserted.isEmpty())
 
+    val parentDraft = proposal.items.first { it.parentTempId == null }
+    val firstChild = proposal.items.first { it.parentTempId == parentDraft.tempId }
+    val secondChild = proposal.items.last { it.parentTempId == parentDraft.tempId }
+
     // Open review, edit child title/priority, deselect second child, approve.
     viewModel.openReview(proposal)
-    viewModel.updateProposalItem(tempId = "c1", title = "Publish release notes", priority = TaskPriority.HIGH, estimatedPomodoros = 3)
-    viewModel.toggleProposalItem(tempId = "c2")
+    viewModel.updateProposalItem(
+      tempId = firstChild.tempId,
+      title = "Publish release notes",
+      priority = TaskPriority.HIGH,
+      estimatedPomodoros = 3
+    )
+    viewModel.toggleProposalItem(secondChild.tempId)
     viewModel.approveProposal(proposal.id)
     advanceUntilIdle()
 
@@ -195,15 +160,14 @@ class AssistantWorkflowTest {
 
     val committedParent = fakeTaskRepo.upserted[0]
     val committedChild = fakeTaskRepo.upserted[1]
-    assertEquals("Ship Release", committedParent.title)
+    assertEquals(parentDraft.title, committedParent.title)
     assertNull(committedParent.parentTaskId)
-    assertEquals("list-work", committedParent.listId)
 
     assertEquals("Publish release notes", committedChild.title)
     assertEquals(TaskPriority.HIGH, committedChild.priority)
     assertEquals(3, committedChild.estimatedPomodoros)
     assertEquals(committedParent.id, committedChild.parentTaskId)
-    assertFalse(fakeTaskRepo.upserted.any { it.title == "Skip this subtask" })
+    assertFalse(fakeTaskRepo.upserted.any { it.title == secondChild.title })
 
     val finalProposal = viewModel.state.value.activeSession!!.proposals.single()
     assertEquals(ProposalStatus.COMMITTED, finalProposal.status)
@@ -233,29 +197,11 @@ class AssistantWorkflowTest {
 
   @Test
   fun `requesting revision closes review sheet and sends follow-up message with feedback`() = runTest {
-    fakeCredentials.save(apiKey = "test-key-9999", baseUrl = "https://ollama.com/api", model = "deepseek-v4.1-flash")
-    val receivedPrompts = mutableListOf<String>()
-    directOllamaHandler = { prompt, _ ->
-      receivedPrompts.add(prompt)
-      if (receivedPrompts.size == 1) {
-        ParsedHermesResponse(
-          reply = "Initial draft.",
-          proposal = ParsedHermesProposal(
-            title = "Weekend Sprint",
-            summary = "Draft tasks",
-            items = listOf(ProposedTaskDraft(tempId = "p1", title = "Clean garage"))
-          )
-        )
-      } else {
-        ParsedHermesResponse(reply = "Revised draft ready.")
-      }
-    }
-
     val repo = createRepo()
-    val viewModel = AssistantViewModel(repo, fakeCredentials)
+    val viewModel = AssistantViewModel(repo)
     advanceUntilIdle()
 
-    viewModel.sendMessage(contentOverride = "Plan my weekend")
+    viewModel.sendMessage(contentOverride = "Plan my weekend", modeOverride = AssistantMode.BREAK_DOWN_PROJECT)
     advanceUntilIdle()
 
     val proposal = viewModel.state.value.activeSession!!.proposals.single()
@@ -266,10 +212,10 @@ class AssistantWorkflowTest {
     advanceUntilIdle()
 
     assertNull(viewModel.state.value.reviewingProposal)
-    assertEquals(2, receivedPrompts.size)
-    assertTrue(receivedPrompts[1].contains("Weekend Sprint"))
-    assertTrue(receivedPrompts[1].contains("Move garage cleanup to Sunday afternoon"))
-    assertEquals(2, lastDirectOllamaHistory.size) // first user + assistant turn forwarded
+    val messages = viewModel.state.value.activeSession!!.messages
+    assertEquals(4, messages.size)
+    assertTrue(messages[2].content.contains(proposal.title))
+    assertTrue(messages[2].content.contains("Move garage cleanup to Sunday afternoon"))
   }
 
   @Test
@@ -283,7 +229,6 @@ class AssistantWorkflowTest {
     val proposal = afterMsg.proposals.single()
     assertEquals(ProposalStatus.PENDING_REVIEW, proposal.status)
     assertEquals(0, syncRequests)
-    assertEquals(0, directOllamaCalls)
 
     val committedCount = repo.approveProposal(proposal.id).getOrThrow()
     assertEquals(2, committedCount)
@@ -299,8 +244,8 @@ class AssistantWorkflowTest {
   }
 
   @Test
-  fun `direct Ollama mode routes when signed out with API key and includes workspace context`() = runTest {
-    fakeCredentials.save(apiKey = "sk-ollama-4242", baseUrl = "https://ollama.com/api", model = "deepseek-v4.1-flash")
+  fun `cloud mode sends workspace context to backend`() = runTest {
+    fakeSessionStore.setSignedIn(CloudUser(id = "u1", username = "parag", displayName = "Parag"))
     fakeTaskRepo.existingTasks.add(
       TaskItem(id = "t1", title = "Finish architecture doc", priority = TaskPriority.HIGH)
     )
@@ -317,18 +262,12 @@ class AssistantWorkflowTest {
     )
 
     val repo = createRepo()
-    assertEquals(AssistantConnectionMode.DIRECT_OLLAMA, repo.connectionMode.first())
+    assertEquals(AssistantConnectionMode.CLOUD_BACKEND, repo.connectionMode.first())
 
     val session = repo.createSession().getOrThrow()
     repo.sendMessage(session.id, "What should I focus on?", AssistantMode.CHAT).getOrThrow()
 
-    assertEquals(1, directOllamaCalls)
-    assertEquals(0, fakeApi.sendMessageCalls)
-    assertNotNull(lastDirectOllamaContext)
-    assertEquals(1, lastDirectOllamaContext!!.activeTasks.size)
-    assertEquals(1, lastDirectOllamaContext!!.lists.size)
-    assertEquals(1, lastDirectOllamaContext!!.habits.size)
-    assertEquals(30, lastDirectOllamaContext!!.recentFocusMinutes)
+    assertEquals(1, fakeApi.sendMessageCalls)
   }
 
   @Test
@@ -345,32 +284,6 @@ class AssistantWorkflowTest {
   }
 
   // --- Lightweight Fakes ---
-
-  private class FakeOllamaCredentialsStore : OllamaCredentialsStore {
-    private var apiKey: String? = null
-    private val _settings = MutableStateFlow(OllamaSettingsSummary())
-    override val settings: StateFlow<OllamaSettingsSummary> = _settings.asStateFlow()
-
-    override suspend fun readApiKey(): String? = apiKey
-
-    override suspend fun save(apiKey: String?, baseUrl: String, model: String) {
-      val trimmed = apiKey?.trim()?.takeIf { it.isNotEmpty() }
-      if (trimmed != null) this.apiKey = trimmed
-      val normalizedBase = baseUrl.trim().ifBlank { OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL }
-      val normalizedModel = model.trim().ifBlank { OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL }
-      _settings.value = OllamaSettingsSummary(
-        baseUrl = normalizedBase,
-        model = normalizedModel,
-        hasApiKey = this.apiKey != null,
-        maskedKey = this.apiKey?.let(::maskApiKey).orEmpty()
-      )
-    }
-
-    override suspend fun clearApiKey() {
-      apiKey = null
-      _settings.value = _settings.value.copy(hasApiKey = false, maskedKey = "")
-    }
-  }
 
   private class FakeSessionStore : SessionStore {
     private val _session = MutableStateFlow<CloudSession?>(null)

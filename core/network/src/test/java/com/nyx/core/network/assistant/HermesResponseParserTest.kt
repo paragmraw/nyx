@@ -157,13 +157,4 @@ class HermesResponseParserTest {
     assertEquals("Focus on your top two priorities this morning.", parsed.reply)
     assertNull(parsed.proposal)
   }
-
-  @Test
-  fun `maskApiKey hides secret and never returns full short keys`() {
-    assertEquals("", maskApiKey(""))
-    assertEquals("", maskApiKey("   "))
-    assertEquals("••••", maskApiKey("ab"))
-    assertEquals("••••", maskApiKey("1234"))
-    assertEquals("••••6789", maskApiKey("sk-test-123456789"))
-  }
 }

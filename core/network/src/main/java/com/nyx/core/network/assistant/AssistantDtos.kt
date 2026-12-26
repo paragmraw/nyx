@@ -1,14 +1,13 @@
 package com.nyx.core.network.assistant
 
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class AssistantStatusDto(
   val configured: Boolean = false,
-  val defaultModel: String = OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL,
-  val baseUrl: String = OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL
+  val defaultModel: String = "deepseek-v4.1-flash",
+  val baseUrl: String = "https://ollama.com/api"
 )
 
 @Serializable
@@ -107,24 +106,4 @@ data class ApproveProposalResponseDto(
   val proposal: AssistantProposalDto,
   val committedTaskIds: List<String> = emptyList(),
   val nextCursor: Long = 0L
-)
-
-@Serializable
-data class OllamaChatMessageDto(
-  val role: String,
-  val content: String
-)
-
-@Serializable
-data class OllamaChatRequestDto(
-  val model: String,
-  val messages: List<OllamaChatMessageDto>,
-  val stream: Boolean = false
-)
-
-@Serializable
-data class OllamaChatResponseDto(
-  val model: String? = null,
-  val message: OllamaChatMessageDto? = null,
-  val response: String? = null
 )

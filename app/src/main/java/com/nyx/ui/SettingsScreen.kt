@@ -72,7 +72,6 @@ import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.domain.model.AccentPalette
 import com.nyx.core.domain.model.AppThemeMode
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.domain.model.UserPreferences
 import com.nyx.core.network.auth.AuthState
 import com.nyx.core.platform.ExactAlarmPermission
@@ -109,10 +108,6 @@ fun SettingsScreen(
   onExportCsv: ((String) -> Unit) -> Unit,
   onExportICal: ((String) -> Unit) -> Unit,
   onImportJson: (String) -> Unit,
-  ollamaSettings: OllamaSettingsSummary = OllamaSettingsSummary(),
-  ollamaStatus: String? = null,
-  onSaveOllamaSettings: (apiKey: String?, baseUrl: String, model: String) -> Unit = { _, _, _ -> },
-  onClearOllamaApiKey: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
@@ -120,10 +115,6 @@ fun SettingsScreen(
   var cloudUsername by rememberSaveable { mutableStateOf("") }
   // Deliberately not rememberSaveable: a password must never be written to saved instance state.
   var cloudPassword by remember { mutableStateOf("") }
-  // Deliberately not rememberSaveable: API keys must never be written to saved instance state.
-  var ollamaApiKey by remember { mutableStateOf("") }
-  var ollamaBaseUrl by remember(ollamaSettings.baseUrl) { mutableStateOf(ollamaSettings.baseUrl) }
-  var ollamaModel by remember(ollamaSettings.model) { mutableStateOf(ollamaSettings.model) }
   var showRecoverDialog by remember { mutableStateOf(false) }
   var showChangePasswordDialog by remember { mutableStateOf(false) }
   var recoverUsername by rememberSaveable { mutableStateOf("") }
@@ -578,116 +569,6 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.testTag("cloud_sync_error")
-          )
-        }
-      }
-    }
-
-    // AI Assistant (Ollama)
-    item {
-      NyxSectionHeader(
-        title = "AI Assistant (Ollama)",
-        subtitle = "Configure direct Ollama API access for Hermes planning"
-      )
-      Spacer(Modifier.height(10.dp))
-      NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-        Text(
-          text = if (ollamaSettings.hasApiKey) {
-            "API key saved: ${ollamaSettings.maskedKey}"
-          } else {
-            "Not configured — using offline mode"
-          },
-          style = MaterialTheme.typography.titleSmall,
-          color = if (ollamaSettings.hasApiKey) {
-            MaterialTheme.colorScheme.primary
-          } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-          },
-          modifier = Modifier.testTag("ollama_connection_status")
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-          text = "Your API key is stored in encrypted device storage and is never persisted in UI saved state. Leave the key field blank to keep the existing key when updating model or URL.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-          value = ollamaApiKey,
-          onValueChange = { ollamaApiKey = it },
-          label = { Text("Ollama API Key") },
-          placeholder = {
-            Text(if (ollamaSettings.hasApiKey) "Enter new key to replace" else "Paste your Ollama API key")
-          },
-          singleLine = true,
-          visualTransformation = PasswordVisualTransformation(),
-          keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Password,
-            imeAction = ImeAction.Next
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ollama_api_key_field")
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-          value = ollamaModel,
-          onValueChange = { ollamaModel = it },
-          label = { Text("Model") },
-          placeholder = { Text(OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL) },
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Ascii,
-            imeAction = ImeAction.Next
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ollama_model_field")
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-          value = ollamaBaseUrl,
-          onValueChange = { ollamaBaseUrl = it },
-          label = { Text("Base URL") },
-          placeholder = { Text(OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL) },
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Uri,
-            imeAction = ImeAction.Done
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ollama_base_url_field")
-        )
-        Spacer(Modifier.height(12.dp))
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          Button(
-            onClick = {
-              val keyToSave = ollamaApiKey.trim().takeIf { it.isNotEmpty() }
-              onSaveOllamaSettings(keyToSave, ollamaBaseUrl, ollamaModel)
-              ollamaApiKey = ""
-            },
-            modifier = Modifier.testTag("ollama_save_settings_button")
-          ) { Text("Save Settings") }
-          OutlinedButton(
-            onClick = {
-              ollamaApiKey = ""
-              onClearOllamaApiKey()
-            },
-            enabled = ollamaSettings.hasApiKey,
-            modifier = Modifier.testTag("ollama_clear_key_button")
-          ) { Text("Clear Key") }
-        }
-        if (ollamaStatus != null) {
-          Spacer(Modifier.height(8.dp))
-          Text(
-            text = ollamaStatus,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.testTag("ollama_settings_status")
           )
         }
       }

@@ -287,3 +287,15 @@ class ApproveProposalResponse(ApiModel):
     proposal: AssistantProposalResponse
     committed_task_ids: list[str]
     next_cursor: int = Field(ge=0)
+
+
+MemoryCategory = Literal["preference", "goal", "context", "workflow"]
+
+
+class AssistantMemoryResponse(ApiModel):
+    id: str
+    key: str
+    content: str
+    category: MemoryCategory
+    created_at: datetime
+    updated_at: datetime

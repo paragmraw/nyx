@@ -10,6 +10,7 @@ from httpx import AsyncClient
 
 from app.services.hermes_agent import parse_hermes_response
 from app.services.ollama_client import (
+    OllamaChatTurn,
     OllamaClient,
     OllamaConfigurationError,
     OllamaUpstreamError,
@@ -51,29 +52,33 @@ class FakeOllamaClient:
         self,
         reply: str | None = None,
         *,
+        turns: list[OllamaChatTurn] | None = None,
         error: Exception | None = None,
         configured: bool = True,
         default_model: str = "deepseek-v4.1-flash",
         base_url: str = "https://ollama.com/api",
     ) -> None:
         self.reply = reply or '{"reply": "Ready to help.", "proposal": null}'
+        self._turns = list(turns) if turns is not None else None
         self.error = error
         self.is_configured = configured
         self.default_model = default_model
         self.base_url = base_url
         self.calls: list[dict[str, Any]] = []
 
-    async def chat(
+    async def chat_with_tools(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
+        tools: list[dict[str, Any]] | None = None,
         api_key: str | None = None,
         model: str | None = None,
         base_url: str | None = None,
-    ) -> str:
+    ) -> OllamaChatTurn:
         self.calls.append(
             {
-                "messages": messages,
+                "messages": list(messages),
+                "tools": tools,
                 "api_key": api_key,
                 "model": model,
                 "base_url": base_url,
@@ -81,7 +86,24 @@ class FakeOllamaClient:
         )
         if self.error is not None:
             raise self.error
-        return self.reply
+        if self._turns is not None:
+            if self._turns:
+                return self._turns.pop(0)
+            return OllamaChatTurn(content=self.reply, tool_calls=[])
+        return OllamaChatTurn(content=self.reply, tool_calls=[])
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+    ) -> str:
+        turn = await self.chat_with_tools(
+            messages, api_key=api_key, model=model, base_url=base_url
+        )
+        return turn.content
 
     async def close(self) -> None:
         return None
@@ -459,12 +481,12 @@ async def test_reject_proposal_leaves_sync_entities_untouched(app, client: Async
 
 
 @pytest.mark.asyncio
-async def test_byok_headers_forwarded_and_missing_key_error_safe(
+async def test_client_ollama_headers_ignored_and_missing_server_key_error_safe(
     app, client: AsyncClient
 ) -> None:
     fake = FakeOllamaClient(configured=False)
     app.state.ollama_client = fake
-    tokens = await login(client, "byok-user")
+    tokens = await login(client, "server-managed-user")
 
     status_resp = await client.get("/v1/assistant/status", headers=bearer(tokens))
     assert status_resp.status_code == 200
@@ -474,23 +496,24 @@ async def test_byok_headers_forwarded_and_missing_key_error_safe(
         await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
     ).json()["id"]
 
+    # Client-supplied X-Ollama-* headers must be ignored (configuration is backend-managed).
     resp = await client.post(
         f"/v1/assistant/sessions/{session_id}/messages",
         headers={
             **bearer(tokens),
-            "X-Ollama-Api-Key": "secret-byok-token",
-            "X-Ollama-Model": "custom-model:latest",
-            "X-Ollama-Base-Url": "http://localhost:11434",
+            "X-Ollama-Api-Key": "client-override-ignored",
+            "X-Ollama-Model": "client-model-ignored",
+            "X-Ollama-Base-Url": "http://evil.example",
         },
         json={"content": "Hello", "mode": "chat"},
     )
     assert resp.status_code == 200, resp.text
     assert len(fake.calls) == 1
-    assert fake.calls[0]["api_key"] == "secret-byok-token"
-    assert fake.calls[0]["model"] == "custom-model:latest"
-    assert fake.calls[0]["base_url"] == "http://localhost:11434"
+    assert fake.calls[0]["api_key"] is None
+    assert fake.calls[0]["model"] is None
+    assert fake.calls[0]["base_url"] is None
 
-    # Missing key returns 503 with clear message and no secret leakage.
+    # Missing server key returns 503 with clear message and no secret leakage.
     app.state.ollama_client = OllamaClient(
         base_url="https://ollama.com/api",
         default_model="deepseek-v4.1-flash",
@@ -503,6 +526,147 @@ async def test_byok_headers_forwarded_and_missing_key_error_safe(
     )
     assert missing_resp.status_code == 503
     assert "api key" in missing_resp.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_agentic_tool_loop_memory_persistence_and_proposal_staging(
+    app, client: AsyncClient
+) -> None:
+    tokens = await login(client, "agent-user")
+    other_tokens = await login(client, "other-agent-user")
+
+    # Seed one active task for tool inspection.
+    await push(
+        client,
+        tokens,
+        [
+            {
+                "entityType": "tasks",
+                "entityId": "task-existing-1",
+                "baseVersion": 0,
+                "updatedAtMillis": 1_700_000_000_000,
+                "deleted": False,
+                "payload": {
+                    "id": "task-existing-1",
+                    "title": "Finish Q4 roadmap",
+                    "priority": "HIGH",
+                    "status": "ACTIVE",
+                },
+            }
+        ],
+    )
+
+    fake = FakeOllamaClient(
+        turns=[
+            OllamaChatTurn(
+                content="",
+                tool_calls=[
+                    {
+                        "function": {
+                            "name": "list_active_tasks",
+                            "arguments": {"priority": "HIGH"},
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "save_user_memory",
+                            "arguments": {
+                                "key": "deep_work_window",
+                                "content": "User prefers deep work between 9am and 11:30am.",
+                                "category": "preference",
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "stage_task_proposal",
+                            "arguments": {
+                                "title": "Tomorrow Deep Work",
+                                "summary": "Focused block around Q4 roadmap.",
+                                "items": [
+                                    {
+                                        "tempId": "p1",
+                                        "parentTempId": None,
+                                        "title": "Outline Q4 roadmap risks",
+                                        "priority": "HIGH",
+                                        "estimatedPomodoros": 2,
+                                    }
+                                ],
+                            },
+                        }
+                    },
+                ],
+            ),
+            OllamaChatTurn(
+                content="<think>Tools finished.</think>I remembered your morning deep work block and staged a focused plan for review.",
+                tool_calls=[],
+            ),
+        ]
+    )
+    app.state.ollama_client = fake
+
+    s1 = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+    msg_resp = await client.post(
+        f"/v1/assistant/sessions/{s1}/messages",
+        headers=bearer(tokens),
+        json={"content": "Plan my morning deep work", "mode": "plan_day"},
+    )
+    assert msg_resp.status_code == 200, msg_resp.text
+    body = msg_resp.json()
+    assert "<think>" not in body["assistantMessage"]["content"]
+    assert "remembered your morning" in body["assistantMessage"]["content"].lower()
+    assert body["proposal"] is not None
+    assert body["proposal"]["status"] == "pending_review"
+    assert body["proposal"]["title"] == "Tomorrow Deep Work"
+
+    # Confirm tools ran and returned real workspace data to the second LLM turn.
+    tool_msgs = [m for m in fake.calls[1]["messages"] if m.get("role") == "tool"]
+    assert any("Finish Q4 roadmap" in m["content"] for m in tool_msgs)
+    assert any("saved" in m["content"] for m in tool_msgs)
+    assert any("staged_for_review" in m["content"] for m in tool_msgs)
+
+    # Confirm proposal is NOT committed to sync_entities yet (only our seeded task exists).
+    pull_resp = await client.get("/v1/sync/pull?cursor=0", headers=bearer(tokens))
+    assert len(pull_resp.json()["changes"]) == 1
+
+    # Confirm memory persists into a brand-new session's system prompt.
+    fake2 = FakeOllamaClient(reply='{"reply": "Got it!", "proposal": null}')
+    app.state.ollama_client = fake2
+    s2 = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+    await client.post(
+        f"/v1/assistant/sessions/{s2}/messages",
+        headers=bearer(tokens),
+        json={"content": "When should I schedule hard work?", "mode": "chat"},
+    )
+    sys_prompt = fake2.calls[0]["messages"][0]["content"]
+    assert "deep_work_window" in sys_prompt
+    assert "9am and 11:30am" in sys_prompt
+
+    # Memory list & cross-user isolation.
+    mem_resp = await client.get("/v1/assistant/memories", headers=bearer(tokens))
+    assert mem_resp.status_code == 200
+    memories = mem_resp.json()
+    assert len(memories) == 1
+    mem_id = memories[0]["id"]
+    assert memories[0]["key"] == "deep_work_window"
+    assert memories[0]["category"] == "preference"
+
+    assert (
+        await client.get("/v1/assistant/memories", headers=bearer(other_tokens))
+    ).json() == []
+    assert (
+        await client.delete(f"/v1/assistant/memories/{mem_id}", headers=bearer(other_tokens))
+    ).status_code == 404
+    assert (
+        await client.delete(f"/v1/assistant/memories/{mem_id}", headers=bearer(tokens))
+    ).status_code == 204
+    assert (
+        await client.get("/v1/assistant/memories", headers=bearer(tokens))
+    ).json() == []
 
 
 @pytest.mark.asyncio
@@ -584,15 +748,15 @@ def test_parse_hermes_response_handles_cycles_dangling_and_fallback() -> None:
 
 
 def test_alembic_0004_migration_chain() -> None:
-    migration_path = (
-        Path(__file__).resolve().parent.parent
-        / "alembic"
-        / "versions"
-        / "0004_assistant_tables.py"
-    )
-    spec = importlib.util.spec_from_file_location("migration_0004", migration_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.revision == "0004_assistant_tables"
-    assert module.down_revision == "0003_recovery_codes"
+    versions_dir = Path(__file__).resolve().parent.parent / "alembic" / "versions"
+    for filename, expected_rev, expected_down in (
+        ("0004_assistant_tables.py", "0004_assistant_tables", "0003_recovery_codes"),
+        ("0005_assistant_memories.py", "0005_assistant_memories", "0004_assistant_tables"),
+    ):
+        migration_path = versions_dir / filename
+        spec = importlib.util.spec_from_file_location(expected_rev, migration_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module.revision == expected_rev
+        assert module.down_revision == expected_down

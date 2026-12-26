@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies import Principal, get_current_principal, get_session
-from app.models import AssistantMessage, AssistantProposal, AssistantSession, utc_now
+from app.models import (
+    AssistantMemory,
+    AssistantMessage,
+    AssistantProposal,
+    AssistantSession,
+    utc_now,
+)
 from app.schemas import (
     ApproveProposalResponse,
+    AssistantMemoryResponse,
     AssistantMessageResponse,
     AssistantProposalResponse,
     AssistantSessionDetail,
@@ -24,11 +31,10 @@ from app.schemas import (
 )
 from app.services.hermes_agent import (
     ProposalConflictError,
-    build_chat_messages,
     build_workspace_context,
     commit_proposal_to_sync_entities,
     normalize_parent_links,
-    parse_hermes_response,
+    run_hermes_agent_loop,
 )
 from app.services.ollama_client import OllamaConfigurationError, OllamaUpstreamError
 
@@ -194,13 +200,10 @@ async def send_message(
     session_id: str,
     body: SendMessageRequest,
     request: Request,
-    x_ollama_api_key: str | None = Header(default=None, alias="X-Ollama-Api-Key"),
-    x_ollama_model: str | None = Header(default=None, alias="X-Ollama-Model"),
-    x_ollama_base_url: str | None = Header(default=None, alias="X-Ollama-Base-Url"),
     principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_session),
 ) -> SendMessageResponse:
-    # Load session, history, and workspace context before making the external model call.
+    # Load session, history, and workspace context before running the agentic loop.
     async with session.begin():
         chat_session = await _get_owned_session(session, session_id, principal.user_id)
         history_result = await session.execute(
@@ -218,20 +221,16 @@ async def send_message(
             client_snapshot=body.workspace_context,
         )
 
-    prompt_messages = build_chat_messages(
-        mode=body.mode,
-        context=context,
-        history=history,
-        user_content=body.content,
-    )
-
     ollama = request.app.state.ollama_client
     try:
-        raw_reply = await ollama.chat(
-            prompt_messages,
-            api_key=x_ollama_api_key,
-            model=x_ollama_model,
-            base_url=x_ollama_base_url,
+        reply_text, parsed_proposal, tools_used = await run_hermes_agent_loop(
+            session,
+            ollama,
+            user_id=principal.user_id,
+            history=history,
+            user_content=body.content,
+            mode=body.mode,
+            context=context,
         )
     except OllamaConfigurationError as exc:
         raise HTTPException(
@@ -243,8 +242,6 @@ async def send_message(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
-
-    reply_text, parsed_proposal = parse_hermes_response(raw_reply)
 
     async with session.begin():
         chat_session = await _get_owned_session(session, session_id, principal.user_id)
@@ -306,9 +303,41 @@ async def send_message(
             "session_id": session_id,
             "mode": body.mode,
             "has_proposal": parsed_proposal is not None,
+            "tools_used": tools_used,
         },
     )
     return response
+
+
+@router.get("/memories", response_model=list[AssistantMemoryResponse])
+async def list_memories(
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> list[AssistantMemoryResponse]:
+    async with session.begin():
+        result = await session.execute(
+            select(AssistantMemory)
+            .where(AssistantMemory.user_id == principal.user_id)
+            .order_by(AssistantMemory.updated_at.desc())
+        )
+        return [
+            AssistantMemoryResponse.model_validate(row)
+            for row in result.scalars().all()
+        ]
+
+
+@router.delete("/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_memory(
+    memory_id: str,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    async with session.begin():
+        row = await session.get(AssistantMemory, memory_id)
+        if row is None or row.user_id != principal.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="memory_not_found")
+        await session.delete(row)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch("/proposals/{proposal_id}", response_model=AssistantProposalResponse)

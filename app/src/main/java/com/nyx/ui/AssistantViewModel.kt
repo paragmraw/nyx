@@ -6,12 +6,10 @@ import com.nyx.core.domain.model.AssistantConnectionMode
 import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantSession
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.domain.model.ProposalStatus
 import com.nyx.core.domain.model.ProposedTaskDraft
 import com.nyx.core.domain.model.TaskPriority
 import com.nyx.core.domain.repository.HermesAssistantRepository
-import com.nyx.core.network.assistant.OllamaCredentialsStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +28,6 @@ data class AssistantUiState(
   val isLoadingSessions: Boolean = false,
   val isMutatingProposal: Boolean = false,
   val connectionMode: AssistantConnectionMode = AssistantConnectionMode.OFFLINE_FALLBACK,
-  val ollamaSettings: OllamaSettingsSummary = OllamaSettingsSummary(),
   val reviewingProposal: AssistantProposal? = null,
   val statusMessage: String? = null,
   val errorMessage: String? = null,
@@ -39,13 +36,10 @@ data class AssistantUiState(
 
 @HiltViewModel
 class AssistantViewModel @Inject constructor(
-  private val assistantRepository: HermesAssistantRepository,
-  private val ollamaCredentialsStore: OllamaCredentialsStore
+  private val assistantRepository: HermesAssistantRepository
 ) : ViewModel() {
 
-  private val _state = MutableStateFlow(
-    AssistantUiState(ollamaSettings = ollamaCredentialsStore.settings.value)
-  )
+  private val _state = MutableStateFlow(AssistantUiState())
   val state: StateFlow<AssistantUiState> = _state.asStateFlow()
 
   init {
@@ -75,11 +69,6 @@ class AssistantViewModel @Inject constructor(
     viewModelScope.launch {
       assistantRepository.connectionMode.collect { mode ->
         _state.update { it.copy(connectionMode = mode) }
-      }
-    }
-    viewModelScope.launch {
-      ollamaCredentialsStore.settings.collect { settings ->
-        _state.update { it.copy(ollamaSettings = settings) }
       }
     }
     refreshSessions()

@@ -1,6 +1,5 @@
 package com.nyx.core.network.assistant
 
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.network.CloudConfig
 import com.nyx.core.network.api.AuthResponse
 import com.nyx.core.network.api.CloudApiException
@@ -42,14 +41,14 @@ class KtorAssistantApiTest {
   private val authResponse = AuthResponse("refreshed-access", "new-refresh", "bearer", 3600, user)
 
   @Test
-  fun `sendMessage injects bearer and ollama headers when configured`() = runTest {
+  fun `sendMessage sends bearer auth without client ollama override headers`() = runTest {
     val engine = MockEngine { request ->
       assertEquals(HttpMethod.Post, request.method)
       assertEquals("/v1/assistant/sessions/sess-1/messages", request.url.encodedPath)
       assertEquals("Bearer access-token", request.headers[HttpHeaders.Authorization])
-      assertEquals("ollama-secret-9999", request.headers[KtorAssistantApi.HEADER_OLLAMA_API_KEY])
-      assertEquals("deepseek-v4.1-flash", request.headers[KtorAssistantApi.HEADER_OLLAMA_MODEL])
-      assertEquals("https://ollama.com/api", request.headers[KtorAssistantApi.HEADER_OLLAMA_BASE_URL])
+      assertNull(request.headers["X-Ollama-Api-Key"])
+      assertNull(request.headers["X-Ollama-Model"])
+      assertNull(request.headers["X-Ollama-Base-Url"])
 
       val sent = json.decodeFromString<SendMessageRequestDto>((request.body as TextContent).text)
       assertEquals("Plan my sprint", sent.content)
@@ -65,37 +64,13 @@ class KtorAssistantApiTest {
         )
       )
     }
-    val creds = FakeOllamaCredentialsStore(
-      apiKey = "ollama-secret-9999",
-      baseUrl = "https://ollama.com/api",
-      model = "deepseek-v4.1-flash"
-    )
-    val response = api(engine, creds).sendMessage(
+    val response = api(engine).sendMessage(
       "sess-1",
       SendMessageRequestDto(content = "Plan my sprint", mode = "break_down_project")
     )
 
     assertEquals("m2", response.assistantMessage.id)
     assertEquals("prop-1", response.proposal?.id)
-  }
-
-  @Test
-  fun `sendMessage omits ollama headers when unconfigured`() = runTest {
-    val engine = MockEngine { request ->
-      assertNull(request.headers[KtorAssistantApi.HEADER_OLLAMA_API_KEY])
-      assertNull(request.headers[KtorAssistantApi.HEADER_OLLAMA_MODEL])
-      assertNull(request.headers[KtorAssistantApi.HEADER_OLLAMA_BASE_URL])
-      jsonResponse(
-        json.encodeToString(
-          SendMessageResponseDto(
-            userMessage = AssistantMessageDto("m1", "sess-1", "user", "Hi"),
-            assistantMessage = AssistantMessageDto("m2", "sess-1", "assistant", "Hello")
-          )
-        )
-      )
-    }
-    val creds = FakeOllamaCredentialsStore(apiKey = null)
-    api(engine, creds).sendMessage("sess-1", SendMessageRequestDto(content = "Hi"))
   }
 
   @Test
@@ -136,7 +111,7 @@ class KtorAssistantApiTest {
       }
     }
 
-    val assistantApi = api(engine, FakeOllamaCredentialsStore(null))
+    val assistantApi = api(engine)
     assertTrue(assistantApi.status().configured)
     assertEquals(1, assistantApi.listSessions().size)
     assertEquals("s2", assistantApi.createSession("New Plan").id)
@@ -189,21 +164,17 @@ class KtorAssistantApiTest {
         else -> respond("", HttpStatusCode.NotFound)
       }
     }
-    val secret = "sk-super-secret-value"
     val error = runCatching {
-      api(engine, FakeOllamaCredentialsStore(secret))
+      api(engine)
         .sendMessage("s1", SendMessageRequestDto(content = "Hi"))
     }.exceptionOrNull() as CloudApiException
 
     assertEquals(502, error.httpStatus)
-    assertFalse(error.message.orEmpty().contains(secret))
+    assertFalse(error.message.orEmpty().contains("access-token"))
     assertEquals(2, attempts.get())
   }
 
-  private fun api(
-    engine: MockEngine,
-    credentialsStore: OllamaCredentialsStore
-  ): KtorAssistantApi {
+  private fun api(engine: MockEngine): KtorAssistantApi {
     val client = HttpClient(engine) {
       install(ContentNegotiation) { json(json) }
     }
@@ -214,8 +185,7 @@ class KtorAssistantApiTest {
     return KtorAssistantApi(
       client = client,
       config = config,
-      tokens = AccessTokenCoordinator(client, config, sessionStore),
-      ollamaCredentials = credentialsStore
+      tokens = AccessTokenCoordinator(client, config, sessionStore)
     )
   }
 
@@ -245,44 +215,5 @@ private class FakeAssistantSessionStore(initial: StoredTokens?) : SessionStore {
   override suspend fun clear() {
     tokens = null
     mutableSession.value = null
-  }
-}
-
-internal class FakeOllamaCredentialsStore(
-  private var apiKey: String?,
-  baseUrl: String = OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL,
-  model: String = OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL
-) : OllamaCredentialsStore {
-  private val mutableSettings = MutableStateFlow(
-    OllamaSettingsSummary(
-      baseUrl = baseUrl,
-      model = model,
-      hasApiKey = !apiKey.isNullOrBlank(),
-      maskedKey = apiKey?.let(::maskApiKey).orEmpty()
-    )
-  )
-  override val settings: StateFlow<OllamaSettingsSummary> = mutableSettings
-
-  override suspend fun readApiKey(): String? = apiKey?.trim()?.takeIf { it.isNotEmpty() }
-
-  override suspend fun save(apiKey: String?, baseUrl: String, model: String) {
-    val normalizedBaseUrl = baseUrl.trim().ifBlank { OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL }
-    val normalizedModel = model.trim().ifBlank { OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL }
-    if (!apiKey.isNullOrBlank()) {
-      this.apiKey = apiKey.trim()
-    }
-    val current = this.apiKey?.trim()?.takeIf { it.isNotEmpty() }
-    mutableSettings.value = OllamaSettingsSummary(
-      baseUrl = normalizedBaseUrl,
-      model = normalizedModel,
-      hasApiKey = current != null,
-      maskedKey = current?.let(::maskApiKey).orEmpty()
-    )
-  }
-
-  override suspend fun clearApiKey() {
-    this.apiKey = null
-    val current = mutableSettings.value
-    mutableSettings.value = current.copy(hasApiKey = false, maskedKey = "")
   }
 }

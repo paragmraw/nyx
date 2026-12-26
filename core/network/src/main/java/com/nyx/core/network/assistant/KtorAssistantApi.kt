@@ -1,6 +1,5 @@
 package com.nyx.core.network.assistant
 
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.network.CloudConfig
 import com.nyx.core.network.api.CloudApiException
 import com.nyx.core.network.api.SessionExpiredException
@@ -30,8 +29,7 @@ import javax.inject.Singleton
 class KtorAssistantApi @Inject constructor(
   private val client: HttpClient,
   private val config: CloudConfig,
-  private val tokens: AccessTokenCoordinator,
-  private val ollamaCredentials: OllamaCredentialsStore
+  private val tokens: AccessTokenCoordinator
 ) : AssistantApi {
 
   override suspend fun status(): AssistantStatusDto = authorizedResponse { token ->
@@ -79,36 +77,17 @@ class KtorAssistantApi @Inject constructor(
   override suspend fun sendMessage(
     sessionId: String,
     request: SendMessageRequestDto
-  ): SendMessageResponseDto {
-    val apiKey = ollamaCredentials.readApiKey()?.trim()?.takeIf { it.isNotEmpty() }
-    val settings = ollamaCredentials.settings.value
-    val model = settings.model.trim().takeIf { it.isNotEmpty() }
-    val baseUrl = settings.baseUrl.trim().takeIf { it.isNotEmpty() }
-    val hasCustomSettings = apiKey != null ||
-      (model != null && model != OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL) ||
-      (baseUrl != null && baseUrl != OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL)
-
-    return authorizedResponse(retryTransient = false) { token ->
-      client.post(config.endpoint("/v1/assistant/sessions/${sessionId.encodeURLPathPart()}/messages")) {
-        header(HttpHeaders.Authorization, "Bearer $token")
-        if (apiKey != null) {
-          header(HEADER_OLLAMA_API_KEY, apiKey)
-        }
-        if (hasCustomSettings && model != null) {
-          header(HEADER_OLLAMA_MODEL, model)
-        }
-        if (hasCustomSettings && baseUrl != null) {
-          header(HEADER_OLLAMA_BASE_URL, baseUrl)
-        }
-        timeout {
-          requestTimeoutMillis = LLM_TIMEOUT_MILLIS
-          socketTimeoutMillis = LLM_TIMEOUT_MILLIS
-        }
-        contentType(ContentType.Application.Json)
-        setBody(request)
+  ): SendMessageResponseDto = authorizedResponse(retryTransient = false) { token ->
+    client.post(config.endpoint("/v1/assistant/sessions/${sessionId.encodeURLPathPart()}/messages")) {
+      header(HttpHeaders.Authorization, "Bearer $token")
+      timeout {
+        requestTimeoutMillis = LLM_TIMEOUT_MILLIS
+        socketTimeoutMillis = LLM_TIMEOUT_MILLIS
       }
-    }.successBody()
-  }
+      contentType(ContentType.Application.Json)
+      setBody(request)
+    }
+  }.successBody()
 
   override suspend fun updateProposal(
     proposalId: String,
@@ -173,9 +152,6 @@ class KtorAssistantApi @Inject constructor(
   }
 
   companion object {
-    const val HEADER_OLLAMA_API_KEY = "X-Ollama-Api-Key"
-    const val HEADER_OLLAMA_MODEL = "X-Ollama-Model"
-    const val HEADER_OLLAMA_BASE_URL = "X-Ollama-Base-Url"
     const val LLM_TIMEOUT_MILLIS = 90_000L
     private val TRANSIENT_STATUSES = setOf(502, 503, 504)
   }

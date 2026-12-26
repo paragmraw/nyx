@@ -322,7 +322,7 @@ fun AssistantReviewSheet(
             ) {
               Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Approve & Add ($selectedCount)")
+              Text("Approve ($selectedCount)", maxLines = 1)
             }
           }
         }

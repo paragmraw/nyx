@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -18,6 +19,12 @@ class OllamaConfigurationError(RuntimeError):
 
 class OllamaUpstreamError(RuntimeError):
     """Raised when the Ollama endpoint returns an error, times out, or replies unexpectedly."""
+
+
+@dataclass(frozen=True)
+class OllamaChatTurn:
+    content: str
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _clean_optional(value: str | SecretStr | None) -> str | None:
@@ -45,7 +52,7 @@ def build_chat_url(base_url: str) -> str:
 
 
 class OllamaClient:
-    """Thin async client for the Ollama `/api/chat` endpoint.
+    """Thin async client for the Ollama `/api/chat` endpoint with tool-calling support.
 
     API keys are kept private and are never included in repr strings, logs, or exceptions.
     """
@@ -76,14 +83,15 @@ class OllamaClient:
     def is_configured(self) -> bool:
         return self._api_key is not None or not is_cloud_host(self.base_url)
 
-    async def chat(
+    async def chat_with_tools(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
+        tools: list[dict[str, Any]] | None = None,
         api_key: str | None = None,
         model: str | None = None,
         base_url: str | None = None,
-    ) -> str:
+    ) -> OllamaChatTurn:
         effective_base_url = _clean_optional(base_url) or self.base_url
         effective_model = _clean_optional(model) or self.default_model
         effective_key = _clean_optional(api_key) or self._api_key
@@ -91,8 +99,7 @@ class OllamaClient:
         url = build_chat_url(effective_base_url)
         if is_cloud_host(effective_base_url) and effective_key is None:
             raise OllamaConfigurationError(
-                "Ollama API key is not configured. Set OLLAMA_API_KEY on the server "
-                "or provide the X-Ollama-Api-Key header."
+                "Ollama API key is not configured on the server."
             )
 
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -104,6 +111,8 @@ class OllamaClient:
             "messages": messages,
             "stream": False,
         }
+        if tools:
+            payload["tools"] = tools
 
         try:
             async with httpx.AsyncClient(
@@ -135,7 +144,7 @@ class OllamaClient:
             )
             if response.status_code in (401, 403):
                 raise OllamaUpstreamError(
-                    "Ollama rejected the credentials. Verify your API key."
+                    "Ollama rejected the server credentials."
                 )
             raise OllamaUpstreamError(
                 f"Ollama request failed with HTTP {response.status_code}."
@@ -154,11 +163,38 @@ class OllamaClient:
             raise OllamaUpstreamError("Ollama returned an unexpected response shape.")
 
         message = data.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str):
+        if not isinstance(message, dict):
+            raise OllamaUpstreamError("Ollama response did not include a message object.")
+
+        raw_tool_calls = message.get("tool_calls")
+        tool_calls = (
+            [tc for tc in raw_tool_calls if isinstance(tc, dict)]
+            if isinstance(raw_tool_calls, list)
+            else []
+        )
+
+        raw_content = message.get("content")
+        content = raw_content if isinstance(raw_content, str) else ""
+        if not content and not tool_calls:
             raise OllamaUpstreamError("Ollama response did not include message content.")
 
-        return content
+        return OllamaChatTurn(content=content, tool_calls=tool_calls)
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+    ) -> str:
+        turn = await self.chat_with_tools(
+            messages,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+        )
+        return turn.content
 
     async def close(self) -> None:
         return None

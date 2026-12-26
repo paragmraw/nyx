@@ -158,3 +158,26 @@ class AssistantProposal(Base):
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )
     committed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AssistantMemory(Base):
+    __tablename__ = "assistant_memories"
+    __table_args__ = (
+        UniqueConstraint("user_id", "key", name="uq_assistant_memories_user_key"),
+        CheckConstraint(
+            "category IN ('preference', 'goal', 'context', 'workflow')",
+            name="ck_assistant_memories_category",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_string)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    key: Mapped[str] = mapped_column(String(128), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="context")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )

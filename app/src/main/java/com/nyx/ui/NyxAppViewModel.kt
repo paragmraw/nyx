@@ -6,12 +6,10 @@ import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.mapper.toDomain
 import com.nyx.core.domain.model.AccentPalette
 import com.nyx.core.domain.model.AppThemeMode
-import com.nyx.core.domain.model.OllamaSettingsSummary
 import com.nyx.core.domain.model.TaskItem
 import com.nyx.core.domain.model.UserPreferences
 import com.nyx.core.domain.repository.BackupRepository
 import com.nyx.core.domain.repository.PreferencesRepository
-import com.nyx.core.network.assistant.OllamaCredentialsStore
 import com.nyx.core.network.auth.AuthRepository
 import com.nyx.core.network.auth.AuthState
 import com.nyx.core.sync.CloudSyncState
@@ -41,17 +39,12 @@ class NyxAppViewModel @Inject constructor(
   private val focusTimerController: FocusTimerController,
   private val authRepository: AuthRepository,
   private val syncEngine: SyncEngine,
-  private val syncScheduler: SyncScheduler,
-  private val ollamaCredentialsStore: OllamaCredentialsStore
+  private val syncScheduler: SyncScheduler
 ) : ViewModel() {
 
   val authState: StateFlow<AuthState> = authRepository.state
   val recoveryCode: StateFlow<String?> = authRepository.recoveryCode
   val cloudSyncState: StateFlow<CloudSyncState> = syncEngine.state
-  val ollamaSettings: StateFlow<OllamaSettingsSummary> = ollamaCredentialsStore.settings
-
-  private val _ollamaStatus = MutableStateFlow<String?>(null)
-  val ollamaStatus: StateFlow<String?> = _ollamaStatus.asStateFlow()
 
   val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
     .stateIn(
@@ -176,35 +169,6 @@ class NyxAppViewModel @Inject constructor(
 
   fun syncCloudNow() {
     viewModelScope.launch { syncEngine.syncNow() }
-  }
-
-  fun saveOllamaSettings(apiKey: String?, baseUrl: String, model: String) {
-    viewModelScope.launch {
-      runCatching {
-        ollamaCredentialsStore.save(apiKey, baseUrl, model)
-      }.onSuccess {
-        val current = ollamaCredentialsStore.settings.value
-        _ollamaStatus.value = if (current.hasApiKey) {
-          "Saved Ollama settings (${current.model}). API key: ${current.maskedKey}"
-        } else {
-          "Saved Ollama settings (${current.model})."
-        }
-      }.onFailure { error ->
-        _ollamaStatus.value = "Could not save Ollama settings: ${error.message}"
-      }
-    }
-  }
-
-  fun clearOllamaApiKey() {
-    viewModelScope.launch {
-      runCatching {
-        ollamaCredentialsStore.clearApiKey()
-      }.onSuccess {
-        _ollamaStatus.value = "Ollama API key cleared. Assistant will use offline fallback unless cloud signed in."
-      }.onFailure { error ->
-        _ollamaStatus.value = "Could not clear Ollama API key: ${error.message}"
-      }
-    }
   }
 
   fun exportBackupJson(onPayloadReady: (String) -> Unit) {
