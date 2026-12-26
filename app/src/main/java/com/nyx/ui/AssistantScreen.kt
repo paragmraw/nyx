@@ -48,7 +48,6 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Today
@@ -84,7 +83,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyx.assistant.AssistantNavigationTarget
-import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.components.PriorityBadge
 import com.nyx.core.designsystem.theme.NyxRadius
@@ -109,6 +107,7 @@ import java.util.Locale
 @Composable
 internal fun AssistantScreen(
   modifier: Modifier = Modifier,
+  onQuickAddTask: () -> Unit = {},
   onNavigateToPlan: (PlanView) -> Unit = {},
   onNavigateToFocus: (autoStart: Boolean) -> Unit = {},
   onNavigateToHabits: () -> Unit = {},
@@ -142,6 +141,8 @@ internal fun AssistantScreen(
     state = state,
     modifier = modifier,
     onOpenSettings = onOpenSettings,
+    onQuickAddTask = onQuickAddTask,
+    onQuickStartFocus = { viewModel.startQuickFocus() },
     onNewChat = viewModel::startNewSession,
     onOpenMemories = viewModel::openMemorySheet,
     onDismissMemories = viewModel::dismissMemorySheet,
@@ -191,6 +192,8 @@ internal fun AssistantScreenContent(
   state: AssistantUiState,
   modifier: Modifier = Modifier,
   onOpenSettings: () -> Unit = {},
+  onQuickAddTask: () -> Unit = {},
+  onQuickStartFocus: () -> Unit = {},
   onNewChat: () -> Unit = {},
   onOpenMemories: () -> Unit = {},
   onDismissMemories: () -> Unit = {},
@@ -260,74 +263,52 @@ internal fun AssistantScreenContent(
       .widthIn(max = 760.dp)
       .testTag("assistant_screen")
   ) {
-    // Header
+    // Single sleek control bar — TopAppBar already owns the "Nyx AI" title.
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-      NyxSectionHeader(
-        title = "Nyx AI",
-        subtitle = activeSession?.title ?: "Your workspace control plane",
-        trailing = {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-              onClick = onNewChat,
-              modifier = Modifier.testTag("assistant_new_chat_button")
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.weight(1f)
+        ) {
+          ConnectionModeBadge(mode = state.connectionMode)
+          if (state.connectionMode != AssistantConnectionMode.CLOUD_BACKEND) {
+            TextButton(
+              onClick = onOpenSettings,
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              modifier = Modifier.testTag("assistant_sign_in_button")
             ) {
-              Icon(Icons.Rounded.AddComment, contentDescription = "New chat")
-            }
-            IconButton(
-              onClick = onOpenMemories,
-              modifier = Modifier.testTag("assistant_memories_button")
-            ) {
-              Icon(Icons.Rounded.Psychology, contentDescription = "Memories")
-            }
-            IconButton(
-              onClick = onShowHistory,
-              modifier = Modifier.testTag("assistant_history_button")
-            ) {
-              Icon(Icons.Rounded.History, contentDescription = "Chat history")
+              Text("Sign in", style = MaterialTheme.typography.labelMedium)
             }
           }
         }
-      )
-
-      ConnectionModeBadge(mode = state.connectionMode)
-
-      if (state.connectionMode != AssistantConnectionMode.CLOUD_BACKEND) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = MaterialTheme.shapes.small,
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = onNewChat,
+            modifier = Modifier.testTag("assistant_new_chat_button")
           ) {
-            Icon(
-              imageVector = Icons.Rounded.Settings,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSecondaryContainer,
-              modifier = Modifier.size(18.dp)
-            )
-            Text(
-              text = "Sign in to Nyx Cloud for live Nyx AI planning with memory and tools.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-              modifier = Modifier.weight(1f)
-            )
-            TextButton(
-              onClick = onOpenSettings,
-              modifier = Modifier.testTag("assistant_sign_in_button")
-            ) {
-              Text("Sign In")
-            }
+            Icon(Icons.Rounded.AddComment, contentDescription = "New chat")
+          }
+          IconButton(
+            onClick = onOpenMemories,
+            modifier = Modifier.testTag("assistant_memories_button")
+          ) {
+            Icon(Icons.Rounded.Psychology, contentDescription = "Memories")
+          }
+          IconButton(
+            onClick = onShowHistory,
+            modifier = Modifier.testTag("assistant_history_button")
+          ) {
+            Icon(Icons.Rounded.History, contentDescription = "Chat history")
           }
         }
       }
@@ -463,7 +444,14 @@ internal fun AssistantScreenContent(
     ) {
       if (showEmptyState) {
         item(key = "welcome_empty_state") {
-          CommandCenterEmptyState(onQuickCommand = onQuickAction)
+          QuickActionsEmptyState(
+            liveFocusRunning = state.workspacePulse.liveFocus.isRunning && !state.workspacePulse.liveFocus.isPaused,
+            onQuickAddTask = onQuickAddTask,
+            onQuickStartFocus = onQuickStartFocus,
+            onQuickAction = onQuickAction,
+            onOpenHabits = onPulseHabitsClick,
+            onOpenCountdowns = onPulseCountdownsClick
+          )
         }
       }
 
@@ -621,12 +609,12 @@ private fun SkillChip(
 private fun ConnectionModeBadge(mode: AssistantConnectionMode) {
   val (label, containerColor, contentColor) = when (mode) {
     AssistantConnectionMode.CLOUD_BACKEND -> Triple(
-      "Nyx AI · Cloud",
+      "Cloud",
       MaterialTheme.colorScheme.primaryContainer,
       MaterialTheme.colorScheme.onPrimaryContainer
     )
     AssistantConnectionMode.OFFLINE_FALLBACK -> Triple(
-      "Nyx AI · Local",
+      "Local",
       MaterialTheme.colorScheme.surfaceContainerHighest,
       MaterialTheme.colorScheme.onSurfaceVariant
     )

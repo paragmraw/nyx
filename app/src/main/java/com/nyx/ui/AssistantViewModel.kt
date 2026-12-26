@@ -613,6 +613,32 @@ class AssistantViewModel private constructor(
     runFocusControl(type, if (live.isPaused) "Resume focus" else "Pause focus")
   }
 
+  fun startQuickFocus(minutes: Int = 25) {
+    if (_state.value.workspacePulse.liveFocus.isRunning) {
+      toggleFocusPauseResume()
+      return
+    }
+    val executor = actionExecutor ?: return
+    viewModelScope.launch {
+      val outcome = executor.execute(
+        AssistantControlAction(
+          id = "quick-focus-${UUID.randomUUID()}",
+          type = AssistantActionType.START_FOCUS,
+          label = "Start ${minutes}m Focus",
+          payload = mapOf("durationMinutes" to minutes.toString())
+        )
+      )
+      when (outcome) {
+        is ActionExecutionOutcome.Success -> _state.update {
+          it.copy(statusMessage = outcome.message, errorMessage = null)
+        }
+        is ActionExecutionOutcome.Failure -> _state.update {
+          it.copy(errorMessage = outcome.error)
+        }
+      }
+    }
+  }
+
   fun stopFocus() {
     if (!_state.value.workspacePulse.liveFocus.isRunning) return
     runFocusControl(AssistantActionType.STOP_FOCUS, "Stop focus")

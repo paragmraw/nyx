@@ -396,6 +396,11 @@ fun NyxAppShell(
             composable<AnalyticsRoute> { AnalyticsScreen() }
             composable<AssistantRoute> {
               AssistantScreen(
+                onQuickAddTask = {
+                  pendingTaskAction = "QUICK_ADD"
+                  planView = PlanView.TASKS
+                  navigateToTab(PlanRoute)
+                },
                 onNavigateToPlan = { view ->
                   planView = view
                   navigateToTab(PlanRoute)

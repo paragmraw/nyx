@@ -208,13 +208,14 @@ class AssistantControlPlaneUiTest {
   }
 
   @Test
-  fun `screen is branded Nyx AI with no legacy brand copy and shows cloud or local badge`() {
+  fun `screen omits duplicate Nyx AI title and shows cloud badge with no legacy brand copy`() {
     setScreen(AssistantUiState(connectionMode = AssistantConnectionMode.CLOUD_BACKEND))
 
-    composeRule.onNodeWithText("Nyx AI").assertIsDisplayed()
+    // The TopAppBar in NyxAppShell already owns the single "Nyx AI" title.
+    composeRule.onAllNodesWithText("Nyx AI").assertCountEquals(0)
     composeRule.onNodeWithTag("assistant_connection_badge").assertIsDisplayed()
     composeRule.onNode(
-      hasText("Nyx AI · Cloud") and hasAnyAncestor(hasTestTag("assistant_connection_badge")),
+      hasText("Cloud") and hasAnyAncestor(hasTestTag("assistant_connection_badge")),
       useUnmergedTree = true
     ).assertIsDisplayed()
     composeRule.onAllNodesWithText(LEGACY_BRAND, substring = true, ignoreCase = true).assertCountEquals(0)
@@ -222,7 +223,7 @@ class AssistantControlPlaneUiTest {
   }
 
   @Test
-  fun `offline mode shows local badge and sign in prompt that opens settings`() {
+  fun `offline mode shows local badge and inline sign in action that opens settings`() {
     var settingsClicks = 0
     setScreen(AssistantUiState(connectionMode = AssistantConnectionMode.OFFLINE_FALLBACK)) {
       AssistantScreenContent(state = it, onOpenSettings = { settingsClicks += 1 })
@@ -230,12 +231,45 @@ class AssistantControlPlaneUiTest {
 
     composeRule.onNodeWithTag("assistant_connection_badge").assertIsDisplayed()
     composeRule.onNode(
-      hasText("Nyx AI · Local") and hasAnyAncestor(hasTestTag("assistant_connection_badge")),
+      hasText("Local") and hasAnyAncestor(hasTestTag("assistant_connection_badge")),
       useUnmergedTree = true
     ).assertIsDisplayed()
     composeRule.onNodeWithTag("assistant_sign_in_button").performClick()
     assertEquals(1, settingsClicks)
     composeRule.onAllNodesWithText(LEGACY_BRAND, substring = true, ignoreCase = true).assertCountEquals(0)
+  }
+
+  @Test
+  fun `empty state shows six instant quick actions and routes each tap`() {
+    var addTasks = 0
+    var startFocus = 0
+    var habits = 0
+    var countdowns = 0
+    val modes = mutableListOf<AssistantMode>()
+    setScreen(AssistantUiState()) {
+      AssistantScreenContent(
+        state = it,
+        onQuickAddTask = { addTasks += 1 },
+        onQuickStartFocus = { startFocus += 1 },
+        onQuickAction = { mode -> modes += mode },
+        onPulseHabitsClick = { habits += 1 },
+        onPulseCountdownsClick = { countdowns += 1 }
+      )
+    }
+
+    composeRule.onNodeWithTag("assistant_quick_actions").assertIsDisplayed()
+    composeRule.onNodeWithTag("quick_action_add_task").performClick()
+    composeRule.onNodeWithTag("quick_action_start_focus").performClick()
+    composeRule.onNodeWithTag("quick_action_plan_day").performClick()
+    composeRule.onNodeWithTag("quick_action_brain_dump").performClick()
+    composeRule.onNodeWithTag("quick_action_habits").performClick()
+    composeRule.onNodeWithTag("quick_action_countdown").performClick()
+
+    assertEquals(1, addTasks)
+    assertEquals(1, startFocus)
+    assertEquals(listOf(AssistantMode.PLAN_DAY, AssistantMode.BRAIN_DUMP), modes)
+    assertEquals(1, habits)
+    assertEquals(1, countdowns)
   }
 
   // ── Test 2: workspace pulse ──────────────────────────────────────────────

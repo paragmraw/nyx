@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Notes
+import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Today
@@ -798,112 +801,146 @@ private fun MemoryRow(memory: AssistantMemoryItem, onDelete: () -> Unit) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Empty state
+// Quick actions empty state
 // ─────────────────────────────────────────────────────────────────────────────
 
-private data class StarterCommand(
+private data class QuickActionItem(
   val tag: String,
   val label: String,
   val hint: String,
   val icon: ImageVector,
-  val mode: AssistantMode
-)
-
-private val starterCommands = listOf(
-  StarterCommand("starter_focus", "Start 25m Focus", "Pick the best task and go", Icons.Rounded.Timer, AssistantMode.FOCUS_SPRINT),
-  StarterCommand("starter_audit", "Audit Backlog", "Clear overdue and stale tasks", Icons.Rounded.Inventory2, AssistantMode.BACKLOG_AUDIT),
-  StarterCommand("starter_habits", "Check Habits", "Streaks and today's check-ins", Icons.Rounded.LocalFireDepartment, AssistantMode.HABIT_COACH),
-  StarterCommand("starter_review", "Weekly Review", "Look back, plan the week", Icons.Rounded.Today, AssistantMode.WEEKLY_REVIEW)
+  val onClick: () -> Unit
 )
 
 @Composable
-fun CommandCenterEmptyState(
-  onQuickCommand: (AssistantMode) -> Unit,
+fun QuickActionsEmptyState(
+  liveFocusRunning: Boolean,
+  onQuickAddTask: () -> Unit,
+  onQuickStartFocus: () -> Unit,
+  onQuickAction: (AssistantMode) -> Unit,
+  onOpenHabits: () -> Unit,
+  onOpenCountdowns: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val items = listOf(
+    QuickActionItem(
+      tag = "quick_action_add_task",
+      label = "Add task",
+      hint = "Capture to your list",
+      icon = Icons.Rounded.AddTask,
+      onClick = onQuickAddTask
+    ),
+    QuickActionItem(
+      tag = "quick_action_start_focus",
+      label = if (liveFocusRunning) "Pause focus" else "25m focus",
+      hint = if (liveFocusRunning) "Control live timer" else "Start a sprint now",
+      icon = if (liveFocusRunning) Icons.Rounded.Pause else Icons.Rounded.Timer,
+      onClick = onQuickStartFocus
+    ),
+    QuickActionItem(
+      tag = "quick_action_plan_day",
+      label = "Plan my day",
+      hint = "Prioritize what matters",
+      icon = Icons.Rounded.Schedule,
+      onClick = { onQuickAction(AssistantMode.PLAN_DAY) }
+    ),
+    QuickActionItem(
+      tag = "quick_action_brain_dump",
+      label = "Brain dump",
+      hint = "Turn notes into tasks",
+      icon = Icons.AutoMirrored.Rounded.Notes,
+      onClick = { onQuickAction(AssistantMode.BRAIN_DUMP) }
+    ),
+    QuickActionItem(
+      tag = "quick_action_habits",
+      label = "Habits",
+      hint = "Check off today",
+      icon = Icons.Rounded.LocalFireDepartment,
+      onClick = onOpenHabits
+    ),
+    QuickActionItem(
+      tag = "quick_action_countdown",
+      label = "Countdowns",
+      hint = "Track key dates",
+      icon = Icons.Rounded.HourglassTop,
+      onClick = onOpenCountdowns
+    )
+  )
+
   Column(
     modifier = modifier
       .fillMaxWidth()
-      .testTag("assistant_command_center"),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+      .testTag("assistant_quick_actions"),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
   ) {
-    Surface(
-      shape = MaterialTheme.shapes.medium,
-      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-      ) {
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-          contentAlignment = Alignment.Center
-        ) {
-          Icon(
-            Icons.Rounded.AutoAwesome,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary
-          )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Text(
-            text = "Meet Nyx AI",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
-          )
-          Text(
-            text = "Your workspace control plane. Ask in plain language or type / for commands. " +
-              "Nothing changes until you approve it.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-          )
-        }
-      }
-    }
+    Text(
+      text = "Quick actions",
+      style = MaterialTheme.typography.titleSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(horizontal = 2.dp)
+    )
 
-    starterCommands.chunked(2).forEach { rowItems ->
+    items.chunked(2).forEach { rowItems ->
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        rowItems.forEach { starter ->
+        rowItems.forEach { item ->
           Surface(
-            onClick = { onQuickCommand(starter.mode) },
+            onClick = item.onClick,
             modifier = Modifier
               .weight(1f)
-              .testTag(starter.tag),
+              .testTag(item.tag),
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
           ) {
-            Column(
-              modifier = Modifier.padding(12.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-              Icon(
-                starter.icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-              )
-              Text(starter.label, style = MaterialTheme.typography.titleSmall)
-              Text(
-                text = starter.hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(CircleShape)
+                  .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+              ) {
+                Icon(
+                  imageVector = item.icon,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp)
+                )
+              }
+              Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                  text = item.label,
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                  text = item.hint,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
             }
           }
         }
         if (rowItems.size == 1) Spacer(Modifier.weight(1f))
       }
     }
+
+    Text(
+      text = "Ask anything below or type / for commands.",
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+    )
   }
 }
