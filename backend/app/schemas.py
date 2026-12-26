@@ -383,6 +383,44 @@ ControlActionType = Literal[
 ]
 ProposalStatus = Literal["pending_review", "committed", "rejected"]
 TaskPriorityLiteral = Literal["NONE", "LOW", "MEDIUM", "HIGH"]
+ArtifactType = Literal[
+    "metric_grid",
+    "timeline",
+    "checklist",
+    "callout",
+    "key_value",
+    "table",
+]
+ArtifactTone = Literal[
+    "neutral",
+    "accent",
+    "positive",
+    "warning",
+    "danger",
+    "info",
+]
+
+
+class AssistantArtifactItem(ApiModel):
+    label: str = Field(min_length=1, max_length=120)
+    value: str = Field(default="", max_length=120)
+    subtitle: str = Field(default="", max_length=200)
+    badge: str = Field(default="", max_length=40)
+    checked: bool = False
+    tone: ArtifactTone = "neutral"
+    is_highlighted: bool = False
+
+
+class AssistantArtifact(ApiModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: ArtifactType
+    title: str = Field(min_length=1, max_length=120)
+    subtitle: str = Field(default="", max_length=200)
+    tone: ArtifactTone = "neutral"
+    body: str = Field(default="", max_length=1000)
+    items: list[AssistantArtifactItem] = Field(default_factory=list, max_length=12)
+    headers: list[str] = Field(default_factory=list, max_length=6)
+    rows: list[list[str]] = Field(default_factory=list, max_length=10)
 
 
 class AssistantControlAction(ApiModel):
@@ -432,6 +470,7 @@ class AssistantMessageResponse(ApiModel):
     role: Literal["user", "assistant"]
     content: str
     proposal_id: str | None
+    artifacts: list[AssistantArtifact] = Field(default_factory=list)
     created_at: datetime
 
 

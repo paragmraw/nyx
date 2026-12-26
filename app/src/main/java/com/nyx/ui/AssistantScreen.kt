@@ -38,8 +38,10 @@ import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -70,16 +72,21 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyx.assistant.AssistantNavigationTarget
@@ -686,28 +693,68 @@ private fun ChatMessageItem(
         modifier = Modifier.widthIn(max = 620.dp),
         contentPadding = PaddingValues(14.dp)
       ) {
+        val clipboardManager = LocalClipboardManager.current
+        var copied by remember(message.id) { mutableStateOf(false) }
+
+        LaunchedEffect(copied) {
+          if (copied) {
+            delay(1500)
+            copied = false
+          }
+        }
+
         Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
         ) {
-          Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp)
-          )
-          Text(
-            text = "Nyx AI",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.primary
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoAwesome,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp)
+            )
+            Text(
+              text = "Nyx AI",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.primary
+            )
+          }
+
+          IconButton(
+            onClick = {
+              clipboardManager.setText(AnnotatedString(message.content))
+              copied = true
+            },
+            modifier = Modifier
+              .size(28.dp)
+              .testTag("assistant_copy_${message.id}")
+          ) {
+            Icon(
+              imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+              contentDescription = "Copy response",
+              tint = if (copied) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              modifier = Modifier.size(15.dp)
+            )
+          }
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-          text = message.content,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface
+        AssistantMarkdownContent(
+          markdown = message.content,
+          textColor = MaterialTheme.colorScheme.onSurface
         )
+        if (message.artifacts.isNotEmpty()) {
+          Spacer(Modifier.height(10.dp))
+          AssistantArtifactList(artifacts = message.artifacts)
+        }
         if (message.toolsUsed.isNotEmpty()) {
           Spacer(Modifier.height(8.dp))
           ToolActivityRow(toolsUsed = message.toolsUsed)

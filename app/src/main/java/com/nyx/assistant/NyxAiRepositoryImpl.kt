@@ -5,6 +5,10 @@ import com.nyx.core.domain.engine.FreeSlotCalculator
 import com.nyx.core.domain.model.ActionExecutionStatus
 import com.nyx.core.domain.model.AppThemeMode
 import com.nyx.core.domain.model.AssistantActionType
+import com.nyx.core.domain.model.AssistantArtifact
+import com.nyx.core.domain.model.AssistantArtifactItem
+import com.nyx.core.domain.model.AssistantArtifactTone
+import com.nyx.core.domain.model.AssistantArtifactType
 import com.nyx.core.domain.model.AssistantConnectionMode
 import com.nyx.core.domain.model.AssistantControlAction
 import com.nyx.core.domain.model.AssistantMemoryItem
@@ -628,6 +632,7 @@ class NyxAiRepositoryImpl(
       proposalId = offlineReply.proposal?.id,
       actions = offlineReply.actions,
       toolsUsed = offlineReply.toolsUsed,
+      artifacts = offlineReply.artifacts.take(NyxAiResponseParser.MAX_ARTIFACTS),
       createdAtMillis = timestamp + 1
     )
     val updatedProposals = if (offlineReply.proposal != null) {
@@ -655,7 +660,8 @@ class NyxAiRepositoryImpl(
     val text: String,
     val proposal: AssistantProposal? = null,
     val actions: List<AssistantControlAction> = emptyList(),
-    val toolsUsed: List<String> = emptyList()
+    val toolsUsed: List<String> = emptyList(),
+    val artifacts: List<AssistantArtifact> = emptyList()
   )
 
   private suspend fun buildOfflineResponse(
@@ -1028,6 +1034,7 @@ class NyxAiRepositoryImpl(
       )
     }
 
+    val artifacts = mutableListOf<AssistantArtifact>()
     val reply = buildString {
       append(schedule.trimEnd())
       calendarRepository?.let { calRepo ->
@@ -1040,6 +1047,67 @@ class NyxAiRepositoryImpl(
         if (events.isNotEmpty() || (dedup?.suppressedCount ?: 0) > 0) {
           val conflicts = FreeSlotCalculator.detectConflicts(events)
           val freeSlots = FreeSlotCalculator.findFreeSlots(dayStart, events, todayTasks)
+          val timelineEntries = buildList {
+            events.forEach { merged ->
+              val ev = merged.primary
+              val timeText = if (ev.isAllDay) {
+                "All day"
+              } else {
+                "${formatLocalTime(ev.startMillis)}–${formatLocalTime(ev.endMillis)}"
+              }
+              val providers = merged.sources
+                .map { shortProviderLabel(it.providerType) }
+                .distinct()
+                .joinToString("+")
+              val hasOverlap = conflicts.any {
+                it.eventA.primary.id == ev.id || it.eventB.primary.id == ev.id
+              }
+              add(
+                ev.startMillis to AssistantArtifactItem(
+                  label = ev.title.take(120),
+                  value = timeText,
+                  subtitle = listOf(ev.category.displayName, providers)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" • ")
+                    .take(200),
+                  badge = if (hasOverlap) "Overlap" else providers.take(40),
+                  tone = if (hasOverlap) AssistantArtifactTone.WARNING else AssistantArtifactTone.ACCENT,
+                  isHighlighted = hasOverlap
+                )
+              )
+            }
+            freeSlots.forEach { slot ->
+              add(
+                slot.startMillis to AssistantArtifactItem(
+                  label = "Open focus window",
+                  value = "${formatLocalTime(slot.startMillis)}–${formatLocalTime(slot.endMillis)}",
+                  subtitle = "Unscheduled block for deep work",
+                  badge = "${slot.durationMinutes}m",
+                  tone = AssistantArtifactTone.POSITIVE
+                )
+              )
+            }
+          }.sortedBy { it.first }
+            .map { it.second }
+            .take(NyxAiResponseParser.MAX_ARTIFACT_ITEMS)
+
+          if (timelineEntries.isNotEmpty()) {
+            val suppressed = dedup?.suppressedCount ?: 0
+            artifacts.add(
+              AssistantArtifact(
+                id = "plan-day-timeline",
+                type = AssistantArtifactType.TIMELINE,
+                title = "Today's Timeline",
+                subtitle = buildString {
+                  append("${events.size} event(s), ${freeSlots.size} open window(s)")
+                  if (suppressed > 0) append(" • $suppressed dup merged")
+                }.take(200),
+                tone = AssistantArtifactTone.ACCENT,
+                items = timelineEntries
+              )
+            )
+          }
+
           append("\n\n**Calendar commitments today (${events.size})**")
           if ((dedup?.suppressedCount ?: 0) > 0) {
             append(" — ${dedup?.suppressedCount} duplicate(s) merged")
@@ -1048,6 +1116,17 @@ class NyxAiRepositoryImpl(
             append("\n• ${formatEventLine(merged)}")
           }
           if (conflicts.isNotEmpty()) {
+            artifacts.add(
+              AssistantArtifact(
+                id = "plan-day-conflicts",
+                type = AssistantArtifactType.CALLOUT,
+                title = "${conflicts.size} schedule overlap(s)",
+                tone = AssistantArtifactTone.WARNING,
+                body = conflicts.take(3).joinToString("; ") { c ->
+                  "${c.eventA.primary.title} ↔ ${c.eventB.primary.title} (${formatLocalTime(c.overlapStartMillis)}–${formatLocalTime(c.overlapEndMillis)})"
+                }.take(1000)
+              )
+            )
             append("\n\n⚠️ **${conflicts.size} schedule overlap(s)** detected today — run `/conflicts` for details.")
           }
           if (freeSlots.isNotEmpty()) {
@@ -1062,7 +1141,8 @@ class NyxAiRepositoryImpl(
     return OfflineReply(
       text = reply,
       actions = actions,
-      toolsUsed = listOf("list_active_tasks", "list_habits", "list_calendar_events", "focus_summary", "queue_control_action")
+      toolsUsed = listOf("list_active_tasks", "list_habits", "list_calendar_events", "focus_summary", "queue_control_action"),
+      artifacts = artifacts
     )
   }
 
@@ -1112,19 +1192,89 @@ class NyxAiRepositoryImpl(
       }
     }
 
+    val artifacts = buildList {
+      add(
+        AssistantArtifact(
+          id = "backlog-metrics",
+          type = AssistantArtifactType.METRIC_GRID,
+          title = "Backlog Health",
+          tone = when {
+            overdue.isNotEmpty() -> AssistantArtifactTone.DANGER
+            stale.isNotEmpty() -> AssistantArtifactTone.WARNING
+            else -> AssistantArtifactTone.POSITIVE
+          },
+          items = listOf(
+            AssistantArtifactItem(
+              label = "Active",
+              value = activeTasks.size.toString(),
+              tone = AssistantArtifactTone.NEUTRAL
+            ),
+            AssistantArtifactItem(
+              label = "Overdue",
+              value = overdue.size.toString(),
+              tone = if (overdue.isNotEmpty()) AssistantArtifactTone.DANGER else AssistantArtifactTone.POSITIVE,
+              isHighlighted = overdue.isNotEmpty()
+            ),
+            AssistantArtifactItem(
+              label = "Stale",
+              value = stale.size.toString(),
+              tone = if (stale.isNotEmpty()) AssistantArtifactTone.WARNING else AssistantArtifactTone.POSITIVE
+            )
+          )
+        )
+      )
+      val checklistItems = buildList {
+        overdue.forEach { task ->
+          add(
+            AssistantArtifactItem(
+              label = task.title.take(120),
+              subtitle = task.dueMillis?.let { "Due ${formatUtcDate(it)}" } ?: "Past due",
+              badge = "Overdue",
+              checked = false,
+              tone = AssistantArtifactTone.DANGER,
+              isHighlighted = true
+            )
+          )
+        }
+        stale.forEach { task ->
+          add(
+            AssistantArtifactItem(
+              label = task.title.take(120),
+              subtitle = "No due date • 7d+ old",
+              badge = "Stale",
+              checked = false,
+              tone = AssistantArtifactTone.WARNING
+            )
+          )
+        }
+      }.take(NyxAiResponseParser.MAX_ARTIFACT_ITEMS)
+      if (checklistItems.isNotEmpty()) {
+        add(
+          AssistantArtifact(
+            id = "backlog-items",
+            type = AssistantArtifactType.CHECKLIST,
+            title = "Needs Attention",
+            subtitle = "Top overdue & stale tasks",
+            tone = if (overdue.isNotEmpty()) AssistantArtifactTone.DANGER else AssistantArtifactTone.WARNING,
+            items = checklistItems
+          )
+        )
+      }
+    }
+
     val text = when {
       activeTasks.isEmpty() -> "Your backlog is completely clear. Zero overdue or stale tasks found."
       overdue.isEmpty() && stale.isEmpty() ->
-        "Backlog audit complete: ${activeTasks.size} active task(s), 0 overdue, 0 stale. Great hygiene!"
+        "Backlog audit complete: **${activeTasks.size}** active task(s), **0** overdue, **0** stale. Great hygiene!"
       else -> buildString {
         append("Backlog audit found **${activeTasks.size}** active task(s): ")
         append("**${overdue.size}** overdue and **${stale.size}** stale (no due date, 7+ days old).")
         if (overdue.isNotEmpty()) {
-          append("\n\nOverdue:")
+          append("\n\n**Overdue:**")
           overdue.take(5).forEach { append("\n• ${it.title}") }
         }
         if (stale.isNotEmpty()) {
-          append("\n\nStale:")
+          append("\n\n**Stale:**")
           stale.take(5).forEach { append("\n• ${it.title}") }
         }
         append("\n\nUse the action cards below to reschedule or prune items.")
@@ -1133,7 +1283,8 @@ class NyxAiRepositoryImpl(
     return OfflineReply(
       text = text,
       actions = actions,
-      toolsUsed = listOf("list_active_tasks", "queue_control_action")
+      toolsUsed = listOf("list_active_tasks", "queue_control_action"),
+      artifacts = artifacts
     )
   }
 
@@ -1159,7 +1310,16 @@ class NyxAiRepositoryImpl(
       return OfflineReply(
         text = "You don't have any active habits yet. Start small — try creating a single daily anchor habit below.",
         actions = actions,
-        toolsUsed = listOf("list_habits", "list_habit_logs", "queue_control_action")
+        toolsUsed = listOf("list_habits", "list_habit_logs", "queue_control_action"),
+        artifacts = listOf(
+          AssistantArtifact(
+            id = "habit-empty",
+            type = AssistantArtifactType.CALLOUT,
+            title = "Start with one anchor habit",
+            tone = AssistantArtifactTone.INFO,
+            body = "A 5-minute daily habit builds consistency faster than tracking five at once."
+          )
+        )
       )
     }
 
@@ -1174,13 +1334,59 @@ class NyxAiRepositoryImpl(
       )
     }
     val topHabit = habits.maxByOrNull { it.currentStreak }
+    val topStreak = topHabit?.currentStreak ?: 0
+    val artifacts = listOf(
+      AssistantArtifact(
+        id = "habit-metrics",
+        type = AssistantArtifactType.METRIC_GRID,
+        title = "Today's Habits",
+        tone = if (pending.isEmpty()) AssistantArtifactTone.POSITIVE else AssistantArtifactTone.ACCENT,
+        items = listOf(
+          AssistantArtifactItem(
+            label = "Done Today",
+            value = completedCount.toString(),
+            tone = AssistantArtifactTone.POSITIVE,
+            isHighlighted = completedCount > 0 && pending.isEmpty()
+          ),
+          AssistantArtifactItem(
+            label = "Pending",
+            value = pending.size.toString(),
+            tone = if (pending.isNotEmpty()) AssistantArtifactTone.WARNING else AssistantArtifactTone.POSITIVE
+          ),
+          AssistantArtifactItem(
+            label = "Top Streak",
+            value = "${topStreak}d",
+            subtitle = topHabit?.name?.take(40).orEmpty(),
+            tone = AssistantArtifactTone.ACCENT
+          )
+        )
+      ),
+      AssistantArtifact(
+        id = "habit-checklist",
+        type = AssistantArtifactType.CHECKLIST,
+        title = "Daily Check-In",
+        subtitle = "$completedCount of ${habits.size} completed",
+        tone = if (pending.isEmpty()) AssistantArtifactTone.POSITIVE else AssistantArtifactTone.NEUTRAL,
+        items = habits.take(NyxAiResponseParser.MAX_ARTIFACT_ITEMS).map { habit ->
+          val isDone = habit.id in completedIds
+          AssistantArtifactItem(
+            label = habit.name.take(120),
+            value = if (habit.currentStreak > 0) "${habit.currentStreak}d" else "",
+            subtitle = habit.section.name.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) },
+            badge = if (isDone) "Done" else "Pending",
+            checked = isDone,
+            tone = if (isDone) AssistantArtifactTone.POSITIVE else AssistantArtifactTone.NEUTRAL
+          )
+        }
+      )
+    )
     val text = buildString {
       append("Habit check-in: **$completedCount/${habits.size}** completed today.")
       if (topHabit != null && topHabit.currentStreak > 0) {
         append(" Top streak: **${topHabit.name}** (${topHabit.currentStreak} days).")
       }
       if (pending.isNotEmpty()) {
-        append("\n\nPending today:")
+        append("\n\n**Pending today:**")
         pending.take(5).forEach { append("\n• ${it.name} (${it.currentStreak}d streak)") }
         append("\n\nTap a card below to log it instantly.")
       } else {
@@ -1190,7 +1396,8 @@ class NyxAiRepositoryImpl(
     return OfflineReply(
       text = text,
       actions = actions,
-      toolsUsed = listOf("list_habits", "list_habit_logs", "queue_control_action")
+      toolsUsed = listOf("list_habits", "list_habit_logs", "queue_control_action"),
+      artifacts = artifacts
     )
   }
 
@@ -1257,6 +1464,7 @@ class NyxAiRepositoryImpl(
         "No active tasks queued — start an open **${requestedMinutes}-minute** focus sprint below."
       }
     }
+    var openWindowLabel: String? = null
     val calendarNote = calendarRepository?.let { calRepo ->
       val dayStart = FilterEvaluator.startOfDay(now)
       val dayEnd = FilterEvaluator.endOfDay(dayStart)
@@ -1267,6 +1475,9 @@ class NyxAiRepositoryImpl(
       val upcomingSlot = freeSlots.firstOrNull { it.endMillis > now && it.durationMinutes >= requestedMinutes }
         ?: freeSlots.firstOrNull()
       val conflicts = FreeSlotCalculator.detectConflicts(events)
+      if (upcomingSlot != null) {
+        openWindowLabel = "${formatLocalTime(upcomingSlot.startMillis)}–${formatLocalTime(upcomingSlot.endMillis)} (${upcomingSlot.durationMinutes}m)"
+      }
       buildString {
         if (upcomingSlot != null) {
           append("\n\nOpen window: **${formatLocalTime(upcomingSlot.startMillis)}–${formatLocalTime(upcomingSlot.endMillis)}** (${upcomingSlot.durationMinutes}m free).")
@@ -1276,10 +1487,83 @@ class NyxAiRepositoryImpl(
         }
       }.takeIf { it.isNotBlank() }
     }.orEmpty()
+    val sprintItems = buildList {
+      if (live != null && live.isRunning) {
+        add(
+          AssistantArtifactItem(
+            label = "Status",
+            value = if (live.isPaused) "Paused" else "Running",
+            tone = if (live.isPaused) AssistantArtifactTone.WARNING else AssistantArtifactTone.POSITIVE,
+            isHighlighted = true
+          )
+        )
+        add(
+          AssistantArtifactItem(
+            label = "Remaining",
+            value = "${live.remainingSeconds / 60}m",
+            tone = AssistantArtifactTone.ACCENT
+          )
+        )
+        if (live.linkedTaskTitle.isNotBlank()) {
+          add(
+            AssistantArtifactItem(
+              label = "Target Task",
+              value = live.linkedTaskTitle.take(120)
+            )
+          )
+        }
+      } else {
+        add(
+          AssistantArtifactItem(
+            label = "Target Task",
+            value = (topTask?.title ?: "Open focus").take(120),
+            tone = AssistantArtifactTone.ACCENT,
+            isHighlighted = topTask != null
+          )
+        )
+        add(
+          AssistantArtifactItem(
+            label = "Duration",
+            value = "${requestedMinutes}m",
+            tone = AssistantArtifactTone.NEUTRAL
+          )
+        )
+        add(
+          AssistantArtifactItem(
+            label = "Priority",
+            value = topTask?.priority?.displayName ?: "Open",
+            tone = when (topTask?.priority) {
+              TaskPriority.HIGH -> AssistantArtifactTone.DANGER
+              TaskPriority.MEDIUM -> AssistantArtifactTone.WARNING
+              TaskPriority.LOW -> AssistantArtifactTone.INFO
+              else -> AssistantArtifactTone.NEUTRAL
+            }
+          )
+        )
+      }
+      openWindowLabel?.let { window ->
+        add(
+          AssistantArtifactItem(
+            label = "Open Window",
+            value = window.take(120),
+            tone = AssistantArtifactTone.POSITIVE
+          )
+        )
+      }
+    }
     return OfflineReply(
       text = text + calendarNote,
       actions = actions,
-      toolsUsed = listOf("list_active_tasks", "list_calendar_events", "live_focus", "queue_control_action")
+      toolsUsed = listOf("list_active_tasks", "list_calendar_events", "live_focus", "queue_control_action"),
+      artifacts = listOf(
+        AssistantArtifact(
+          id = "focus-sprint-brief",
+          type = AssistantArtifactType.KEY_VALUE,
+          title = if (live != null && live.isRunning) "Active Focus Session" else "Sprint Brief",
+          tone = AssistantArtifactTone.ACCENT,
+          items = sprintItems
+        )
+      )
     )
   }
 
@@ -1325,18 +1609,78 @@ class NyxAiRepositoryImpl(
       null
     }
 
+    val nextCountdown = countdowns.minByOrNull { it.targetEpochMillis }
+    val artifacts = buildList {
+      add(
+        AssistantArtifact(
+          id = "weekly-review-metrics",
+          type = AssistantArtifactType.METRIC_GRID,
+          title = "Weekly Snapshot",
+          subtitle = "Last 7 days",
+          tone = AssistantArtifactTone.ACCENT,
+          items = listOf(
+            AssistantArtifactItem(
+              label = "Completed 7d",
+              value = completedWeek.size.toString(),
+              tone = if (completedWeek.isNotEmpty()) AssistantArtifactTone.POSITIVE else AssistantArtifactTone.NEUTRAL,
+              isHighlighted = completedWeek.isNotEmpty()
+            ),
+            AssistantArtifactItem(
+              label = "Active",
+              value = activeTasks.size.toString(),
+              tone = AssistantArtifactTone.NEUTRAL
+            ),
+            AssistantArtifactItem(
+              label = "Focus min",
+              value = "${focusMinutes}m",
+              tone = if (focusMinutes > 0) AssistantArtifactTone.ACCENT else AssistantArtifactTone.NEUTRAL
+            ),
+            AssistantArtifactItem(
+              label = "Habits",
+              value = habits.size.toString(),
+              tone = AssistantArtifactTone.INFO
+            )
+          )
+        )
+      )
+      if (nextCountdown != null) {
+        val daysLeft = ((nextCountdown.targetEpochMillis - now) / DAY_MILLIS).toInt()
+        add(
+          AssistantArtifact(
+            id = "weekly-review-countdown",
+            type = AssistantArtifactType.KEY_VALUE,
+            title = "Next Countdown",
+            tone = if (daysLeft <= 7) AssistantArtifactTone.WARNING else AssistantArtifactTone.INFO,
+            items = listOf(
+              AssistantArtifactItem(
+                label = "Event",
+                value = nextCountdown.title.take(120),
+                isHighlighted = true
+              ),
+              AssistantArtifactItem(
+                label = "Days Left",
+                value = "${daysLeft}d",
+                tone = if (daysLeft <= 7) AssistantArtifactTone.WARNING else AssistantArtifactTone.INFO
+              ),
+              AssistantArtifactItem(
+                label = "Target Date",
+                value = formatUtcDate(nextCountdown.targetEpochMillis)
+              )
+            )
+          )
+        )
+      }
+    }
+
     val text = buildString {
       append("**Weekly Review**")
       append("\n• Completed tasks (7d): **${completedWeek.size}**")
       append("\n• Active backlog: **${activeTasks.size}**")
       append("\n• Focus time (7d): **${focusMinutes}m**")
       append("\n• Active habits: **${habits.size}**")
-      if (countdowns.isNotEmpty()) {
-        val next = countdowns.minByOrNull { it.targetEpochMillis }
-        if (next != null) {
-          val daysLeft = ((next.targetEpochMillis - now) / DAY_MILLIS).toInt()
-          append("\n• Next countdown: **${next.title}** (${daysLeft}d)")
-        }
+      if (nextCountdown != null) {
+        val daysLeft = ((nextCountdown.targetEpochMillis - now) / DAY_MILLIS).toInt()
+        append("\n• Next countdown: **${nextCountdown.title}** (${daysLeft}d)")
       }
       if (proposal != null) {
         append("\n\nI staged a review proposal for your top next-week priorities below.")
@@ -1353,7 +1697,8 @@ class NyxAiRepositoryImpl(
           payload = mapOf("destination" to "analytics")
         )
       ),
-      toolsUsed = listOf("list_active_tasks", "list_habits", "focus_summary", "list_countdowns")
+      toolsUsed = listOf("list_active_tasks", "list_habits", "focus_summary", "list_countdowns"),
+      artifacts = artifacts
     )
   }
 
@@ -1524,10 +1869,81 @@ class NyxAiRepositoryImpl(
         description = "Refresh Google & Outlook events and re-run deduplication."
       )
     )
+    val scheduleItems = buildList {
+      todayEvents.forEach { merged ->
+        val ev = merged.primary
+        val timeText = if (ev.isAllDay) {
+          "All day"
+        } else {
+          "${formatLocalTime(ev.startMillis)}–${formatLocalTime(ev.endMillis)}"
+        }
+        val providers = merged.sources
+          .map { shortProviderLabel(it.providerType) }
+          .distinct()
+          .joinToString("+")
+        add(
+          ev.startMillis to AssistantArtifactItem(
+            label = ev.title.take(120),
+            value = timeText,
+            subtitle = listOf(ev.category.displayName, providers)
+              .filter { it.isNotBlank() }
+              .joinToString(" • ")
+              .take(200),
+            badge = "Event",
+            tone = AssistantArtifactTone.ACCENT
+          )
+        )
+      }
+      todayTasks.forEach { task ->
+        val sortKey = task.startMillis ?: task.dueMillis ?: todayEnd
+        add(
+          sortKey to AssistantArtifactItem(
+            label = task.title.take(120),
+            value = task.startMillis?.let(::formatLocalTime) ?: "Task",
+            subtitle = task.priority.displayName,
+            badge = "Task",
+            tone = AssistantArtifactTone.INFO
+          )
+        )
+      }
+    }.sortedBy { it.first }
+      .map { it.second }
+      .take(NyxAiResponseParser.MAX_ARTIFACT_ITEMS)
+
+    val artifacts = if (scheduleItems.isNotEmpty()) {
+      listOf(
+        AssistantArtifact(
+          id = "calendar-today-timeline",
+          type = AssistantArtifactType.TIMELINE,
+          title = "Today's Agenda",
+          subtitle = buildString {
+            append("${todayEvents.size} event(s), ${todayTasks.size} task(s)")
+            if (tomorrowEvents.isNotEmpty() || tomorrowTasks.isNotEmpty()) {
+              append(" • Tomorrow: ${tomorrowEvents.size}e/${tomorrowTasks.size}t")
+            }
+            if (suppressed > 0) append(" • $suppressed dup merged")
+          }.take(200),
+          tone = AssistantArtifactTone.ACCENT,
+          items = scheduleItems
+        )
+      )
+    } else {
+      listOf(
+        AssistantArtifact(
+          id = "calendar-today-open",
+          type = AssistantArtifactType.CALLOUT,
+          title = "Clear Schedule Today",
+          tone = AssistantArtifactTone.POSITIVE,
+          body = "No events or scheduled tasks today. Tomorrow has ${tomorrowEvents.size} event(s) and ${tomorrowTasks.size} task(s)."
+        )
+      )
+    }
+
     return OfflineReply(
       text = text,
       actions = actions,
-      toolsUsed = listOf("list_calendar_events", "list_active_tasks", "queue_control_action")
+      toolsUsed = listOf("list_calendar_events", "list_active_tasks", "queue_control_action"),
+      artifacts = artifacts
     )
   }
 
@@ -1576,10 +1992,42 @@ class NyxAiRepositoryImpl(
         )
       )
     }
+    val artifacts = if (freeSlots.isEmpty()) {
+      listOf(
+        AssistantArtifact(
+          id = "free-slots-none",
+          type = AssistantArtifactType.CALLOUT,
+          title = "No Open Windows Left",
+          tone = AssistantArtifactTone.INFO,
+          body = "No unscheduled blocks of 30m+ remain between 08:00 and 20:00 today."
+        )
+      )
+    } else {
+      listOf(
+        AssistantArtifact(
+          id = "free-slots-timeline",
+          type = AssistantArtifactType.TIMELINE,
+          title = "Open Focus Windows",
+          subtitle = "${totalFreeMinutes}m total across ${freeSlots.size} window(s)",
+          tone = AssistantArtifactTone.POSITIVE,
+          items = freeSlots.take(NyxAiResponseParser.MAX_ARTIFACT_ITEMS).map { slot ->
+            AssistantArtifactItem(
+              label = if (slot == bestSlot) "Best focus block" else "Open window",
+              value = "${formatLocalTime(slot.startMillis)}–${formatLocalTime(slot.endMillis)}",
+              badge = "${slot.durationMinutes}m",
+              tone = AssistantArtifactTone.POSITIVE,
+              isHighlighted = slot == bestSlot
+            )
+          }
+        )
+      )
+    }
+
     return OfflineReply(
       text = text,
       actions = actions,
-      toolsUsed = listOf("list_calendar_events", "list_active_tasks", "find_free_slots", "queue_control_action")
+      toolsUsed = listOf("list_calendar_events", "list_active_tasks", "find_free_slots", "queue_control_action"),
+      artifacts = artifacts
     )
   }
 
@@ -1621,6 +2069,47 @@ class NyxAiRepositoryImpl(
       }
     }
 
+    val artifacts = buildList {
+      val suppressedCount = dedup?.suppressedCount ?: dupGroups.size
+      add(
+        AssistantArtifact(
+          id = "conflicts-summary",
+          type = AssistantArtifactType.CALLOUT,
+          title = if (conflicts.isEmpty()) "No Schedule Conflicts" else "${conflicts.size} Conflict(s) Found",
+          tone = if (conflicts.isEmpty()) AssistantArtifactTone.POSITIVE else AssistantArtifactTone.WARNING,
+          body = buildString {
+            if (conflicts.isEmpty()) {
+              append("Zero overlapping busy events today.")
+            } else {
+              append("Review overlapping blocks below to reschedule or decline duplicates.")
+            }
+            if (dupGroups.isNotEmpty()) {
+              append(" $suppressedCount duplicate event(s) were automatically merged across calendars.")
+            }
+          }.take(1000)
+        )
+      )
+      if (conflicts.isNotEmpty()) {
+        add(
+          AssistantArtifact(
+            id = "conflicts-timeline",
+            type = AssistantArtifactType.TIMELINE,
+            title = "Overlapping Windows",
+            tone = AssistantArtifactTone.WARNING,
+            items = conflicts.take(NyxAiResponseParser.MAX_ARTIFACT_ITEMS).map { c ->
+              AssistantArtifactItem(
+                label = "${c.eventA.primary.title} ↔ ${c.eventB.primary.title}".take(120),
+                value = "${formatLocalTime(c.overlapStartMillis)}–${formatLocalTime(c.overlapEndMillis)}",
+                badge = "Overlap",
+                tone = AssistantArtifactTone.WARNING,
+                isHighlighted = true
+              )
+            }
+          )
+        )
+      }
+    }
+
     return OfflineReply(
       text = text,
       actions = listOf(
@@ -1631,7 +2120,8 @@ class NyxAiRepositoryImpl(
           payload = mapOf("destination" to "calendar")
         )
       ),
-      toolsUsed = listOf("list_calendar_events", "detect_conflicts")
+      toolsUsed = listOf("list_calendar_events", "detect_conflicts"),
+      artifacts = artifacts
     )
   }
 
@@ -2112,6 +2602,7 @@ class NyxAiRepositoryImpl(
       role = if (role.equals("user", ignoreCase = true)) AssistantRole.USER else AssistantRole.ASSISTANT,
       content = content,
       proposalId = proposalId,
+      artifacts = NyxAiResponseParser.normalizeArtifacts(artifacts),
       createdAtMillis = parseIsoTimestampMillis(createdAt) ?: System.currentTimeMillis()
     )
 

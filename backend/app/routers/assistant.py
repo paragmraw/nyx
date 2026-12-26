@@ -226,7 +226,13 @@ async def send_message(
 
     ollama = request.app.state.ollama_client
     try:
-        reply_text, parsed_proposal, tools_used, queued_actions = await run_nyx_ai_agent_loop(
+        (
+            reply_text,
+            parsed_proposal,
+            tools_used,
+            queued_actions,
+            artifacts,
+        ) = await run_nyx_ai_agent_loop(
             session,
             ollama,
             user_id=principal.user_id,
@@ -279,6 +285,7 @@ async def send_message(
             role="assistant",
             content=reply_text,
             proposal_id=proposal_row.id if proposal_row is not None else None,
+            artifacts=artifacts,
             created_at=utc_now(),
         )
         session.add(assistant_msg)
@@ -309,6 +316,7 @@ async def send_message(
             "mode": body.mode,
             "has_proposal": parsed_proposal is not None,
             "action_count": len(queued_actions),
+            "artifact_count": len(artifacts),
             "tools_used": tools_used,
         },
     )

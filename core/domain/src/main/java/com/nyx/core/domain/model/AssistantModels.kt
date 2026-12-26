@@ -87,6 +87,50 @@ enum class AssistantConnectionMode {
 }
 
 @Serializable
+enum class AssistantArtifactType {
+  METRIC_GRID,
+  TIMELINE,
+  CHECKLIST,
+  CALLOUT,
+  KEY_VALUE,
+  TABLE
+}
+
+@Serializable
+enum class AssistantArtifactTone {
+  NEUTRAL,
+  ACCENT,
+  POSITIVE,
+  WARNING,
+  DANGER,
+  INFO
+}
+
+@Serializable
+data class AssistantArtifactItem(
+  val label: String,
+  val value: String = "",
+  val subtitle: String = "",
+  val badge: String = "",
+  val checked: Boolean = false,
+  val tone: AssistantArtifactTone = AssistantArtifactTone.NEUTRAL,
+  val isHighlighted: Boolean = false
+)
+
+@Serializable
+data class AssistantArtifact(
+  val id: String,
+  val type: AssistantArtifactType,
+  val title: String,
+  val subtitle: String = "",
+  val tone: AssistantArtifactTone = AssistantArtifactTone.NEUTRAL,
+  val body: String = "",
+  val items: List<AssistantArtifactItem> = emptyList(),
+  val headers: List<String> = emptyList(),
+  val rows: List<List<String>> = emptyList()
+)
+
+@Serializable
 data class ProposedTaskDraft(
   val tempId: String,
   val parentTempId: String? = null,
@@ -121,6 +165,7 @@ data class AssistantMessage(
   val proposalId: String? = null,
   val actions: List<AssistantControlAction> = emptyList(),
   val toolsUsed: List<String> = emptyList(),
+  val artifacts: List<AssistantArtifact> = emptyList(),
   val createdAtMillis: Long = System.currentTimeMillis()
 )
 

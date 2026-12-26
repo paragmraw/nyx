@@ -89,6 +89,80 @@ class KtorAssistantApiTest {
   }
 
   @Test
+  fun `sendMessage deserializes camelCase assistant message artifacts`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals(HttpMethod.Post, request.method)
+      jsonResponse(
+        """
+        {
+          "userMessage": {
+            "id": "m1",
+            "sessionId": "sess-1",
+            "role": "user",
+            "content": "Review my week"
+          },
+          "assistantMessage": {
+            "id": "m2",
+            "sessionId": "sess-1",
+            "role": "assistant",
+            "content": "Here is your weekly snapshot.",
+            "artifacts": [
+              {
+                "id": "art-1",
+                "type": "metric_grid",
+                "title": "Weekly Metrics",
+                "subtitle": "Last 7 days",
+                "tone": "accent",
+                "items": [
+                  {
+                    "label": "Completed",
+                    "value": "12",
+                    "subtitle": "Tasks finished",
+                    "badge": "+20%",
+                    "checked": false,
+                    "tone": "positive",
+                    "isHighlighted": true
+                  }
+                ]
+              },
+              {
+                "id": "art-2",
+                "type": "table",
+                "title": "Focus Breakdown",
+                "headers": ["Day", "Minutes"],
+                "rows": [["Mon", "90"], ["Tue", "45"]]
+              }
+            ]
+          },
+          "proposal": null,
+          "actions": [],
+          "toolsUsed": ["focus_summary"]
+        }
+        """.trimIndent()
+      )
+    }
+
+    val response = api(engine).sendMessage(
+      "sess-1",
+      SendMessageRequestDto(content = "Review my week", mode = "weekly_review")
+    )
+
+    val artifacts = response.assistantMessage.artifacts
+    assertEquals(2, artifacts.size)
+    assertEquals("art-1", artifacts[0].id)
+    assertEquals("metric_grid", artifacts[0].type)
+    assertEquals("accent", artifacts[0].tone)
+    assertEquals(1, artifacts[0].items.size)
+    assertTrue(artifacts[0].items[0].isHighlighted)
+    assertEquals("positive", artifacts[0].items[0].tone)
+    assertEquals("+20%", artifacts[0].items[0].badge)
+
+    assertEquals("table", artifacts[1].type)
+    assertEquals(listOf("Day", "Minutes"), artifacts[1].headers)
+    assertEquals(listOf(listOf("Mon", "90"), listOf("Tue", "45")), artifacts[1].rows)
+  }
+
+  @Test
   fun `memory CRUD calls expected endpoints`() = runTest {
     val calls = mutableListOf<String>()
     val engine = MockEngine { request ->

@@ -8,7 +8,8 @@ import httpx
 import pytest
 from httpx import AsyncClient
 
-from app.services.nyx_ai_agent import parse_nyx_ai_response
+from app.services.nyx_ai_agent import _parse_nyx_ai_response_full, parse_nyx_ai_response
+from app.services.nyx_ai_skills import SKILLS
 from app.services.ollama_client import (
     OllamaChatTurn,
     OllamaClient,
@@ -1191,3 +1192,298 @@ async def test_inline_json_fallback_actions_parsing(app, client: AsyncClient) ->
     assert actions[0]["payload"] == {"habitName": "Meditation", "value": "1"}
     assert actions[1]["type"] == "DELETE_TASK"
     assert actions[1]["requiresConfirmation"] is True
+
+
+def test_alembic_0008_assistant_message_artifacts_chain() -> None:
+    versions_dir = Path(__file__).resolve().parent.parent / "alembic" / "versions"
+    migration_path = versions_dir / "0008_assistant_message_artifacts.py"
+    spec = importlib.util.spec_from_file_location(
+        "0008_assistant_message_artifacts", migration_path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.revision == "0008_assistant_message_artifacts"
+    assert module.down_revision == "0007_calendar_sync"
+
+
+def test_skills_include_artifact_guidance() -> None:
+    expected_hints = {
+        "general_planning": "create_chat_artifact",
+        "daily_timeblock": "timeline",
+        "project_wbs": "checklist",
+        "brain_dump_triage": "checklist",
+        "backlog_prune": "metric_grid",
+        "habit_coach": "metric_grid",
+        "focus_sprint": "key_value",
+        "weekly_review": "metric_grid",
+    }
+    for skill_name, hint in expected_hints.items():
+        assert skill_name in SKILLS
+        assert hint in SKILLS[skill_name].rubric
+
+
+def test_parse_inline_artifacts_caps_degradation_and_sanitization() -> None:
+    many_items = [
+        {
+            "label": f"Item {i}" + ("!" * 150),
+            "value": i,
+            "subtitle": "s" * 250,
+            "badge": "b" * 60,
+            "checked": "true" if i % 2 == 0 else False,
+            "tone": "sparkly" if i == 0 else "positive",
+            "isHighlighted": i == 0,
+        }
+        for i in range(15)
+    ]
+    payload = {
+        "reply": "Here is your compact dashboard.",
+        "proposal": None,
+        "artifacts": [
+            {
+                "id": "dup-id",
+                "type": "metric_grid",
+                "title": "T" * 150,
+                "subtitle": "U" * 250,
+                "tone": "unknown_tone",
+                "items": many_items,
+            },
+            {
+                "id": "dup-id",
+                "type": "unknown_widget",
+                "title": "Degraded with items",
+                "items": [{"label": "Mode", "value": "Deep", "is_highlighted": True}],
+            },
+            {
+                "type": "unknown_empty",
+                "title": "Should be skipped",
+            },
+            {
+                "type": "table",
+                "title": "Weekly Table",
+                "headers": [f"Col{i}" for i in range(8)],
+                "rows": [[f"r{r}c{c}" for c in range(8)] for r in range(12)],
+            },
+            {
+                "type": "callout",
+                "title": "Conflict Alert",
+                "body": "B" * 1200,
+                "tone": "warning",
+            },
+            {
+                "type": "checklist",
+                "title": "Fifth artifact capped out",
+                "items": [{"label": "Skipped", "checked": False}],
+            },
+        ],
+    }
+
+    reply, proposal, actions, artifacts = _parse_nyx_ai_response_full(
+        f"<think>internal</think>\n```json\n{json.dumps(payload)}\n```"
+    )
+    assert reply == "Here is your compact dashboard."
+    assert proposal is None
+    assert actions == []
+    # 1 skipped (unknown_empty), 1 capped out (fifth valid artifact) -> 4 max.
+    assert len(artifacts) == 4
+
+    # Duplicate IDs deduplicated cleanly.
+    assert len({a["id"] for a in artifacts}) == 4
+
+    # Metric grid caps & sanitization.
+    metric = artifacts[0]
+    assert metric["type"] == "metric_grid"
+    assert len(metric["title"]) == 120
+    assert len(metric["subtitle"]) == 200
+    assert metric["tone"] == "neutral"
+    assert len(metric["items"]) == 12
+    assert len(metric["items"][0]["label"]) == 120
+    assert metric["items"][0]["value"] == "0"
+    assert len(metric["items"][0]["subtitle"]) == 200
+    assert len(metric["items"][0]["badge"]) == 40
+    assert metric["items"][0]["checked"] is True
+    assert metric["items"][0]["tone"] == "neutral"
+    assert metric["items"][0]["is_highlighted"] is True
+    assert metric["items"][1]["tone"] == "positive"
+    assert metric["items"][1]["checked"] is False
+
+    # Unknown type with items degrades to key_value and honors snake_case is_highlighted.
+    degraded = artifacts[1]
+    assert degraded["type"] == "key_value"
+    assert degraded["items"][0]["is_highlighted"] is True
+
+    # Table caps headers at 6 and rows at 10 (and truncates cell width).
+    table = artifacts[2]
+    assert table["type"] == "table"
+    assert len(table["headers"]) == 6
+    assert len(table["rows"]) == 10
+    assert all(len(row) == 6 for row in table["rows"])
+
+    # Callout caps body at 1000 chars and preserves valid tone.
+    callout = artifacts[3]
+    assert callout["type"] == "callout"
+    assert callout["tone"] == "warning"
+    assert len(callout["body"]) == 1000
+
+
+@pytest.mark.asyncio
+async def test_create_chat_artifact_tool_and_session_persistence(
+    app, client: AsyncClient
+) -> None:
+    tokens = await login(client, "artifact-user")
+    session_id = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+
+    fake = FakeOllamaClient(
+        turns=[
+            OllamaChatTurn(
+                content="",
+                tool_calls=[
+                    {
+                        "function": {
+                            "name": "create_chat_artifact",
+                            "arguments": {
+                                "id": "day-tl",
+                                "type": "timeline",
+                                "title": "Today's Schedule",
+                                "tone": "accent",
+                                "items": [
+                                    {
+                                        "label": "Deep work block",
+                                        "badge": "09:00–11:00",
+                                        "subtitle": "API migration",
+                                        "tone": "accent",
+                                        "isHighlighted": True,
+                                    }
+                                ],
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "create_chat_artifact",
+                            "arguments": {
+                                "type": "callout",
+                                "title": "Empty callout rejected",
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "create_chat_artifact",
+                            "arguments": {
+                                "id": "kpi-1",
+                                "type": "metric_grid",
+                                "title": "Backlog Metrics",
+                                "items": [{"label": "Overdue", "value": "3", "tone": "warning"}],
+                            },
+                        }
+                    },
+                ],
+            ),
+            OllamaChatTurn(
+                content=json.dumps(
+                    {
+                        "reply": "Here is your plan.",
+                        "proposal": None,
+                        "artifacts": [
+                            {
+                                "id": "day-tl",
+                                "type": "timeline",
+                                "title": "Duplicate skipped",
+                                "items": [{"label": "Other"}],
+                            },
+                            {
+                                "id": "chk-1",
+                                "type": "checklist",
+                                "title": "Prep Checks",
+                                "items": [{"label": "Close Slack", "checked": True}],
+                            },
+                        ],
+                    }
+                ),
+                tool_calls=[],
+            ),
+        ]
+    )
+    app.state.ollama_client = fake
+
+    send_resp = await client.post(
+        f"/v1/assistant/sessions/{session_id}/messages",
+        headers=bearer(tokens),
+        json={"content": "Timeblock my day", "mode": "plan_day"},
+    )
+    assert send_resp.status_code == 200, send_resp.text
+    body = send_resp.json()
+    assert body["toolsUsed"] == ["create_chat_artifact"] * 3
+    assert body["userMessage"]["artifacts"] == []
+
+    # Invalid tool call returned ok=false to the model.
+    tool_msgs = [m for m in fake.calls[1]["messages"] if m.get("role") == "tool"]
+    assert json.loads(tool_msgs[0]["content"])["ok"] is True
+    assert json.loads(tool_msgs[1]["content"])["ok"] is False
+    assert json.loads(tool_msgs[2]["content"])["ok"] is True
+
+    # Tool-emitted artifacts come first, duplicate inline id skipped, new inline merged.
+    msg_artifacts = body["assistantMessage"]["artifacts"]
+    assert len(msg_artifacts) == 3
+    assert [a["id"] for a in msg_artifacts] == ["day-tl", "kpi-1", "chk-1"]
+    assert msg_artifacts[0]["items"][0]["isHighlighted"] is True
+    assert msg_artifacts[0]["title"] == "Today's Schedule"
+    assert msg_artifacts[1]["items"][0]["value"] == "3"
+    assert msg_artifacts[2]["items"][0]["checked"] is True
+
+    # Reload via GET /v1/assistant/sessions/{session_id} and confirm persistence.
+    detail_resp = await client.get(
+        f"/v1/assistant/sessions/{session_id}",
+        headers=bearer(tokens),
+    )
+    assert detail_resp.status_code == 200, detail_resp.text
+    messages = detail_resp.json()["messages"]
+    assert len(messages) == 2
+    assert messages[0]["role"] == "user"
+    assert messages[0]["artifacts"] == []
+    assert messages[1]["role"] == "assistant"
+    assert messages[1]["artifacts"] == msg_artifacts
+
+
+@pytest.mark.asyncio
+async def test_create_chat_artifact_tool_cap_enforced(app, client: AsyncClient) -> None:
+    tokens = await login(client, "artifact-cap-user")
+    session_id = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+
+    tool_calls = [
+        {
+            "function": {
+                "name": "create_chat_artifact",
+                "arguments": {
+                    "type": "callout",
+                    "title": f"Note {i}",
+                    "body": f"Body {i}",
+                },
+            }
+        }
+        for i in range(5)
+    ]
+    fake = FakeOllamaClient(
+        turns=[
+            OllamaChatTurn(content="", tool_calls=tool_calls),
+            OllamaChatTurn(content="", tool_calls=[]),
+        ]
+    )
+    app.state.ollama_client = fake
+
+    resp = await client.post(
+        f"/v1/assistant/sessions/{session_id}/messages",
+        headers=bearer(tokens),
+        json={"content": "Show notes", "mode": "chat"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert len(body["assistantMessage"]["artifacts"]) == 4
+    assert "4 summary view(s)" in body["assistantMessage"]["content"]
+    tool_msgs = [m for m in fake.calls[1]["messages"] if m.get("role") == "tool"]
+    assert json.loads(tool_msgs[4]["content"])["ok"] is False

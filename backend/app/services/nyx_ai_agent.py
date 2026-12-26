@@ -24,6 +24,8 @@ from app.models import (
     uuid_string,
 )
 from app.schemas import (
+    AssistantArtifact,
+    AssistantArtifactItem,
     AssistantControlAction,
     AssistantMode,
     ProposedTaskItem,
@@ -72,6 +74,12 @@ _VALID_ACTION_TYPES = frozenset(
 _DESTRUCTIVE_ACTION_TYPES = frozenset(
     {"DELETE_TASK", "ARCHIVE_HABIT", "DELETE_COUNTDOWN"}
 )
+_VALID_ARTIFACT_TYPES = frozenset(
+    {"metric_grid", "timeline", "checklist", "callout", "key_value", "table"}
+)
+_VALID_ARTIFACT_TONES = frozenset(
+    {"neutral", "accent", "positive", "warning", "danger", "info"}
+)
 _DONE_STATUSES = frozenset({"COMPLETED", "ARCHIVED", "CANCELLED", "DONE"})
 
 _MAX_CONTEXT_TASKS = 60
@@ -82,6 +90,11 @@ _MAX_PROPOSED_ITEMS = 100
 _MAX_QUEUED_ACTIONS = 15
 _MAX_ACTION_PAYLOAD_KEYS = 20
 _MAX_ACTION_PAYLOAD_VALUE_LEN = 500
+_MAX_ARTIFACTS = 4
+_MAX_ARTIFACT_ITEMS = 12
+_MAX_ARTIFACT_HEADERS = 6
+_MAX_ARTIFACT_ROWS = 10
+_MAX_TABLE_CELL_LEN = 120
 _MAX_MEMORIES_PER_USER = 50
 _MAX_AGENT_STEPS = 5
 
@@ -141,10 +154,22 @@ IMPORTANT:
   real overlaps are reported as conflicts. Schedule tasks and focus sprints into open free windows.
 - Never claim tasks have already been saved or modified. Your proposals are staged for
   user review before anything is written to their workspace.
-- Keep `reply` concise and helpful (markdown allowed, no filler).
+- Formatting rules for `reply` (clean, scannable Markdown — no walls of text):
+  - Open with a concise 1-sentence lead takeaway.
+  - Use short `###` headings and crisp bullet points when covering multiple items.
+  - Use **bold** for key terms/priorities and `` `code` `` for times, durations, or commands.
+  - Keep paragraphs to 1–2 sentences and omit filler.
+- Optional compact inline `"artifacts"` (up to 4 per reply, max 12 items each):
+  - `metric_grid`: KPI tiles (`items` with `label`, `value`, optional `subtitle`, `badge`, `tone`).
+  - `timeline`: ordered time blocks (`items` with `label`, `value` or `badge` for time slot, `subtitle`, `isHighlighted`).
+  - `checklist`: scannable check items (`items` with `label`, `checked`, optional `subtitle`, `badge`, `tone`).
+  - `callout`: compact highlight box (`title`, `body` with inline markdown, `tone`).
+  - `key_value`: label/value pairs (`items` with `label`, `value`, optional `subtitle`, `badge`, `tone`).
+  - `table`: compact table (`headers` up to 6 cols, `rows` up to 10 rows).
+  - Allowed `tone` values: `"neutral"`, `"accent"`, `"positive"`, `"warning"`, `"danger"`, `"info"`.
 - Always respond with STRICT JSON matching this exact schema (no prose outside the JSON):
 {
-  "reply": "Short strategic response for the user.",
+  "reply": "Short strategic Markdown response for the user.",
   "proposal": {
     "title": "Concise plan title",
     "summary": "1-2 sentence overview of what will be created.",
@@ -161,9 +186,33 @@ IMPORTANT:
         "tags": []
       }
     ]
-  }
+  },
+  "artifacts": [
+    {
+      "id": "a1",
+      "type": "metric_grid|timeline|checklist|callout|key_value|table",
+      "title": "Compact card title",
+      "subtitle": "",
+      "tone": "neutral|accent|positive|warning|danger|info",
+      "body": "",
+      "items": [
+        {
+          "label": "Label",
+          "value": "Value",
+          "subtitle": "",
+          "badge": "",
+          "checked": false,
+          "tone": "neutral",
+          "isHighlighted": false
+        }
+      ],
+      "headers": [],
+      "rows": []
+    }
+  ]
 }
 Set `"proposal": null` when no new tasks are being proposed.
+Omit `"artifacts"` or set it to `[]` when plain Markdown is sufficient.
 Use unique short `tempId` values like "p1", "p2", "p3". Use `parentTempId` only to nest
 a subtask under another item's `tempId` in the same proposal. Avoid cycles.
 """
@@ -464,19 +513,170 @@ def _parse_control_actions(raw_actions: Any) -> list[dict[str, Any]]:
     return parsed
 
 
+def _normalize_artifact_tone(value: Any) -> str:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in _VALID_ARTIFACT_TONES:
+            return lowered
+    return "neutral"
+
+
+def _coerce_artifact_text(value: Any, max_len: int) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)[:max_len]
+    if isinstance(value, str):
+        return value.strip()[:max_len]
+    return ""
+
+
+def _parse_bool_flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    return value is True
+
+
+def _parse_artifact_item(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    label = _trim_str(raw.get("label"), 120)
+    if not label:
+        return None
+    value = _coerce_artifact_text(raw.get("value"), 120)
+    subtitle = _trim_str(raw.get("subtitle"), 200)
+    badge = _trim_str(raw.get("badge"), 40)
+    checked = _parse_bool_flag(raw.get("checked"))
+    tone = _normalize_artifact_tone(raw.get("tone"))
+    raw_highlighted = (
+        raw.get("isHighlighted")
+        if "isHighlighted" in raw
+        else raw.get("is_highlighted", False)
+    )
+    is_highlighted = _parse_bool_flag(raw_highlighted)
+
+    model = AssistantArtifactItem(
+        label=label,
+        value=value,
+        subtitle=subtitle,
+        badge=badge,
+        checked=checked,
+        tone=tone,  # type: ignore[arg-type]
+        is_highlighted=is_highlighted,
+    )
+    return model.model_dump()
+
+
+def _parse_artifact(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    title = _trim_str(raw.get("title"), 120)
+    if not title:
+        return None
+    subtitle = _trim_str(raw.get("subtitle"), 200)
+    tone = _normalize_artifact_tone(raw.get("tone"))
+    body = _trim_str(raw.get("body"), 1000)
+
+    items_out: list[dict[str, Any]] = []
+    raw_items = raw.get("items")
+    if isinstance(raw_items, list):
+        for raw_item in raw_items:
+            if len(items_out) >= _MAX_ARTIFACT_ITEMS:
+                break
+            parsed_item = _parse_artifact_item(raw_item)
+            if parsed_item is not None:
+                items_out.append(parsed_item)
+
+    headers_out: list[str] = []
+    raw_headers = raw.get("headers")
+    if isinstance(raw_headers, list):
+        for raw_header in raw_headers[:_MAX_ARTIFACT_HEADERS]:
+            headers_out.append(_coerce_artifact_text(raw_header, _MAX_TABLE_CELL_LEN))
+
+    max_cols = len(headers_out) if headers_out else _MAX_ARTIFACT_HEADERS
+    rows_out: list[list[str]] = []
+    raw_rows = raw.get("rows")
+    if isinstance(raw_rows, list):
+        for raw_row in raw_rows:
+            if len(rows_out) >= _MAX_ARTIFACT_ROWS:
+                break
+            if not isinstance(raw_row, list):
+                continue
+            row_cells = [
+                _coerce_artifact_text(cell, _MAX_TABLE_CELL_LEN)
+                for cell in raw_row[:max_cols]
+            ]
+            if not any(row_cells):
+                continue
+            if headers_out and len(row_cells) < len(headers_out):
+                row_cells.extend([""] * (len(headers_out) - len(row_cells)))
+            rows_out.append(row_cells)
+
+    raw_type = _trim_str(raw.get("type"), 32).lower()
+    if raw_type not in _VALID_ARTIFACT_TYPES:
+        if items_out:
+            raw_type = "key_value"
+        else:
+            return None
+
+    if raw_type == "table" and not headers_out and not rows_out:
+        return None
+    if raw_type == "callout" and not body and not subtitle and not items_out:
+        return None
+    if raw_type in ("metric_grid", "timeline", "checklist", "key_value") and not items_out:
+        return None
+
+    raw_id = _trim_str(raw.get("id"), 64)
+    artifact_id = raw_id or uuid_string()[:12]
+
+    model = AssistantArtifact(
+        id=artifact_id,
+        type=raw_type,  # type: ignore[arg-type]
+        title=title,
+        subtitle=subtitle,
+        tone=tone,  # type: ignore[arg-type]
+        body=body,
+        items=[AssistantArtifactItem.model_validate(item) for item in items_out],
+        headers=headers_out,
+        rows=rows_out,
+    )
+    return model.model_dump()
+
+
+def _parse_artifacts(raw_artifacts: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_artifacts, list):
+        return []
+    parsed: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for raw in raw_artifacts:
+        if len(parsed) >= _MAX_ARTIFACTS:
+            break
+        artifact = _parse_artifact(raw)
+        if artifact is None:
+            continue
+        if artifact["id"] in seen_ids:
+            artifact["id"] = uuid_string()[:12]
+        seen_ids.add(artifact["id"])
+        parsed.append(artifact)
+    return parsed
+
+
 def _parse_nyx_ai_response_full(
     raw_text: str,
-) -> tuple[str, ParsedProposal | None, list[dict[str, Any]]]:
-    """Strip <think> blocks, parse JSON response, validate proposal and optional inline actions."""
+) -> tuple[str, ParsedProposal | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Strip <think> blocks, parse JSON response, validate proposal, actions, and artifacts."""
     cleaned = _THINK_BLOCK_RE.sub("", raw_text or "").strip()
     decoded = _extract_json_object(cleaned)
     if decoded is None:
         fallback = cleaned or "I didn't receive a valid response. Please try again."
-        return fallback, None, []
+        return fallback, None, [], []
 
     raw_reply = decoded.get("reply")
     proposal = _parse_proposal(decoded.get("proposal"))
     actions = _parse_control_actions(decoded.get("actions"))
+    artifacts = _parse_artifacts(decoded.get("artifacts"))
 
     if isinstance(raw_reply, str) and raw_reply.strip():
         reply = raw_reply.strip()
@@ -484,15 +684,17 @@ def _parse_nyx_ai_response_full(
         reply = proposal.summary or f"I prepared a plan: {proposal.title}."
     elif actions:
         reply = f"I queued {len(actions)} action(s) for your review."
+    elif artifacts:
+        reply = f"I attached {len(artifacts)} summary view(s)."
     else:
         reply = cleaned or "I didn't receive a valid response. Please try again."
 
-    return reply, proposal, actions
+    return reply, proposal, actions, artifacts
 
 
 def parse_nyx_ai_response(raw_text: str) -> tuple[str, ParsedProposal | None]:
     """Strip <think> blocks, parse JSON response, validate proposal, or fall back cleanly."""
-    reply, proposal, _actions = _parse_nyx_ai_response_full(raw_text)
+    reply, proposal, _actions, _artifacts = _parse_nyx_ai_response_full(raw_text)
     return reply, proposal
 
 
@@ -1025,6 +1227,72 @@ NYX_AI_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "create_chat_artifact",
+            "description": (
+                "Attach a compact structured visual artifact (up to 4 per reply) such as "
+                "a metric_grid, timeline, checklist, callout, key_value, or table."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Optional short unique id."},
+                    "type": {
+                        "type": "string",
+                        "enum": sorted(_VALID_ARTIFACT_TYPES),
+                        "description": "Artifact layout type.",
+                    },
+                    "title": {"type": "string", "description": "Concise card title (<= 120 chars)."},
+                    "subtitle": {"type": "string", "description": "Optional subtitle (<= 200 chars)."},
+                    "tone": {
+                        "type": "string",
+                        "enum": sorted(_VALID_ARTIFACT_TONES),
+                        "description": "Visual accent tone.",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Optional body text for callout artifacts (inline markdown, <= 1000 chars).",
+                    },
+                    "items": {
+                        "type": "array",
+                        "description": "Up to 12 items for metric_grid, timeline, checklist, or key_value.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string"},
+                                "value": {"type": "string"},
+                                "subtitle": {"type": "string"},
+                                "badge": {"type": "string"},
+                                "checked": {"type": "boolean"},
+                                "tone": {
+                                    "type": "string",
+                                    "enum": sorted(_VALID_ARTIFACT_TONES),
+                                },
+                                "isHighlighted": {"type": "boolean"},
+                            },
+                            "required": ["label"],
+                        },
+                    },
+                    "headers": {
+                        "type": "array",
+                        "description": "Column headers for table artifacts (up to 6).",
+                        "items": {"type": "string"},
+                    },
+                    "rows": {
+                        "type": "array",
+                        "description": "Rows of cells for table artifacts (up to 10).",
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                    },
+                },
+                "required": ["type", "title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "stage_task_proposal",
             "description": (
                 "Stage a structured task or project breakdown proposal for mandatory user review. "
@@ -1240,6 +1508,9 @@ def _build_agent_system_prompt(
         "- Call `stage_task_proposal` whenever proposing new tasks (never claim tasks are already saved).\n"
         "- Call `queue_control_action` for direct client actions; destructive actions "
         "(DELETE_TASK, ARCHIVE_HABIT, DELETE_COUNTDOWN) always require user confirmation.\n"
+        "- Call `create_chat_artifact` (up to 4 compact artifacts) when structured cards "
+        "(`metric_grid`, `timeline`, `checklist`, `callout`, `key_value`, `table`) make "
+        "your answer easier to scan.\n"
         "- When you finish using tools and respond to the user, either return the strict JSON schema "
         "above (with `proposal: null` if you already called `stage_task_proposal`) or a concise "
         "plain-text strategic reply.\n"
@@ -1261,7 +1532,7 @@ async def run_nyx_ai_agent_loop(
     user_content: str,
     mode: AssistantMode,
     context: dict[str, Any],
-) -> tuple[str, ParsedProposal | None, list[str], list[dict[str, Any]]]:
+) -> tuple[str, ParsedProposal | None, list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     """Run the lean Nyx AI multi-step tool-calling loop with cross-session memory."""
     async with session.begin():
         memories = await _load_user_memories(session, user_id)
@@ -1283,6 +1554,8 @@ async def run_nyx_ai_agent_loop(
 
     staged_proposal: ParsedProposal | None = None
     queued_actions: list[dict[str, Any]] = []
+    emitted_artifacts: list[dict[str, Any]] = []
+    seen_artifact_ids: set[str] = set()
     tools_used: list[str] = []
     final_content = ""
 
@@ -1451,6 +1724,34 @@ async def run_nyx_ai_agent_loop(
                 result_payload = await _save_user_memory(session, user_id, args)
             elif tool_name == "delete_user_memory":
                 result_payload = await _delete_user_memory(session, user_id, args)
+            elif tool_name == "create_chat_artifact":
+                if len(emitted_artifacts) >= _MAX_ARTIFACTS:
+                    result_payload = {
+                        "ok": False,
+                        "error": f"Maximum of {_MAX_ARTIFACTS} artifacts reached.",
+                    }
+                else:
+                    parsed_artifact = _parse_artifact(args)
+                    if parsed_artifact is None:
+                        result_payload = {
+                            "ok": False,
+                            "error": (
+                                "Invalid artifact; provide a valid type, non-empty title, "
+                                "and appropriate content (items, body, or headers/rows)."
+                            ),
+                        }
+                    else:
+                        if parsed_artifact["id"] in seen_artifact_ids:
+                            parsed_artifact["id"] = uuid_string()[:12]
+                        seen_artifact_ids.add(parsed_artifact["id"])
+                        emitted_artifacts.append(parsed_artifact)
+                        result_payload = {
+                            "ok": True,
+                            "status": "attached",
+                            "id": parsed_artifact["id"],
+                            "type": parsed_artifact["type"],
+                            "title": parsed_artifact["title"],
+                        }
             elif tool_name == "stage_task_proposal":
                 parsed = _parse_proposal(args)
                 if parsed is None:
@@ -1481,14 +1782,33 @@ async def run_nyx_ai_agent_loop(
         final_turn = await ollama_client.chat_with_tools(messages, tools=None)
         final_content = final_turn.content
 
-    reply_text, parsed_from_text, inline_actions = _parse_nyx_ai_response_full(final_content)
+    reply_text, parsed_from_text, inline_actions, inline_artifacts = _parse_nyx_ai_response_full(
+        final_content
+    )
     final_proposal = staged_proposal if staged_proposal is not None else parsed_from_text
     final_actions = queued_actions if queued_actions else inline_actions
+
+    # Prefer tool-emitted artifacts; merge unique inline JSON artifacts up to _MAX_ARTIFACTS.
+    final_artifacts = list(emitted_artifacts)
+    merged_ids = {a["id"] for a in final_artifacts}
+    merged_keys = {(a["type"], a["title"].lower()) for a in final_artifacts}
+    for candidate in inline_artifacts:
+        if len(final_artifacts) >= _MAX_ARTIFACTS:
+            break
+        key = (candidate["type"], candidate["title"].lower())
+        if candidate["id"] in merged_ids or key in merged_keys:
+            continue
+        merged_ids.add(candidate["id"])
+        merged_keys.add(key)
+        final_artifacts.append(candidate)
+
     if staged_proposal is not None and not _THINK_BLOCK_RE.sub("", final_content).strip():
         reply_text = staged_proposal.summary or f"I prepared a plan: {staged_proposal.title}."
     elif final_actions and not _THINK_BLOCK_RE.sub("", final_content).strip():
         reply_text = f"I queued {len(final_actions)} action(s) for your review."
-    return reply_text, final_proposal, tools_used, final_actions
+    elif final_artifacts and not _THINK_BLOCK_RE.sub("", final_content).strip():
+        reply_text = f"I attached {len(final_artifacts)} summary view(s)."
+    return reply_text, final_proposal, tools_used, final_actions, final_artifacts
 
 
 def _topological_order_selected(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

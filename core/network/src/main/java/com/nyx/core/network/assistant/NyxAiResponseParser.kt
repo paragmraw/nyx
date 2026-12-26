@@ -1,5 +1,9 @@
 package com.nyx.core.network.assistant
 
+import com.nyx.core.domain.model.AssistantArtifact
+import com.nyx.core.domain.model.AssistantArtifactItem
+import com.nyx.core.domain.model.AssistantArtifactTone
+import com.nyx.core.domain.model.AssistantArtifactType
 import com.nyx.core.domain.model.ProposedTaskDraft
 import com.nyx.core.domain.model.TaskPriority
 import kotlinx.serialization.json.Json
@@ -25,10 +29,24 @@ data class ParsedNyxAiProposal(
 
 data class ParsedNyxAiResponse(
   val reply: String,
-  val proposal: ParsedNyxAiProposal? = null
+  val proposal: ParsedNyxAiProposal? = null,
+  val artifacts: List<AssistantArtifact> = emptyList()
 )
 
 object NyxAiResponseParser {
+  const val MAX_ARTIFACTS: Int = 4
+  const val MAX_ARTIFACT_ITEMS: Int = 12
+  const val MAX_ARTIFACT_HEADERS: Int = 6
+  const val MAX_ARTIFACT_ROWS: Int = 10
+  private const val MAX_ARTIFACT_ID_CHARS: Int = 64
+  private const val MAX_ARTIFACT_TITLE_CHARS: Int = 120
+  private const val MAX_ARTIFACT_SUBTITLE_CHARS: Int = 200
+  private const val MAX_ARTIFACT_BODY_CHARS: Int = 1000
+  private const val MAX_ITEM_LABEL_CHARS: Int = 120
+  private const val MAX_ITEM_VALUE_CHARS: Int = 120
+  private const val MAX_ITEM_SUBTITLE_CHARS: Int = 200
+  private const val MAX_ITEM_BADGE_CHARS: Int = 40
+  private const val MAX_TABLE_CELL_CHARS: Int = 120
   const val NYX_AI_SYSTEM_PROMPT: String = """
 You are Nyx AI, Nyx's calm, strategic AI planning assistant.
 Help the user clarify goals, plan their day, break down projects into actionable parent/subtask hierarchies, and organize brain dumps.
@@ -92,15 +110,20 @@ Rules:
     for (candidate in candidates) {
       val parsed = runCatching { json.parseToJsonElement(candidate).jsonObject }.getOrNull()
         ?: continue
-      if (!parsed.containsKey("reply") && !parsed.containsKey("proposal")) {
+      if (!parsed.containsKey("reply") && !parsed.containsKey("proposal") && !parsed.containsKey("artifacts")) {
         continue
       }
       val proposal = parseProposal(parsed["proposal"])
+      val artifacts = parseArtifacts(parsed["artifacts"])
       val replyText = parsed["reply"]?.stringOrNull()?.trim().orEmpty()
       val effectiveReply = replyText.ifEmpty {
-        if (proposal != null) proposal.summary.ifBlank { proposal.title } else stripped
+        when {
+          proposal != null -> proposal.summary.ifBlank { proposal.title }
+          artifacts.isNotEmpty() -> artifacts.first().title
+          else -> stripped
+        }
       }
-      return ParsedNyxAiResponse(reply = effectiveReply, proposal = proposal)
+      return ParsedNyxAiResponse(reply = effectiveReply, proposal = proposal, artifacts = artifacts)
     }
 
     return ParsedNyxAiResponse(reply = stripped, proposal = null)
@@ -112,6 +135,70 @@ Rules:
     "LOW" -> TaskPriority.LOW
     "NONE", null, "" -> TaskPriority.NONE
     else -> TaskPriority.NONE
+  }
+
+  /** Parses a wire or enum artifact type name; returns null when unrecognized so callers can degrade safely. */
+  fun normalizeArtifactType(raw: String?): AssistantArtifactType? =
+    when (raw?.trim()?.lowercase(Locale.US)) {
+      "metric_grid" -> AssistantArtifactType.METRIC_GRID
+      "timeline" -> AssistantArtifactType.TIMELINE
+      "checklist" -> AssistantArtifactType.CHECKLIST
+      "callout" -> AssistantArtifactType.CALLOUT
+      "key_value" -> AssistantArtifactType.KEY_VALUE
+      "table" -> AssistantArtifactType.TABLE
+      else -> null
+    }
+
+  /** Parses a wire or enum artifact tone name; unknown values degrade to [AssistantArtifactTone.NEUTRAL]. */
+  fun normalizeArtifactTone(raw: String?): AssistantArtifactTone =
+    when (raw?.trim()?.lowercase(Locale.US)) {
+      "accent" -> AssistantArtifactTone.ACCENT
+      "positive" -> AssistantArtifactTone.POSITIVE
+      "warning" -> AssistantArtifactTone.WARNING
+      "danger" -> AssistantArtifactTone.DANGER
+      "info" -> AssistantArtifactTone.INFO
+      "neutral", null, "" -> AssistantArtifactTone.NEUTRAL
+      else -> AssistantArtifactTone.NEUTRAL
+    }
+
+  /** Validates, truncates, caps, and gracefully degrades DTO artifacts into domain models. */
+  fun normalizeArtifacts(dtos: List<AssistantArtifactDto>): List<AssistantArtifact> {
+    if (dtos.isEmpty()) return emptyList()
+    val seenIds = HashSet<String>()
+    val result = mutableListOf<AssistantArtifact>()
+    for ((index, dto) in dtos.withIndex()) {
+      if (result.size >= MAX_ARTIFACTS) break
+      val artifact = sanitizeArtifact(
+        rawId = dto.id,
+        rawType = dto.type,
+        rawTitle = dto.title,
+        rawSubtitle = dto.subtitle,
+        rawTone = dto.tone,
+        rawBody = dto.body,
+        rawItems = dto.items.mapNotNull { itemDto ->
+          val cleanLabel = itemDto.label.trim().take(MAX_ITEM_LABEL_CHARS)
+          if (cleanLabel.isEmpty()) return@mapNotNull null
+          AssistantArtifactItem(
+            label = cleanLabel,
+            value = itemDto.value.trim().take(MAX_ITEM_VALUE_CHARS),
+            subtitle = itemDto.subtitle.trim().take(MAX_ITEM_SUBTITLE_CHARS),
+            badge = itemDto.badge.trim().take(MAX_ITEM_BADGE_CHARS),
+            checked = itemDto.checked,
+            tone = normalizeArtifactTone(itemDto.tone),
+            isHighlighted = itemDto.isHighlighted
+          )
+        }.take(MAX_ARTIFACT_ITEMS),
+        rawHeaders = dto.headers.map { it.trim().take(MAX_TABLE_CELL_CHARS) }
+          .take(MAX_ARTIFACT_HEADERS),
+        rawRows = dto.rows.take(MAX_ARTIFACT_ROWS).map { row ->
+          row.take(MAX_ARTIFACT_HEADERS).map { it.trim().take(MAX_TABLE_CELL_CHARS) }
+        },
+        fallbackIndex = index,
+        seenIds = seenIds
+      ) ?: continue
+      result.add(artifact)
+    }
+    return result
   }
 
   /** Parses a strict YYYY-MM-DD date string to UTC midnight epoch millis, or null if invalid. */
@@ -238,6 +325,136 @@ Rules:
       title = proposalTitle,
       summary = proposalSummary,
       items = cleanedItems
+    )
+  }
+
+  private fun parseArtifacts(element: JsonElement?): List<AssistantArtifact> {
+    val rawArray = (element as? JsonArray) ?: return emptyList()
+    val seenIds = HashSet<String>()
+    val result = mutableListOf<AssistantArtifact>()
+
+    for ((index, rawArtifact) in rawArray.withIndex()) {
+      if (result.size >= MAX_ARTIFACTS) break
+      val obj = runCatching { rawArtifact.jsonObject }.getOrNull() ?: continue
+      val items = parseArtifactItems(obj["items"])
+      val headers = (obj["headers"] as? JsonArray)
+        ?.take(MAX_ARTIFACT_HEADERS)
+        ?.mapNotNull { it.stringOrNull()?.trim()?.take(MAX_TABLE_CELL_CHARS) }
+        .orEmpty()
+      val rows = (obj["rows"] as? JsonArray)
+        ?.take(MAX_ARTIFACT_ROWS)
+        ?.mapNotNull { rowEl ->
+          val rowArr = (rowEl as? JsonArray) ?: return@mapNotNull null
+          rowArr.take(MAX_ARTIFACT_HEADERS).map { cell ->
+            cell.stringOrNull()?.trim()?.take(MAX_TABLE_CELL_CHARS).orEmpty()
+          }
+        }
+        .orEmpty()
+
+      val artifact = sanitizeArtifact(
+        rawId = obj["id"]?.stringOrNull(),
+        rawType = obj["type"]?.stringOrNull(),
+        rawTitle = obj["title"]?.stringOrNull(),
+        rawSubtitle = obj["subtitle"]?.stringOrNull(),
+        rawTone = obj["tone"]?.stringOrNull(),
+        rawBody = obj["body"]?.stringOrNull(),
+        rawItems = items,
+        rawHeaders = headers,
+        rawRows = rows,
+        fallbackIndex = index,
+        seenIds = seenIds
+      ) ?: continue
+      result.add(artifact)
+    }
+
+    return result
+  }
+
+  private fun parseArtifactItems(element: JsonElement?): List<AssistantArtifactItem> {
+    val rawItems = (element as? JsonArray) ?: return emptyList()
+    val items = mutableListOf<AssistantArtifactItem>()
+    for (rawItem in rawItems) {
+      if (items.size >= MAX_ARTIFACT_ITEMS) break
+      val itemObj = runCatching { rawItem.jsonObject }.getOrNull() ?: continue
+      val label = itemObj["label"]?.stringOrNull()?.trim()?.take(MAX_ITEM_LABEL_CHARS)
+        ?.takeIf { it.isNotEmpty() } ?: continue
+      val isHighlighted = itemObj["isHighlighted"]?.booleanOrNullSafe()
+        ?: itemObj["is_highlighted"]?.booleanOrNullSafe()
+        ?: false
+      items.add(
+        AssistantArtifactItem(
+          label = label,
+          value = itemObj["value"]?.stringOrNull()?.trim()?.take(MAX_ITEM_VALUE_CHARS).orEmpty(),
+          subtitle = itemObj["subtitle"]?.stringOrNull()?.trim()?.take(MAX_ITEM_SUBTITLE_CHARS).orEmpty(),
+          badge = itemObj["badge"]?.stringOrNull()?.trim()?.take(MAX_ITEM_BADGE_CHARS).orEmpty(),
+          checked = itemObj["checked"]?.booleanOrNullSafe() ?: false,
+          tone = normalizeArtifactTone(itemObj["tone"]?.stringOrNull()),
+          isHighlighted = isHighlighted
+        )
+      )
+    }
+    return items
+  }
+
+  private fun sanitizeArtifact(
+    rawId: String?,
+    rawType: String?,
+    rawTitle: String?,
+    rawSubtitle: String?,
+    rawTone: String?,
+    rawBody: String?,
+    rawItems: List<AssistantArtifactItem>,
+    rawHeaders: List<String>,
+    rawRows: List<List<String>>,
+    fallbackIndex: Int,
+    seenIds: MutableSet<String>
+  ): AssistantArtifact? {
+    val resolvedType = normalizeArtifactType(rawType)
+      ?: if (rawItems.isNotEmpty()) AssistantArtifactType.KEY_VALUE else return null
+    val title = rawTitle?.trim()?.take(MAX_ARTIFACT_TITLE_CHARS).orEmpty()
+    val subtitle = rawSubtitle?.trim()?.take(MAX_ARTIFACT_SUBTITLE_CHARS).orEmpty()
+    val body = rawBody?.trim()?.take(MAX_ARTIFACT_BODY_CHARS).orEmpty()
+    val tone = normalizeArtifactTone(rawTone)
+
+    val hasContent = when (resolvedType) {
+      AssistantArtifactType.CALLOUT -> body.isNotEmpty() || rawItems.isNotEmpty() || title.isNotEmpty()
+      AssistantArtifactType.TABLE -> rawHeaders.isNotEmpty() || rawRows.isNotEmpty()
+      AssistantArtifactType.METRIC_GRID,
+      AssistantArtifactType.TIMELINE,
+      AssistantArtifactType.CHECKLIST,
+      AssistantArtifactType.KEY_VALUE -> rawItems.isNotEmpty() || body.isNotEmpty()
+    }
+    if (!hasContent) return null
+
+    val baseId = rawId?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_ARTIFACT_ID_CHARS)
+      ?: "artifact-${fallbackIndex + 1}"
+    var id = baseId
+    var suffix = 2
+    while (!seenIds.add(id)) {
+      val tail = "_$suffix"
+      id = baseId.take(MAX_ARTIFACT_ID_CHARS - tail.length) + tail
+      suffix += 1
+    }
+
+    return AssistantArtifact(
+      id = id,
+      type = resolvedType,
+      title = title.ifEmpty {
+        when (resolvedType) {
+          AssistantArtifactType.METRIC_GRID -> "Summary"
+          AssistantArtifactType.TIMELINE -> "Timeline"
+          AssistantArtifactType.CHECKLIST -> "Checklist"
+          AssistantArtifactType.CALLOUT -> "Note"
+          AssistantArtifactType.KEY_VALUE -> "Details"
+          AssistantArtifactType.TABLE -> "Table"
+        }
+      },
+      subtitle = subtitle,
+      tone = tone,
+      body = body,
+      items = rawItems,
+      headers = rawHeaders,
+      rows = rawRows
     )
   }
 

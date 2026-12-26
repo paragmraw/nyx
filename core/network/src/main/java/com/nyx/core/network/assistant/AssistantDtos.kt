@@ -39,13 +39,38 @@ data class AssistantProposalDto(
 )
 
 @Serializable
+data class AssistantArtifactItemDto(
+  val label: String = "",
+  val value: String = "",
+  val subtitle: String = "",
+  val badge: String = "",
+  val checked: Boolean = false,
+  val tone: String = "neutral",
+  val isHighlighted: Boolean = false
+)
+
+@Serializable
+data class AssistantArtifactDto(
+  val id: String = "",
+  val type: String = "",
+  val title: String = "",
+  val subtitle: String = "",
+  val tone: String = "neutral",
+  val body: String = "",
+  val items: List<AssistantArtifactItemDto> = emptyList(),
+  val headers: List<String> = emptyList(),
+  val rows: List<List<String>> = emptyList()
+)
+
+@Serializable
 data class AssistantMessageDto(
   val id: String,
   val sessionId: String,
   val role: String,
   val content: String,
   val proposalId: String? = null,
-  val createdAt: String = ""
+  val createdAt: String = "",
+  val artifacts: List<AssistantArtifactDto> = emptyList()
 )
 
 @Serializable

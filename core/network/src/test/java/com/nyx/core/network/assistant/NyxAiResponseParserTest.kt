@@ -1,5 +1,7 @@
 package com.nyx.core.network.assistant
 
+import com.nyx.core.domain.model.AssistantArtifactTone
+import com.nyx.core.domain.model.AssistantArtifactType
 import com.nyx.core.domain.model.TaskPriority
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -156,5 +158,135 @@ class NyxAiResponseParserTest {
 
     assertEquals("Focus on your top two priorities this morning.", parsed.reply)
     assertNull(parsed.proposal)
+    assertTrue(parsed.artifacts.isEmpty())
+  }
+
+  @Test
+  fun `parses artifacts with normalization, snake_case is_highlighted, and strict caps`() {
+    val manyItems = (1..15).joinToString(",") { i ->
+      """{"label":"Item $i","value":"$i","tone":"${if (i == 1) "POSITIVE" else "mystery"}","is_highlighted":${i == 1}}"""
+    }
+    val manyHeaders = (1..8).joinToString(",") { "\"H$it\"" }
+    val manyRows = (1..12).joinToString(",") { r ->
+      "[" + (1..8).joinToString(",") { c -> "\"R${r}C$c\"" } + "]"
+    }
+    val raw = """
+      {
+        "reply": "Here is your snapshot.",
+        "artifacts": [
+          {
+            "id": "a1",
+            "type": "metric_grid",
+            "title": "${"T".repeat(150)}",
+            "subtitle": "${"S".repeat(250)}",
+            "tone": "ACCENT",
+            "items": [$manyItems]
+          },
+          {
+            "id": "a2",
+            "type": "unknown_widget",
+            "title": "Fallback With Items",
+            "items": [{"label": "Key", "value": "Val", "isHighlighted": true}]
+          },
+          {
+            "id": "a3",
+            "type": "unknown_empty",
+            "title": "Should Be Dropped"
+          },
+          {
+            "id": "a4",
+            "type": "table",
+            "title": "Weekly Table",
+            "headers": [$manyHeaders],
+            "rows": [$manyRows]
+          },
+          {
+            "id": "a5",
+            "type": "callout",
+            "title": "Warning",
+            "tone": "warning",
+            "body": "${"B".repeat(1200)}"
+          },
+          {
+            "id": "a6",
+            "type": "checklist",
+            "title": "Over Limit",
+            "items": [{"label": "Should be capped out"}]
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val parsed = NyxAiResponseParser.parse(raw)
+    assertEquals("Here is your snapshot.", parsed.reply)
+    assertEquals(4, parsed.artifacts.size)
+
+    val metric = parsed.artifacts[0]
+    assertEquals("a1", metric.id)
+    assertEquals(AssistantArtifactType.METRIC_GRID, metric.type)
+    assertEquals(AssistantArtifactTone.ACCENT, metric.tone)
+    assertEquals(120, metric.title.length)
+    assertEquals(200, metric.subtitle.length)
+    assertEquals(12, metric.items.size)
+    assertEquals(AssistantArtifactTone.POSITIVE, metric.items[0].tone)
+    assertTrue(metric.items[0].isHighlighted)
+    assertEquals(AssistantArtifactTone.NEUTRAL, metric.items[1].tone)
+
+    val fallback = parsed.artifacts[1]
+    assertEquals(AssistantArtifactType.KEY_VALUE, fallback.type)
+    assertEquals(AssistantArtifactTone.NEUTRAL, fallback.tone)
+    assertTrue(fallback.items[0].isHighlighted)
+
+    val table = parsed.artifacts[2]
+    assertEquals(AssistantArtifactType.TABLE, table.type)
+    assertEquals(6, table.headers.size)
+    assertEquals(10, table.rows.size)
+    assertEquals(6, table.rows[0].size)
+
+    val callout = parsed.artifacts[3]
+    assertEquals(AssistantArtifactType.CALLOUT, callout.type)
+    assertEquals(AssistantArtifactTone.WARNING, callout.tone)
+    assertEquals(1000, callout.body.length)
+  }
+
+  @Test
+  fun `normalizes artifact dtos with duplicate id protection and unknown fallback`() {
+    val dtos = listOf(
+      AssistantArtifactDto(
+        id = "dup",
+        type = "TIMELINE",
+        title = "Morning",
+        tone = "info",
+        items = listOf(
+          AssistantArtifactItemDto(label = "Standup", value = "09:30", badge = "Sync", tone = "accent", isHighlighted = true),
+          AssistantArtifactItemDto(label = "   ", value = "Dropped blank")
+        )
+      ),
+      AssistantArtifactDto(
+        id = "dup",
+        type = "future_type",
+        title = "Details",
+        tone = "invalid_tone",
+        items = listOf(AssistantArtifactItemDto(label = "Target", value = "Ship v2"))
+      ),
+      AssistantArtifactDto(
+        id = "drop-empty",
+        type = "future_type",
+        title = "Empty unknown"
+      )
+    )
+
+    val normalized = NyxAiResponseParser.normalizeArtifacts(dtos)
+    assertEquals(2, normalized.size)
+    assertEquals("dup", normalized[0].id)
+    assertEquals(AssistantArtifactType.TIMELINE, normalized[0].type)
+    assertEquals(AssistantArtifactTone.INFO, normalized[0].tone)
+    assertEquals(1, normalized[0].items.size)
+    assertEquals(AssistantArtifactTone.ACCENT, normalized[0].items[0].tone)
+    assertTrue(normalized[0].items[0].isHighlighted)
+
+    assertEquals("dup_2", normalized[1].id)
+    assertEquals(AssistantArtifactType.KEY_VALUE, normalized[1].type)
+    assertEquals(AssistantArtifactTone.NEUTRAL, normalized[1].tone)
   }
 }
