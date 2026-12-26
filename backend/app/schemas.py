@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -187,4 +188,102 @@ class PushResult(ApiModel):
 
 class PushResponse(ApiModel):
     results: list[PushResult]
+    next_cursor: int = Field(ge=0)
+
+
+AssistantMode = Literal["chat", "plan_day", "break_down_project", "brain_dump"]
+ProposalStatus = Literal["pending_review", "committed", "rejected"]
+TaskPriorityLiteral = Literal["NONE", "LOW", "MEDIUM", "HIGH"]
+
+
+class AssistantStatusResponse(ApiModel):
+    configured: bool
+    default_model: str
+    base_url: str
+
+
+class ProposedTaskItem(ApiModel):
+    temp_id: str = Field(min_length=1, max_length=64)
+    parent_temp_id: str | None = Field(default=None, max_length=64)
+    title: str = Field(min_length=1, max_length=255)
+    notes: str = Field(default="", max_length=16_000)
+    priority: TaskPriorityLiteral = "NONE"
+    due_millis: int | None = Field(default=None, ge=0, le=MAX_INT64)
+    estimated_pomodoros: int = Field(default=0, ge=0, le=100)
+    list_name: str | None = Field(default=None, max_length=128)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+    selected: bool = True
+
+
+class AssistantProposalResponse(ApiModel):
+    id: str
+    session_id: str
+    title: str
+    summary: str
+    status: ProposalStatus
+    items: list[ProposedTaskItem]
+    committed_entity_ids: list[str]
+    created_at: datetime
+    updated_at: datetime
+    committed_at: datetime | None
+
+
+class AssistantMessageResponse(ApiModel):
+    id: str
+    session_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    proposal_id: str | None
+    created_at: datetime
+
+
+class AssistantSessionSummary(ApiModel):
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    pending_proposal_count: int = 0
+
+
+class AssistantSessionDetail(ApiModel):
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    messages: list[AssistantMessageResponse]
+    proposals: list[AssistantProposalResponse]
+
+
+class CreateSessionRequest(RequestModel):
+    title: str | None = Field(default=None, max_length=255)
+
+
+class WorkspaceContextSnapshot(ApiModel):
+    active_tasks: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    lists: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+    habits: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+    recent_focus_minutes: int = Field(default=0, ge=0, le=100_000)
+
+
+class SendMessageRequest(RequestModel):
+    content: str = Field(min_length=1, max_length=16_000)
+    mode: AssistantMode = "chat"
+    workspace_context: WorkspaceContextSnapshot | None = None
+
+
+class SendMessageResponse(ApiModel):
+    user_message: AssistantMessageResponse
+    assistant_message: AssistantMessageResponse
+    proposal: AssistantProposalResponse | None = None
+
+
+class UpdateProposalRequest(RequestModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    summary: str | None = Field(default=None, max_length=4_000)
+    items: list[ProposedTaskItem] = Field(max_length=100)
+
+
+class ApproveProposalResponse(ApiModel):
+    proposal: AssistantProposalResponse
+    committed_task_ids: list[str]
     next_cursor: int = Field(ge=0)

@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     realtime_mode: Literal["local", "postgres", "off"] = "local"
     realtime_channel: str = "nyx_realtime"
 
+    # Hermes AI planning assistant (Ollama Cloud or self-hosted compatible endpoint).
+    ollama_base_url: str = "https://ollama.com/api"
+    ollama_model: str = "deepseek-v4.1-flash"
+    ollama_api_key: SecretStr | None = None
+    ollama_timeout_seconds: float = Field(default=90.0, ge=5.0, le=300.0)
+
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -52,6 +58,19 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_strings(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("ollama_base_url", "ollama_model", mode="before")
+    @classmethod
+    def normalize_ollama_strings(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("ollama_api_key", mode="before")
+    @classmethod
+    def normalize_ollama_api_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
 
     @field_validator("realtime_channel")
     @classmethod
