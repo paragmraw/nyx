@@ -25,10 +25,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,11 +53,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -71,21 +76,35 @@ import com.nyx.core.network.api.LinkedDeviceSummary
 import com.nyx.core.network.api.PairingCreateResponse
 import com.nyx.core.network.api.PairingLookupResponse
 import com.nyx.core.network.api.PasskeyCredentialSummary
+import kotlinx.coroutines.delay
+import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 fun PairingWaitDialog(
   pairing: PairingCreateResponse,
   remainingSeconds: Long,
   error: String?,
+  onGenerateNewCode: () -> Unit = {},
   onCancel: () -> Unit
 ) {
+  val clipboardManager = LocalClipboardManager.current
   val qrBitmap = remember(pairing.qrPayload) {
     QrCodeHelper.encodeQrBitmap(pairing.qrPayload, sizePx = 512)
   }
   val formattedCode = remember(pairing.shortCode) {
     QrCodeHelper.formatShortCode(pairing.shortCode)
   }
+  var copiedFeedback by remember(pairing.pairingId) { mutableStateOf(false) }
+  LaunchedEffect(copiedFeedback) {
+    if (copiedFeedback) {
+      delay(2_000L)
+      copiedFeedback = false
+    }
+  }
+  val isExpired = remainingSeconds <= 0L
   val mins = (remainingSeconds.coerceAtLeast(0L)) / 60L
   val secs = (remainingSeconds.coerceAtLeast(0L)) % 60L
   val countdownText = String.format(Locale.US, "%d:%02d", mins, secs)
@@ -100,8 +119,8 @@ fun PairingWaitDialog(
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         Text(
-          text = "Open Nyx on an already signed-in device, go to Settings -> Link a New Device, " +
-            "and scan this QR code or enter the code below.",
+          text = "1. On a signed-in device, open Settings → Link a New Device.\n" +
+            "2. Scan this QR code or enter the code below.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           textAlign = TextAlign.Center
@@ -113,6 +132,7 @@ fun PairingWaitDialog(
               .size(200.dp)
               .clip(MaterialTheme.shapes.medium)
               .background(Color.White)
+              .alpha(if (isExpired) 0.25f else 1f)
               .padding(8.dp),
             contentAlignment = Alignment.Center
           ) {
@@ -126,25 +146,53 @@ fun PairingWaitDialog(
           }
         }
 
-        SelectionContainer {
-          Text(
-            text = formattedCode,
-            style = MaterialTheme.typography.headlineSmall.copy(
-              fontFamily = FontFamily.Monospace,
-              fontWeight = FontWeight.Bold
-            ),
-            modifier = Modifier.testTag("pairing_wait_short_code")
-          )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+          SelectionContainer {
+            Text(
+              text = formattedCode,
+              style = MaterialTheme.typography.headlineSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+              ),
+              modifier = Modifier
+                .alpha(if (isExpired) 0.45f else 1f)
+                .testTag("pairing_wait_short_code")
+            )
+          }
+          if (!isExpired) {
+            TextButton(
+              onClick = {
+                clipboardManager.setText(AnnotatedString(formattedCode))
+                copiedFeedback = true
+              },
+              modifier = Modifier.testTag("pairing_wait_copy_button")
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy pairing code",
+                modifier = Modifier.size(16.dp)
+              )
+              Spacer(Modifier.size(4.dp))
+              Text(if (copiedFeedback) "Copied" else "Copy")
+            }
+          }
         }
 
         Text(
-          text = if (remainingSeconds > 0L) {
+          text = if (!isExpired) {
             "Waiting for approval… expires in $countdownText"
           } else {
             "Pairing code expired."
           },
           style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          color = if (isExpired) {
+            MaterialTheme.colorScheme.error
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          },
           modifier = Modifier.testTag("pairing_wait_countdown")
         )
 
@@ -160,6 +208,14 @@ fun PairingWaitDialog(
       }
     },
     confirmButton = {
+      if (isExpired || error != null) {
+        Button(
+          onClick = onGenerateNewCode,
+          modifier = Modifier.testTag("pairing_wait_retry_button")
+        ) { Text("Generate new code") }
+      }
+    },
+    dismissButton = {
       TextButton(
         onClick = onCancel,
         modifier = Modifier.testTag("pairing_wait_cancel_button")
@@ -183,17 +239,32 @@ private val dismissedPairingBiometricErrors = setOf(
 fun ApproveDevicePairingDialog(
   isBusy: Boolean,
   lookupResult: PairingLookupResponse?,
+  approvedDeviceLabel: String? = null,
   error: String?,
   onLookup: (String) -> Unit,
   onConfirmApprove: (PairingLookupResponse) -> Unit,
   onClearLookup: () -> Unit,
+  onClearError: () -> Unit = {},
   onDismiss: () -> Unit
 ) {
   val context = LocalContext.current
-  var selectedTab by rememberSaveable { mutableStateOf(PairingInputTab.ENTER_CODE) }
+  var selectedTab by rememberSaveable { mutableStateOf(PairingInputTab.SCAN_QR) }
   var codeInput by rememberSaveable { mutableStateOf("") }
   var biometricError by remember { mutableStateOf<String?>(null) }
   var cameraError by remember { mutableStateOf<String?>(null) }
+  var lookupRemainingSeconds by remember(lookupResult) {
+    mutableStateOf(lookupResult?.expiresIn?.coerceAtLeast(0L) ?: 0L)
+  }
+  LaunchedEffect(lookupResult) {
+    val target = lookupResult ?: return@LaunchedEffect
+    val expiresAtMillis = System.currentTimeMillis() + (target.expiresIn.coerceAtLeast(0L) * 1_000L)
+    while (true) {
+      val remaining = ((expiresAtMillis - System.currentTimeMillis()) / 1_000L).coerceAtLeast(0L)
+      lookupRemainingSeconds = remaining
+      if (remaining <= 0L) break
+      delay(1_000L)
+    }
+  }
   var hasCameraPermission by remember {
     mutableStateOf(
       ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -213,9 +284,10 @@ fun ApproveDevicePairingDialog(
     }
   }
 
-  LaunchedEffect(selectedTab, lookupResult) {
+  LaunchedEffect(selectedTab, lookupResult, approvedDeviceLabel) {
     if (selectedTab == PairingInputTab.SCAN_QR &&
       lookupResult == null &&
+      approvedDeviceLabel == null &&
       !hasCameraPermission &&
       !requestedCameraOnce
     ) {
@@ -281,20 +353,53 @@ fun ApproveDevicePairingDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Link a New Device") },
+    title = { Text(if (approvedDeviceLabel != null) "Device linked" else "Link a New Device") },
     text = {
       Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
-        if (lookupResult == null) {
+        if (approvedDeviceLabel != null) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.CheckCircle,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(48.dp)
+            )
+            Text(
+              text = "$approvedDeviceLabel is now signed in to your Nyx account.",
+              style = MaterialTheme.typography.bodyMedium,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.testTag("pairing_approved_message")
+            )
+            Text(
+              text = "It will finish syncing automatically in a few seconds.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center
+            )
+          }
+        } else if (lookupResult == null) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             FilterChip(
               selected = selectedTab == PairingInputTab.SCAN_QR,
-              onClick = { selectedTab = PairingInputTab.SCAN_QR },
+              onClick = {
+                if (selectedTab != PairingInputTab.SCAN_QR) {
+                  selectedTab = PairingInputTab.SCAN_QR
+                  biometricError = null
+                  onClearError()
+                }
+              },
               label = { Text("Scan QR") },
               leadingIcon = {
                 Icon(
@@ -307,7 +412,13 @@ fun ApproveDevicePairingDialog(
             )
             FilterChip(
               selected = selectedTab == PairingInputTab.ENTER_CODE,
-              onClick = { selectedTab = PairingInputTab.ENTER_CODE },
+              onClick = {
+                if (selectedTab != PairingInputTab.ENTER_CODE) {
+                  selectedTab = PairingInputTab.ENTER_CODE
+                  biometricError = null
+                  onClearError()
+                }
+              },
               label = { Text("Enter Code") },
               modifier = Modifier.testTag("pairing_tab_enter_code")
             )
@@ -330,6 +441,12 @@ fun ApproveDevicePairingDialog(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
+              if (error != null) {
+                OutlinedButton(
+                  onClick = onClearError,
+                  modifier = Modifier.testTag("pairing_retry_scan_button")
+                ) { Text("Try scanning again") }
+              }
             } else {
               Text(
                 text = cameraError
@@ -348,7 +465,10 @@ fun ApproveDevicePairingDialog(
                   ) { Text("Allow camera") }
                 }
                 TextButton(
-                  onClick = { selectedTab = PairingInputTab.ENTER_CODE }
+                  onClick = {
+                    selectedTab = PairingInputTab.ENTER_CODE
+                    onClearError()
+                  }
                 ) { Text("Enter code instead") }
               }
             }
@@ -358,19 +478,31 @@ fun ApproveDevicePairingDialog(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val normalizedLength = QrCodeHelper.normalizeShortCode(codeInput).length
             OutlinedTextField(
               value = codeInput,
-              onValueChange = { codeInput = it.uppercase() },
+              onValueChange = { raw ->
+                val clean = QrCodeHelper.normalizeShortCode(raw).take(8)
+                codeInput = if (clean.length > 4) {
+                  "${clean.take(4)}-${clean.drop(4)}"
+                } else {
+                  clean
+                }
+                if (error != null) onClearError()
+              },
               label = { Text("Pairing code (e.g. ABCD-EFGH)") },
               singleLine = true,
               enabled = !isBusy,
+              supportingText = {
+                Text("$normalizedLength/8 characters")
+              },
               keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Characters,
                 imeAction = ImeAction.Done
               ),
               keyboardActions = KeyboardActions(
                 onDone = {
-                  if (!isBusy && codeInput.isNotBlank()) onLookup(codeInput)
+                  if (!isBusy && normalizedLength == 8) onLookup(codeInput)
                 }
               ),
               modifier = Modifier
@@ -379,7 +511,7 @@ fun ApproveDevicePairingDialog(
             )
             Button(
               onClick = { onLookup(codeInput) },
-              enabled = !isBusy && codeInput.isNotBlank(),
+              enabled = !isBusy && normalizedLength == 8,
               modifier = Modifier
                 .fillMaxWidth()
                 .testTag("pairing_lookup_button")
@@ -388,6 +520,11 @@ fun ApproveDevicePairingDialog(
             }
           }
         } else {
+          val lookupExpired = lookupRemainingSeconds <= 0L
+          val lookupMins = (lookupRemainingSeconds.coerceAtLeast(0L)) / 60L
+          val lookupSecs = (lookupRemainingSeconds.coerceAtLeast(0L)) % 60L
+          val lookupCountdown = String.format(Locale.US, "%d:%02d", lookupMins, lookupSecs)
+
           Text(
             text = "Confirm that you want to sign in this device to your Nyx account:",
             style = MaterialTheme.typography.bodySmall,
@@ -412,13 +549,29 @@ fun ApproveDevicePairingDialog(
               modifier = Modifier.testTag("pairing_lookup_short_code")
             )
             Text(
-              text = "Expires in ${lookupResult.expiresIn}s",
+              text = if (lookupExpired) {
+                "Expired"
+              } else {
+                "Expires in $lookupCountdown"
+              },
               style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
+              color = if (lookupExpired) {
+                MaterialTheme.colorScheme.error
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+              modifier = Modifier.testTag("pairing_lookup_countdown")
             )
           }
 
-          if (!biometricAvailable) {
+          if (lookupExpired) {
+            Text(
+              text = "This pairing code expired. Generate a new code on the other device.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.testTag("pairing_lookup_expired_message")
+            )
+          } else if (!biometricAvailable) {
             Text(
               text = "Set up a fingerprint or screen lock in Android Settings to approve device linking.",
               style = MaterialTheme.typography.bodySmall,
@@ -430,11 +583,11 @@ fun ApproveDevicePairingDialog(
           Button(
             onClick = {
               val host = hostActivity
-              if (host != null && biometricAvailable) {
+              if (host != null && biometricAvailable && !lookupExpired) {
                 launchApprovalPrompt(host, lookupResult)
               }
             },
-            enabled = !isBusy && biometricAvailable,
+            enabled = !isBusy && biometricAvailable && !lookupExpired,
             modifier = Modifier
               .fillMaxWidth()
               .testTag("pairing_confirm_approve_button")
@@ -457,24 +610,44 @@ fun ApproveDevicePairingDialog(
           ) { Text("Look up another code") }
         }
 
-        val activeError = biometricError ?: error
-        if (activeError != null) {
-          Text(
-            text = activeError,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.testTag("pairing_approve_error")
-          )
+        if (approvedDeviceLabel == null) {
+          val activeError = biometricError ?: error
+          if (activeError != null) {
+            Text(
+              text = activeError,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.testTag("pairing_approve_error")
+            )
+          }
         }
       }
     },
-    confirmButton = {},
+    confirmButton = {
+      if (approvedDeviceLabel != null) {
+        Button(
+          onClick = onDismiss,
+          modifier = Modifier.testTag("pairing_approve_done_button")
+        ) { Text("Done") }
+      }
+    },
     dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        enabled = !isBusy,
-        modifier = Modifier.testTag("pairing_approve_cancel_button")
-      ) { Text("Close") }
+      if (approvedDeviceLabel != null) {
+        TextButton(
+          onClick = {
+            codeInput = ""
+            biometricError = null
+            onClearLookup()
+          },
+          modifier = Modifier.testTag("pairing_approve_another_button")
+        ) { Text("Link another device") }
+      } else {
+        TextButton(
+          onClick = onDismiss,
+          enabled = !isBusy,
+          modifier = Modifier.testTag("pairing_approve_cancel_button")
+        ) { Text("Close") }
+      }
     }
   )
 }
@@ -491,6 +664,9 @@ fun PasskeysAndDevicesDialog(
   onRevokeDevice: (String) -> Unit,
   onDismiss: () -> Unit
 ) {
+  var passkeyToDelete by remember { mutableStateOf<PasskeyCredentialSummary?>(null) }
+  var deviceToRevoke by remember { mutableStateOf<LinkedDeviceSummary?>(null) }
+
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("Passkeys & Linked Devices") },
@@ -545,6 +721,11 @@ fun PasskeysAndDevicesDialog(
                 text = "Registered Passkeys (${passkeys.size})",
                 style = MaterialTheme.typography.titleSmall
               )
+              Text(
+                text = "Used to sign in on your devices",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
             }
             if (passkeys.isEmpty()) {
               item {
@@ -555,6 +736,7 @@ fun PasskeysAndDevicesDialog(
                 )
               }
             } else {
+              val isLastPasskey = passkeys.size <= 1
               items(passkeys, key = { "pk_${it.id}" }) { item ->
                 Row(
                   modifier = Modifier.fillMaxWidth(),
@@ -585,8 +767,8 @@ fun PasskeysAndDevicesDialog(
                     }
                   }
                   IconButton(
-                    onClick = { onDeletePasskey(item.id) },
-                    enabled = !isBusy,
+                    onClick = { passkeyToDelete = item },
+                    enabled = !isBusy && !isLastPasskey,
                     modifier = Modifier.testTag("delete_passkey_${item.id}")
                   ) {
                     Icon(
@@ -596,6 +778,16 @@ fun PasskeysAndDevicesDialog(
                   }
                 }
               }
+              if (isLastPasskey) {
+                item {
+                  Text(
+                    text = "At least one passkey is required so you don't lose access.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("last_passkey_guard_note")
+                  )
+                }
+              }
             }
 
             item {
@@ -603,6 +795,11 @@ fun PasskeysAndDevicesDialog(
               Text(
                 text = "Linked Devices (${devices.size})",
                 style = MaterialTheme.typography.titleSmall
+              )
+              Text(
+                text = "Active signed-in sessions — revoke any lost device",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
               )
             }
             if (devices.isEmpty()) {
@@ -644,7 +841,7 @@ fun PasskeysAndDevicesDialog(
                     }
                   }
                   TextButton(
-                    onClick = { onRevokeDevice(device.id) },
+                    onClick = { deviceToRevoke = device },
                     enabled = !isBusy,
                     modifier = Modifier.testTag("revoke_device_${device.id}")
                   ) { Text("Revoke") }
@@ -662,14 +859,82 @@ fun PasskeysAndDevicesDialog(
       ) { Text("Done") }
     }
   )
+
+  passkeyToDelete?.let { target ->
+    AlertDialog(
+      onDismissRequest = { passkeyToDelete = null },
+      title = { Text("Remove passkey?") },
+      text = {
+        Text(
+          "You won't be able to sign in with \"${target.deviceLabel}\" anymore. Other passkeys and linked devices will keep working."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            passkeyToDelete = null
+            onDeletePasskey(target.id)
+          },
+          modifier = Modifier.testTag("confirm_delete_passkey_button")
+        ) { Text("Remove") }
+      },
+      dismissButton = {
+        TextButton(onClick = { passkeyToDelete = null }) { Text("Cancel") }
+      }
+    )
+  }
+
+  deviceToRevoke?.let { target ->
+    val label = target.deviceLabel?.takeIf { it.isNotBlank() } ?: "Android device"
+    AlertDialog(
+      onDismissRequest = { deviceToRevoke = null },
+      title = { Text("Revoke $label?") },
+      text = {
+        Text("This device will be signed out and stop syncing until linked again.")
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            deviceToRevoke = null
+            onRevokeDevice(target.id)
+          },
+          modifier = Modifier.testTag("confirm_revoke_device_button")
+        ) { Text("Revoke") }
+      },
+      dismissButton = {
+        TextButton(onClick = { deviceToRevoke = null }) { Text("Cancel") }
+      }
+    )
+  }
 }
 
 private fun formatUsageTimestamps(createdAt: String, lastUsedAt: String?): String {
-  val createdShort = createdAt.take(10).ifBlank { "Unknown" }
-  val usedShort = lastUsedAt?.take(10)?.takeIf { it.isNotBlank() }
+  val createdShort = formatIsoDate(createdAt)
+  val usedShort = lastUsedAt?.takeIf { it.isNotBlank() }?.let(::formatIsoDate)
   return if (usedShort != null) {
     "Added $createdShort • Last used $usedShort"
   } else {
     "Added $createdShort"
   }
+}
+
+private fun formatIsoDate(iso: String): String {
+  if (iso.isBlank()) return "Unknown"
+  val candidate = iso.trim()
+  val patterns = listOf(
+    "yyyy-MM-dd'T'HH:mm:ss.SSSSSSX",
+    "yyyy-MM-dd'T'HH:mm:ss.SSSX",
+    "yyyy-MM-dd'T'HH:mm:ssX",
+    "yyyy-MM-dd'T'HH:mm:ss"
+  )
+  val outputFormat = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault())
+  for (pattern in patterns) {
+    val parsed = runCatching {
+      SimpleDateFormat(pattern, Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+      }.parse(candidate)
+    }.getOrNull()
+    if (parsed != null) return outputFormat.format(parsed)
+  }
+  return candidate.take(10).ifBlank { "Unknown" }
 }

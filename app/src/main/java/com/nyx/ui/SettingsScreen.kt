@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -85,6 +86,20 @@ import com.nyx.core.sync.CloudSyncStatus
 import java.text.DateFormat
 import java.util.Date
 
+private enum class CloudAuthTab {
+  SIGN_IN,
+  CREATE_ACCOUNT
+}
+
+private enum class CloudAuthAction {
+  SIGN_IN,
+  REGISTER,
+  PAIR,
+  SIGN_OUT
+}
+
+private val USERNAME_PATTERN = Regex("^[A-Za-z0-9._-]{3,32}$")
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -95,6 +110,7 @@ fun SettingsScreen(
   activePairing: PairingCreateResponse? = null,
   pairingSecondsRemaining: Long = 0L,
   pairingLookup: PairingLookupResponse? = null,
+  approvedDeviceLabel: String? = null,
   passkeys: List<PasskeyCredentialSummary> = emptyList(),
   linkedDevices: List<LinkedDeviceSummary> = emptyList(),
   isLoadingDevices: Boolean = false,
@@ -129,21 +145,24 @@ fun SettingsScreen(
   val context = LocalContext.current
   var pendingExportPayload by remember { mutableStateOf<String?>(null) }
   var cloudUsername by rememberSaveable { mutableStateOf("") }
+  var selectedAuthTab by rememberSaveable { mutableStateOf(CloudAuthTab.SIGN_IN) }
+  var activeAuthAction by remember { mutableStateOf<CloudAuthAction?>(null) }
+  var showSignOutConfirm by remember { mutableStateOf(false) }
   var showApprovePairingDialog by remember { mutableStateOf(false) }
   var showManageDevicesDialog by remember { mutableStateOf(false) }
+
+  LaunchedEffect(authState.isBusy) {
+    if (!authState.isBusy) activeAuthAction = null
+  }
 
   LaunchedEffect(authState.isSignedIn) {
     if (authState.isSignedIn) {
       cloudUsername = ""
+      selectedAuthTab = CloudAuthTab.SIGN_IN
     } else {
+      showSignOutConfirm = false
       showApprovePairingDialog = false
       showManageDevicesDialog = false
-    }
-  }
-
-  LaunchedEffect(authState.notice) {
-    if (showApprovePairingDialog && authState.notice?.startsWith("Approved linking") == true) {
-      showApprovePairingDialog = false
     }
   }
 
@@ -462,17 +481,6 @@ fun SettingsScreen(
               modifier = Modifier.testTag("cloud_sync_now_button")
             ) { Text("Sync now") }
             OutlinedButton(
-              onClick = onSignOut,
-              enabled = !authState.isBusy,
-              modifier = Modifier.testTag("cloud_sign_out_button")
-            ) { Text("Sign out") }
-          }
-          Spacer(Modifier.height(8.dp))
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            OutlinedButton(
               onClick = {
                 onClearAuthMessages()
                 onClearPairingLookup()
@@ -489,7 +497,13 @@ fun SettingsScreen(
               Spacer(Modifier.size(6.dp))
               Text("Link a New Device")
             }
-            TextButton(
+          }
+          Spacer(Modifier.height(8.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            OutlinedButton(
               onClick = {
                 onClearAuthMessages()
                 onLoadPasskeysAndDevices()
@@ -506,85 +520,187 @@ fun SettingsScreen(
               Spacer(Modifier.size(6.dp))
               Text("Passkeys & Linked Devices")
             }
+            TextButton(
+              onClick = { showSignOutConfirm = true },
+              enabled = !authState.isBusy,
+              modifier = Modifier.testTag("cloud_sign_out_button")
+            ) {
+              Text(
+                if (authState.isBusy && activeAuthAction == CloudAuthAction.SIGN_OUT) {
+                  "Signing out…"
+                } else {
+                  "Sign out"
+                }
+              )
+            }
           }
         } else {
-          Text(
-            text = "Sign in with a passkey, create a new passwordless account, or link this " +
-              "device via QR or code from an already signed-in device. Signing out never deletes " +
-              "local Nyx data.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-          Spacer(Modifier.height(12.dp))
           val authEnabled = !authState.isBusy && authState.configurationMessage == null
-          Button(
-            onClick = {
-              onClearAuthMessages()
-              onSignInWithPasskey()
-            },
-            enabled = authEnabled,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("cloud_passkey_sign_in_button")
+          val trimmedUsername = cloudUsername.trim()
+          val usernameIsValid = USERNAME_PATTERN.matches(trimmedUsername)
+          val showUsernameError = trimmedUsername.isNotEmpty() && !usernameIsValid
+
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            Icon(
-              imageVector = Icons.Rounded.Key,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.size(8.dp))
-            Text(if (authState.isBusy) "Signing in…" else "Sign in with Passkey")
-          }
-          Spacer(Modifier.height(12.dp))
-          OutlinedTextField(
-            value = cloudUsername,
-            onValueChange = { cloudUsername = it },
-            label = { Text("Username for new account") },
-            singleLine = true,
-            enabled = !authState.isBusy,
-            keyboardOptions = KeyboardOptions(
-              keyboardType = KeyboardType.Ascii,
-              imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-              onDone = {
-                if (cloudUsername.isNotBlank() && authEnabled) {
-                  onRegisterWithPasskey(cloudUsername)
+            FilterChip(
+              selected = selectedAuthTab == CloudAuthTab.SIGN_IN,
+              onClick = {
+                if (selectedAuthTab != CloudAuthTab.SIGN_IN) {
+                  selectedAuthTab = CloudAuthTab.SIGN_IN
+                  onClearAuthMessages()
                 }
-              }
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("cloud_username_field")
-          )
-          Spacer(Modifier.height(10.dp))
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            OutlinedButton(
-              onClick = {
-                onClearAuthMessages()
-                onRegisterWithPasskey(cloudUsername)
               },
-              enabled = cloudUsername.isNotBlank() && authEnabled,
-              modifier = Modifier.testTag("cloud_passkey_register_button")
-            ) { Text("Create account with Passkey") }
+              label = { Text("Sign in") },
+              modifier = Modifier.testTag("cloud_auth_tab_sign_in")
+            )
+            FilterChip(
+              selected = selectedAuthTab == CloudAuthTab.CREATE_ACCOUNT,
+              onClick = {
+                if (selectedAuthTab != CloudAuthTab.CREATE_ACCOUNT) {
+                  selectedAuthTab = CloudAuthTab.CREATE_ACCOUNT
+                  onClearAuthMessages()
+                }
+              },
+              label = { Text("Create account") },
+              modifier = Modifier.testTag("cloud_auth_tab_create_account")
+            )
+          }
+          Spacer(Modifier.height(10.dp))
+
+          if (selectedAuthTab == CloudAuthTab.SIGN_IN) {
+            Text(
+              text = "Sign in with a passkey saved on this device, or link from a device that's already signed in.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+              onClick = {
+                activeAuthAction = CloudAuthAction.SIGN_IN
+                onClearAuthMessages()
+                onSignInWithPasskey()
+              },
+              enabled = authEnabled,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_passkey_sign_in_button")
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Key,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(Modifier.size(8.dp))
+              Text(
+                if (authState.isBusy && activeAuthAction == CloudAuthAction.SIGN_IN) {
+                  "Signing in…"
+                } else {
+                  "Sign in with Passkey"
+                }
+              )
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
               onClick = {
+                activeAuthAction = CloudAuthAction.PAIR
                 onClearAuthMessages()
                 onStartPairing()
               },
               enabled = authEnabled,
-              modifier = Modifier.testTag("cloud_link_device_button")
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_link_device_button")
             ) {
               Icon(
                 imageVector = Icons.Outlined.QrCode2,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
               )
-              Spacer(Modifier.size(6.dp))
-              Text("Link via QR or Code")
+              Spacer(Modifier.size(8.dp))
+              Text(
+                if (authState.isBusy && activeAuthAction == CloudAuthAction.PAIR) {
+                  "Starting pairing…"
+                } else {
+                  "Link via QR or Code"
+                }
+              )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+              text = "Already signed in on another phone or tablet? Link this device in seconds without typing.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          } else {
+            Text(
+              text = "Pick a username and save a passkey on this device. You can link more devices afterward.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+              value = cloudUsername,
+              onValueChange = {
+                cloudUsername = it
+                if (authState.error != null) onClearAuthMessages()
+              },
+              label = { Text("Username") },
+              singleLine = true,
+              enabled = !authState.isBusy,
+              isError = showUsernameError,
+              supportingText = {
+                Text(
+                  text = "3–32 characters: letters, numbers, ., _, or -",
+                  color = if (showUsernameError) {
+                    MaterialTheme.colorScheme.error
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  }
+                )
+              },
+              keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Done
+              ),
+              keyboardActions = KeyboardActions(
+                onDone = {
+                  if (usernameIsValid && authEnabled) {
+                    activeAuthAction = CloudAuthAction.REGISTER
+                    onClearAuthMessages()
+                    onRegisterWithPasskey(trimmedUsername)
+                  }
+                }
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_username_field")
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+              onClick = {
+                activeAuthAction = CloudAuthAction.REGISTER
+                onClearAuthMessages()
+                onRegisterWithPasskey(trimmedUsername)
+              },
+              enabled = usernameIsValid && authEnabled,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_passkey_register_button")
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Key,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(Modifier.size(8.dp))
+              Text(
+                if (authState.isBusy && activeAuthAction == CloudAuthAction.REGISTER) {
+                  "Creating account…"
+                } else {
+                  "Create account with Passkey"
+                }
+              )
             }
           }
         }
@@ -680,11 +796,40 @@ fun SettingsScreen(
     }
   }
 
+  if (showSignOutConfirm) {
+    AlertDialog(
+      onDismissRequest = { showSignOutConfirm = false },
+      title = { Text("Sign out of Nyx Cloud?") },
+      text = {
+        Text(
+          "Your local tasks, habits, and notes stay on this device. You can sign back in anytime with your passkey."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showSignOutConfirm = false
+            activeAuthAction = CloudAuthAction.SIGN_OUT
+            onSignOut()
+          },
+          modifier = Modifier.testTag("cloud_sign_out_confirm_button")
+        ) { Text("Sign out") }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showSignOutConfirm = false },
+          modifier = Modifier.testTag("cloud_sign_out_cancel_button")
+        ) { Text("Cancel") }
+      }
+    )
+  }
+
   if (activePairing != null) {
     PairingWaitDialog(
       pairing = activePairing,
       remainingSeconds = pairingSecondsRemaining,
       error = authState.error,
+      onGenerateNewCode = onStartPairing,
       onCancel = onCancelPairing
     )
   }
@@ -693,10 +838,12 @@ fun SettingsScreen(
     ApproveDevicePairingDialog(
       isBusy = authState.isBusy,
       lookupResult = pairingLookup,
+      approvedDeviceLabel = approvedDeviceLabel,
       error = authState.error,
       onLookup = onLookupPairing,
       onConfirmApprove = onApprovePairing,
       onClearLookup = onClearPairingLookup,
+      onClearError = onClearAuthMessages,
       onDismiss = {
         showApprovePairingDialog = false
         onClearPairingLookup()

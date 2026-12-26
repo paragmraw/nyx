@@ -62,6 +62,9 @@ class NyxAppViewModel @Inject constructor(
   private val _pairingLookup = MutableStateFlow<PairingLookupResponse?>(null)
   val pairingLookup: StateFlow<PairingLookupResponse?> = _pairingLookup.asStateFlow()
 
+  private val _approvedDeviceLabel = MutableStateFlow<String?>(null)
+  val approvedDeviceLabel: StateFlow<String?> = _approvedDeviceLabel.asStateFlow()
+
   private val _passkeys = MutableStateFlow<List<PasskeyCredentialSummary>>(emptyList())
   val passkeys: StateFlow<List<PasskeyCredentialSummary>> = _passkeys.asStateFlow()
 
@@ -204,6 +207,7 @@ class NyxAppViewModel @Inject constructor(
   fun startDevicePairing() {
     pairingPollJob?.cancel()
     pairingCountdownJob?.cancel()
+    authRepository.clearMessages()
     viewModelScope.launch {
       authRepository.startPairing(currentDeviceLabel())
         .onSuccess { created ->
@@ -249,6 +253,8 @@ class NyxAppViewModel @Inject constructor(
   }
 
   fun lookupPairingCode(qrPayloadOrCode: String) {
+    _approvedDeviceLabel.value = null
+    authRepository.clearMessages()
     viewModelScope.launch {
       authRepository.lookupPairing(qrPayloadOrCode)
         .onSuccess { _pairingLookup.value = it }
@@ -257,6 +263,7 @@ class NyxAppViewModel @Inject constructor(
 
   fun clearPairingLookup() {
     _pairingLookup.value = null
+    _approvedDeviceLabel.value = null
     authRepository.clearMessages()
   }
 
@@ -265,6 +272,7 @@ class NyxAppViewModel @Inject constructor(
       authRepository.approvePairing(lookup)
         .onSuccess {
           _pairingLookup.value = null
+          _approvedDeviceLabel.value = lookup.deviceLabel
           loadPasskeysAndDevices()
         }
     }

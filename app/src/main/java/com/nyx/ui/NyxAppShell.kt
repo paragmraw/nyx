@@ -109,6 +109,7 @@ fun NyxAppShell(
   val activePairing by viewModel.activePairing.collectAsStateWithLifecycle()
   val pairingSecondsRemaining by viewModel.pairingSecondsRemaining.collectAsStateWithLifecycle()
   val pairingLookup by viewModel.pairingLookup.collectAsStateWithLifecycle()
+  val approvedDeviceLabel by viewModel.approvedDeviceLabel.collectAsStateWithLifecycle()
   val passkeys by viewModel.passkeys.collectAsStateWithLifecycle()
   val linkedDevices by viewModel.linkedDevices.collectAsStateWithLifecycle()
   val isLoadingDevices by viewModel.isLoadingDevices.collectAsStateWithLifecycle()
@@ -407,6 +408,7 @@ fun NyxAppShell(
                 activePairing = activePairing,
                 pairingSecondsRemaining = pairingSecondsRemaining,
                 pairingLookup = pairingLookup,
+                approvedDeviceLabel = approvedDeviceLabel,
                 passkeys = passkeys,
                 linkedDevices = linkedDevices,
                 isLoadingDevices = isLoadingDevices,

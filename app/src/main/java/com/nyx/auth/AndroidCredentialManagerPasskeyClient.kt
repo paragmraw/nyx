@@ -83,7 +83,11 @@ class AndroidCredentialManagerPasskeyClient(
     } catch (domError: CreatePublicKeyCredentialDomException) {
       Result.failure(
         IllegalStateException(
-          "Passkey creation failed (${domError.domError.type})${detailSuffix(domError.errorMessage)}."
+          friendlyDomError(
+            action = "creating a passkey",
+            type = domError.domError.type,
+            rawMessage = domError.errorMessage
+          )
         )
       )
     } catch (error: CreateCredentialException) {
@@ -141,7 +145,11 @@ class AndroidCredentialManagerPasskeyClient(
     } catch (domError: GetPublicKeyCredentialDomException) {
       Result.failure(
         IllegalStateException(
-          "Passkey sign-in failed (${domError.domError.type})${detailSuffix(domError.errorMessage)}."
+          friendlyDomError(
+            action = "signing in with a passkey",
+            type = domError.domError.type,
+            rawMessage = domError.errorMessage
+          )
         )
       )
     } catch (error: GetCredentialException) {
@@ -150,6 +158,30 @@ class AndroidCredentialManagerPasskeyClient(
           "Passkey sign-in failed${detailSuffix(error.errorMessage)}."
         )
       )
+    }
+  }
+
+  private fun friendlyDomError(action: String, type: String, rawMessage: CharSequence?): String {
+    val normalized = type.lowercase()
+    return when {
+      "not_allowed" in normalized || "notallowed" in normalized ->
+        "Passkey prompt was cancelled or timed out. Please try again."
+      "invalid_state" in normalized || "invalidstate" in normalized ->
+        "A passkey for this account is already saved on this device."
+      "security" in normalized ->
+        "Could not verify this app with the server domain. Make sure you're on the latest app version."
+      "not_supported" in normalized || "notsupported" in normalized ->
+        "Passkeys aren't supported by the selected provider on this device."
+      "timeout" in normalized ->
+        "The passkey request timed out. Please try again."
+      else -> {
+        val cleaned = rawMessage?.toString()?.trim().orEmpty()
+        if (cleaned.isNotEmpty()) {
+          "Something went wrong while $action: $cleaned"
+        } else {
+          "Something went wrong while $action. Please try again."
+        }
+      }
     }
   }
 
