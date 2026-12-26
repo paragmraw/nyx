@@ -138,7 +138,10 @@ class CalendarViewModel @Inject constructor(
 
     val dayStart = flags.selectedDateMillis
     val dayEnd = FilterEvaluator.endOfDay(dayStart)
-    val dayEvents = visibleMerged.filter { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayStart }
+    val dayEvents = visibleMerged.filter {
+      it.primary.startMillis <= dayEnd &&
+        (it.primary.endMillis > dayStart || it.primary.startMillis == it.primary.endMillis)
+    }
     val conflicts = FreeSlotCalculator.detectConflicts(
       events = dayEvents,
       includeDeclined = !flags.hideDeclinedEvents
@@ -200,14 +203,14 @@ class CalendarViewModel @Inject constructor(
       }
       val start = cal.timeInMillis
       val end = start + durationMinutes * 60_000L
-      taskRepository.upsertTask(
-        task.copy(
-          startMillis = start,
-          dueMillis = end,
-          durationMinutes = durationMinutes,
-          isAllDay = false
-        )
+      val updatedTask = task.copy(
+        startMillis = start,
+        dueMillis = end,
+        durationMinutes = durationMinutes,
+        isAllDay = false
       )
+      taskRepository.upsertTask(updatedTask)
+      mirrorTaskScheduleToLinkedEvents(updatedTask.id, start, end, false, updatedTask.title)
     }
   }
 
@@ -215,13 +218,91 @@ class CalendarViewModel @Inject constructor(
     val currentDur = task.durationMinutes ?: 30
     val nextDur = (currentDur + deltaMinutes).coerceIn(15, 480)
     val start = task.startMillis ?: task.dueMillis ?: return
+    val end = start + nextDur * 60_000L
     viewModelScope.launch {
-      taskRepository.upsertTask(
-        task.copy(
-          durationMinutes = nextDur,
-          dueMillis = start + nextDur * 60_000L,
-          isAllDay = false
-        )
+      val updatedTask = task.copy(
+        durationMinutes = nextDur,
+        dueMillis = end,
+        isAllDay = false
+      )
+      taskRepository.upsertTask(updatedTask)
+      mirrorTaskScheduleToLinkedEvents(updatedTask.id, start, end, false, updatedTask.title)
+    }
+  }
+
+  fun rescheduleEvent(
+    merged: MergedCalendarEvent,
+    dayStartMillis: Long,
+    startHour: Int,
+    durationMinutes: Int,
+    isAllDay: Boolean
+  ) {
+    viewModelScope.launch {
+      val baseDay = FilterEvaluator.startOfDay(dayStartMillis)
+      val (startMillis, endMillis) = if (isAllDay) {
+        baseDay to FilterEvaluator.endOfDay(baseDay)
+      } else {
+        val cal = Calendar.getInstance().apply {
+          timeInMillis = baseDay
+          set(Calendar.HOUR_OF_DAY, startHour.coerceIn(0, 23))
+          set(Calendar.MINUTE, 0)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }
+        val s = cal.timeInMillis
+        s to (s + durationMinutes.coerceIn(15, 480) * 60_000L)
+      }
+
+      val now = System.currentTimeMillis()
+      val updatedEvent = merged.primary.copy(
+        startMillis = startMillis,
+        endMillis = endMillis,
+        isAllDay = isAllDay,
+        updatedAtMillis = now
+      )
+      calendarRepository.upsertEvents(listOf(updatedEvent))
+
+      merged.primary.linkedTaskId?.takeIf { it.isNotBlank() }?.let { taskId ->
+        val task = taskRepository.observeTaskById(taskId).firstOrNull()
+        if (task != null) {
+          taskRepository.upsertTask(
+            task.copy(
+              startMillis = startMillis,
+              dueMillis = endMillis,
+              durationMinutes = if (isAllDay) null else durationMinutes.coerceIn(15, 480),
+              isAllDay = isAllDay
+            )
+          )
+        }
+      }
+
+      _syncBanner.value = "Rescheduled \"${merged.primary.title}\""
+    }
+  }
+
+  private suspend fun mirrorTaskScheduleToLinkedEvents(
+    taskId: String,
+    startMillis: Long,
+    endMillis: Long,
+    isAllDay: Boolean,
+    title: String
+  ) {
+    val linkedEvents = calendarRepository.observeExternalEvents(0L, Long.MAX_VALUE)
+      .firstOrNull()
+      .orEmpty()
+      .filter { it.linkedTaskId == taskId }
+    if (linkedEvents.isNotEmpty()) {
+      val now = System.currentTimeMillis()
+      calendarRepository.upsertEvents(
+        linkedEvents.map { ev ->
+          ev.copy(
+            title = title,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            isAllDay = isAllDay,
+            updatedAtMillis = now
+          )
+        }
       )
     }
   }
@@ -462,8 +543,8 @@ class CalendarViewModel @Inject constructor(
                 val isPrimary = !cursor.isNull(5) && cursor.getInt(5) == 1
 
                 val providerType = classifyProviderType(accountType, accountName)
-                val accountId = "android_cal_$calId"
-                val existing = existingById[accountId]
+                val accountId = "device_$calId"
+                val existing = existingById[accountId] ?: existingById["android_cal_$calId"]
                 val colorHex = colorInt?.let { String.format(Locale.US, "#%06X", 0xFFFFFF and it) }
                   ?: existing?.colorHex
                   ?: defaultProviderColor(providerType)
@@ -542,7 +623,31 @@ class CalendarViewModel @Inject constructor(
                   account?.colorHex ?: "#6366F1"
                 }
 
-                val end = if (rawEnd > begin) rawEnd else if (allDay) begin + DAY_MILLIS else begin + 3_600_000L
+                val effectiveEnd = if (rawEnd > begin) rawEnd else if (allDay) begin + DAY_MILLIS else begin + 3_600_000L
+                val (startMillis, endMillis) = if (allDay) {
+                  val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                    timeInMillis = begin
+                  }
+                  val year = utcCal.get(Calendar.YEAR)
+                  val month = utcCal.get(Calendar.MONTH)
+                  val dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH)
+                  val daySpan = (((effectiveEnd - begin).coerceAtLeast(DAY_MILLIS) + DAY_MILLIS / 2L) / DAY_MILLIS)
+                    .toInt()
+                    .coerceAtLeast(1)
+                  val localStart = Calendar.getInstance().apply {
+                    clear()
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                  }.timeInMillis
+                  val localEnd = Calendar.getInstance().apply {
+                    clear()
+                    set(year, month, dayOfMonth + daySpan - 1, 23, 59, 59)
+                    set(Calendar.MILLISECOND, 999)
+                  }.timeInMillis
+                  localStart to localEnd
+                } else {
+                  begin to effectiveEnd
+                }
                 val classification = CalendarEventClassifier.classify(
                   title = title,
                   description = desc,
@@ -552,14 +657,14 @@ class CalendarViewModel @Inject constructor(
                 )
 
                 val mappedEvent = ExternalCalendarEvent(
-                  id = "ext_${calId}_${eventId}_$begin",
+                  id = "${accountId}_${eventId}_$startMillis",
                   accountId = accountId,
                   externalEventId = eventId,
                   title = title,
                   description = desc,
                   location = loc,
-                  startMillis = begin,
-                  endMillis = end,
+                  startMillis = startMillis,
+                  endMillis = endMillis,
                   isAllDay = allDay,
                   colorHex = displayColor,
                   isReadOnly = true,
@@ -578,9 +683,60 @@ class CalendarViewModel @Inject constructor(
             }
           }
 
+          val existingLinkedEvents = calendarRepository.observeExternalEvents(0L, Long.MAX_VALUE)
+            .firstOrNull()
+            .orEmpty()
+            .filter { !it.linkedTaskId.isNullOrBlank() }
+
           eventsByAccount.forEach { (accountId, events) ->
-            calendarRepository.replaceEventsForAccount(accountId, events)
+            val prevForAccount = existingLinkedEvents.filter { it.accountId == accountId }
+            val byExternalId = HashMap<String, String>()
+            val byUid = HashMap<String, String>()
+            for (prev in prevForAccount) {
+              val tid = prev.linkedTaskId ?: continue
+              if (prev.externalEventId.isNotBlank()) byExternalId[prev.externalEventId] = tid
+              prev.iCalUid?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let { byUid[it] = tid }
+            }
+            val reconciled = events.map { ev ->
+              val tid = byExternalId[ev.externalEventId]
+                ?: ev.iCalUid?.trim()?.lowercase(Locale.US)?.let { byUid[it] }
+              if (tid == null) {
+                ev
+              } else {
+                val task = taskRepository.observeTaskById(tid).firstOrNull()
+                if (task != null && task.status == TaskStatus.ACTIVE) {
+                  val nextDur = if (ev.isAllDay) null else {
+                    ((ev.endMillis - ev.startMillis) / 60_000L).toInt().coerceAtLeast(15)
+                  }
+                  if (
+                    task.startMillis != ev.startMillis ||
+                    task.dueMillis != ev.endMillis ||
+                    task.isAllDay != ev.isAllDay ||
+                    task.title != ev.title
+                  ) {
+                    taskRepository.upsertTask(
+                      task.copy(
+                        title = ev.title,
+                        startMillis = ev.startMillis,
+                        dueMillis = ev.endMillis,
+                        durationMinutes = nextDur,
+                        isAllDay = ev.isAllDay
+                      )
+                    )
+                  }
+                }
+                ev.copy(linkedTaskId = tid)
+              }
+            }
+            calendarRepository.replaceEventsForAccount(accountId, reconciled)
           }
+
+          // Retire legacy/duplicate device calendar accounts so events are not stored twice.
+          existingById.keys
+            .filter { id -> id == "android_local_calendar" || id.startsWith("android_cal_") }
+            .forEach { legacyId ->
+              runCatching { calendarRepository.deleteAccount(legacyId) }
+            }
 
           runCatching { calendarRepository.syncExternalCalendars(_viewMode.value) }
 

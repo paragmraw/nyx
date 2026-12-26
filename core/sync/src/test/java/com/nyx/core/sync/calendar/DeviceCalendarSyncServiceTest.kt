@@ -252,4 +252,132 @@ class DeviceCalendarSyncServiceTest {
       context.deleteDatabase(dbName)
     }
   }
+
+  @Test
+  fun normalizeAllDayToLocalRange_keepsDec24EventOnDec24InPositiveAndNegativeTimeZones() {
+    val utc = java.util.TimeZone.getTimeZone("UTC")
+    val beginUtc = java.util.Calendar.getInstance(utc).apply {
+      clear()
+      set(2026, java.util.Calendar.DECEMBER, 24, 0, 0, 0)
+    }.timeInMillis
+    val endUtc = java.util.Calendar.getInstance(utc).apply {
+      clear()
+      set(2026, java.util.Calendar.DECEMBER, 25, 0, 0, 0)
+    }.timeInMillis
+
+    for (tzId in listOf("Asia/Kolkata", "America/New_York")) {
+      val tz = java.util.TimeZone.getTimeZone(tzId)
+      val (localStart, localEnd) = DeviceCalendarSyncService.normalizeAllDayToLocalRange(beginUtc, endUtc, tz)
+      val startCal = java.util.Calendar.getInstance(tz).apply { timeInMillis = localStart }
+      val endCal = java.util.Calendar.getInstance(tz).apply { timeInMillis = localEnd }
+
+      assertEquals(2026, startCal.get(java.util.Calendar.YEAR))
+      assertEquals(java.util.Calendar.DECEMBER, startCal.get(java.util.Calendar.MONTH))
+      assertEquals(24, startCal.get(java.util.Calendar.DAY_OF_MONTH))
+      assertEquals(0, startCal.get(java.util.Calendar.HOUR_OF_DAY))
+      assertEquals(0, startCal.get(java.util.Calendar.MINUTE))
+
+      assertEquals(2026, endCal.get(java.util.Calendar.YEAR))
+      assertEquals(java.util.Calendar.DECEMBER, endCal.get(java.util.Calendar.MONTH))
+      assertEquals(24, endCal.get(java.util.Calendar.DAY_OF_MONTH))
+      assertEquals(23, endCal.get(java.util.Calendar.HOUR_OF_DAY))
+      assertEquals(59, endCal.get(java.util.Calendar.MINUTE))
+    }
+  }
+
+  @Test
+  fun reconcileLinkedEventsAndTasks_preservesLinkAndUpdatesTaskSchedule() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val dbName = "nyx_reschedule_test_${System.nanoTime()}.db"
+    val roomDb = Room.databaseBuilder(context, NyxDatabase::class.java, dbName)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val widgetNotifier = object : com.nyx.core.domain.repository.WidgetRefreshNotifier {
+        override fun notifyDataChanged(scope: String) {}
+      }
+      val calendarRepo = com.nyx.core.database.repository.CalendarRepositoryImpl(
+        calendarDao = roomDb.calendarDao(),
+        widgetRefreshNotifier = widgetNotifier
+      )
+      val taskRepo = com.nyx.core.database.repository.TaskRepositoryImpl(
+        taskDao = roomDb.taskDao(),
+        recurrenceCalculator = com.nyx.core.domain.engine.RecurrenceCalculator(),
+        widgetRefreshNotifier = widgetNotifier,
+        alarmScheduling = object : com.nyx.core.domain.scheduling.AlarmScheduling {
+          override suspend fun scheduleTaskReminders(task: com.nyx.core.domain.model.TaskItem) {}
+          override suspend fun cancelReminders(reminderIds: Collection<String>) {}
+          override suspend fun reconcileAll() {}
+        }
+      )
+
+      calendarRepo.upsertAccount(
+        com.nyx.core.domain.model.ExternalCalendarAccount(
+          id = "device_1",
+          providerType = CalendarProviderType.GOOGLE_CALENDAR,
+          displayName = "Work Google",
+          accountIdentifier = "alice@gmail.com"
+        )
+      )
+      taskRepo.upsertTask(
+        com.nyx.core.domain.model.TaskItem(
+          id = "task_1",
+          title = "Design Review",
+          status = com.nyx.core.domain.model.TaskStatus.ACTIVE,
+          startMillis = 10_000_000L,
+          dueMillis = 13_600_000L,
+          durationMinutes = 60,
+          isAllDay = false
+        )
+      )
+      calendarRepo.upsertEvents(
+        listOf(
+          com.nyx.core.domain.model.ExternalCalendarEvent(
+            id = "device_1_evt_old",
+            accountId = "device_1",
+            externalEventId = "evt_42",
+            iCalUid = "uid-42",
+            title = "Design Review",
+            startMillis = 10_000_000L,
+            endMillis = 13_600_000L,
+            isAllDay = false,
+            linkedTaskId = "task_1"
+          )
+        )
+      )
+
+      val movedStart = 20_000_000L
+      val movedEnd = 25_400_000L // 90 minutes later
+      val incoming = listOf(
+        com.nyx.core.domain.model.ExternalCalendarEvent(
+          id = "device_1_evt_new",
+          accountId = "device_1",
+          externalEventId = "evt_42",
+          iCalUid = "uid-42",
+          title = "Design Review (Moved)",
+          startMillis = movedStart,
+          endMillis = movedEnd,
+          isAllDay = false
+        )
+      )
+
+      val reconciled = DeviceCalendarSyncService.reconcileLinkedEventsAndTasks(
+        calendarRepository = calendarRepo,
+        taskRepository = taskRepo,
+        accountId = "device_1",
+        incomingEvents = incoming
+      )
+
+      assertEquals("task_1", reconciled.single().linkedTaskId)
+      val updatedTask = taskRepo.observeTaskById("task_1").first()!!
+      assertEquals("Design Review (Moved)", updatedTask.title)
+      assertEquals(movedStart, updatedTask.startMillis)
+      assertEquals(movedEnd, updatedTask.dueMillis)
+      assertEquals(90, updatedTask.durationMinutes)
+      assertFalse(updatedTask.isAllDay)
+    } finally {
+      roomDb.close()
+      context.deleteDatabase(dbName)
+    }
+  }
 }

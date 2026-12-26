@@ -351,12 +351,14 @@ internal fun EventDetailSheet(
   dateFmt: SimpleDateFormat,
   onDismiss: () -> Unit,
   onPromoteToTask: (MergedCalendarEvent) -> Unit,
-  onKeepSeparate: (String, String) -> Unit
+  onKeepSeparate: (String, String) -> Unit,
+  onReschedule: ((MergedCalendarEvent, Long, Int, Int, Boolean) -> Unit)? = null
 ) {
   val context = LocalContext.current
   val event = merged.primary
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val fallbackColor = MaterialTheme.colorScheme.secondary
+  var showRescheduleDialog by remember { mutableStateOf(false) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -534,6 +536,17 @@ internal fun EventDetailSheet(
           }
         }
 
+        if (onReschedule != null) {
+          OutlinedButton(
+            onClick = { showRescheduleDialog = true },
+            modifier = Modifier.testTag("calendar_event_reschedule_button")
+          ) {
+            Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Reschedule")
+          }
+        }
+
         if (merged.duplicates.isNotEmpty()) {
           val dup = merged.duplicates.first()
           TextButton(onClick = {
@@ -549,6 +562,83 @@ internal fun EventDetailSheet(
 
       Spacer(Modifier.height(12.dp))
     }
+  }
+
+  if (showRescheduleDialog && onReschedule != null) {
+    val initialCal = remember(event.startMillis) {
+      java.util.Calendar.getInstance().apply { timeInMillis = event.startMillis }
+    }
+    var dayOffset by remember { mutableIntStateOf(0) }
+    var isAllDay by remember { mutableStateOf(event.isAllDay) }
+    var pickedHour by remember { mutableIntStateOf(initialCal.get(java.util.Calendar.HOUR_OF_DAY).coerceIn(6, 22)) }
+    val initialDur = ((event.endMillis - event.startMillis) / 60_000L).toInt().coerceIn(30, 120)
+    var pickedDuration by remember { mutableIntStateOf(listOf(30, 60, 90, 120).minByOrNull { kotlin.math.abs(it - initialDur) } ?: 60) }
+
+    AlertDialog(
+      onDismissRequest = { showRescheduleDialog = false },
+      title = { Text("Reschedule Event") },
+      text = {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Text("Day", style = MaterialTheme.typography.titleSmall)
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(-1 to "-1d", 0 to "Same", 1 to "+1d").forEach { (off, label) ->
+              FilterChip(
+                selected = dayOffset == off,
+                onClick = { dayOffset = off },
+                label = { Text(label) }
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text("All day", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = isAllDay, onCheckedChange = { isAllDay = it })
+          }
+          if (!isAllDay) {
+            Text("Start: ${pickedHour.toString().padStart(2, '0')}:00", style = MaterialTheme.typography.titleSmall)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              items((6..22).toList()) { h ->
+                FilterChip(
+                  selected = pickedHour == h,
+                  onClick = { pickedHour = h },
+                  label = { Text("$h:00") }
+                )
+              }
+            }
+            Text("Duration: ${pickedDuration}m", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              listOf(30, 60, 90, 120).forEach { dur ->
+                FilterChip(
+                  selected = pickedDuration == dur,
+                  onClick = { pickedDuration = dur },
+                  label = { Text("${dur}m") }
+                )
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(onClick = {
+          val targetDay = com.nyx.core.domain.engine.FilterEvaluator.startOfDay(event.startMillis) +
+            dayOffset * 86_400_000L
+          onReschedule(merged, targetDay, pickedHour, pickedDuration, isAllDay)
+          showRescheduleDialog = false
+          onDismiss()
+        }) { Text("Save") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showRescheduleDialog = false }) { Text("Cancel") }
+      }
+    )
   }
 }
 

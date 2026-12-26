@@ -268,7 +268,11 @@ object CalendarDeduplicationEngine {
       val extA = a.event.externalEventId
       val extB = b.event.externalEventId
       val sameExternalAndStart = extA.isNotBlank() && extA == extB && a.event.startMillis == b.event.startMillis
-      if (!sameExternalAndStart) return false
+      val sameAllDayHoliday = a.event.isAllDay && b.event.isAllDay &&
+        a.normalizedTitle.isNotEmpty() &&
+        a.normalizedTitle == b.normalizedTitle &&
+        abs(a.event.startMillis - b.event.startMillis) <= FIVE_MINUTES_MS
+      if (!sameExternalAndStart && !sameAllDayHoliday) return false
     }
     return true
   }

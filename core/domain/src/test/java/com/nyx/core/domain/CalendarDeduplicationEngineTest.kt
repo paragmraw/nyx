@@ -368,6 +368,45 @@ class CalendarDeduplicationEngineTest {
   }
 
   @Test
+  fun `identical all-day holiday events in same legacy account collapse into one`() {
+    val dec25Start = 1798156800000L
+    val dec25End = dec25Start + 86_400_000L
+    val legacyAccount = ExternalCalendarAccount(
+      id = "android_local_calendar",
+      providerType = CalendarProviderType.LOCAL_ANDROID_PROVIDER,
+      displayName = "Device Calendars",
+      accountIdentifier = "android_provider"
+    )
+    val xmas1 = ExternalCalendarEvent(
+      id = "ext_94",
+      accountId = legacyAccount.id,
+      externalEventId = "94",
+      title = "Christmas",
+      startMillis = dec25Start,
+      endMillis = dec25End,
+      isAllDay = true
+    )
+    val xmas2 = ExternalCalendarEvent(
+      id = "ext_212",
+      accountId = legacyAccount.id,
+      externalEventId = "212",
+      title = "Christmas",
+      startMillis = dec25Start,
+      endMillis = dec25End,
+      isAllDay = true
+    )
+
+    val result = CalendarDeduplicationEngine.deduplicate(
+      events = listOf(xmas1, xmas2),
+      accountsById = mapOf(legacyAccount.id to legacyAccount)
+    )
+
+    assertEquals(1, result.mergedEvents.size)
+    assertEquals(1, result.suppressedCount)
+    assertEquals("Christmas", result.mergedEvents.single().primary.title)
+  }
+
+  @Test
   fun `calendar dedup models round trip with kotlinx serialization`() {
     val json = Json { encodeDefaults = true }
     val override = CalendarDedupOverride(id = "ovr_1", eventKeyA = "a", eventKeyB = "b", createdAtMillis = 123L)

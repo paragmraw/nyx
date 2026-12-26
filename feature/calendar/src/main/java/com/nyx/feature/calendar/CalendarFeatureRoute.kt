@@ -139,7 +139,8 @@ fun CalendarFeatureRoute(
     d != null && d in selectedDayStart..selectedDayEnd
   }
   val dayEvents = state.mergedEvents.filter {
-    it.primary.startMillis <= selectedDayEnd && it.primary.endMillis >= selectedDayStart
+    it.primary.startMillis <= selectedDayEnd &&
+      (it.primary.endMillis > selectedDayStart || it.primary.startMillis == it.primary.endMillis)
   }
   val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
 
@@ -436,7 +437,8 @@ fun CalendarFeatureRoute(
       dateFmt = dayTitleFmt,
       onDismiss = { selectedEvent = null },
       onPromoteToTask = viewModel::promoteEventToTask,
-      onKeepSeparate = viewModel::keepDuplicatesSeparate
+      onKeepSeparate = viewModel::keepDuplicatesSeparate,
+      onReschedule = viewModel::rescheduleEvent
     )
   }
 
@@ -618,7 +620,10 @@ private fun MonthlyCalendarSection(
               val dayStart = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, dom) }.timeInMillis
               val dayEnd = FilterEvaluator.endOfDay(dayStart)
               val hasTasks = tasks.any { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd }
-              val hasEvents = events.any { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayStart }
+              val hasEvents = events.any {
+                it.primary.startMillis <= dayEnd &&
+                  (it.primary.endMillis > dayStart || it.primary.startMillis == it.primary.endMillis)
+              }
               val isSelected = dom == selectedDom
               Box(
                 modifier = Modifier
@@ -689,7 +694,10 @@ private fun WeeklyStripSection(
       val dayMs = startOfWeek + offset * 86_400_000L
       val dayEnd = FilterEvaluator.endOfDay(dayMs)
       val count = tasks.count { (it.startMillis ?: it.dueMillis) in dayMs..dayEnd } +
-        events.count { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayMs }
+        events.count {
+          it.primary.startMillis <= dayEnd &&
+            (it.primary.endMillis > dayMs || it.primary.startMillis == it.primary.endMillis)
+        }
       val selected = dayMs == selectedDayStart
       NyxSurfaceCard(
         modifier = Modifier.weight(1f),
@@ -734,7 +742,10 @@ private fun MultiDayColumnsView(
       val dayStart = startDayMillis + offset * 86_400_000L
       val dayEnd = FilterEvaluator.endOfDay(dayStart)
       val colTasks = tasks.filter { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd }
-      val colEvents = events.filter { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayStart }
+      val colEvents = events.filter {
+        it.primary.startMillis <= dayEnd &&
+          (it.primary.endMillis > dayStart || it.primary.startMillis == it.primary.endMillis)
+      }
       NyxSurfaceCard(
         modifier = Modifier.weight(1f),
         contentPadding = PaddingValues(10.dp),

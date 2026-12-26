@@ -217,6 +217,19 @@ class AssistantActionExecutor(
       listId = newListId
     )
     taskRepository.upsertTask(updated)
+    if (updated.dueMillis != task.dueMillis || updated.title != task.title) {
+      val s = updated.startMillis ?: updated.dueMillis
+      val e = updated.dueMillis ?: s
+      if (s != null && e != null) {
+        mirrorTaskScheduleToLinkedEvents(
+          taskId = updated.id,
+          startMillis = s,
+          endMillis = if (e > s) e else s + 3_600_000L,
+          isAllDay = updated.isAllDay,
+          title = updated.title
+        )
+      }
+    }
     return ActionExecutionOutcome.Success("Updated \"${updated.title}\"")
   }
 
@@ -750,7 +763,42 @@ class AssistantActionExecutor(
         isAllDay = false
       )
     )
+    mirrorTaskScheduleToLinkedEvents(
+      taskId = task.id,
+      startMillis = startMillis,
+      endMillis = endMillis,
+      isAllDay = false,
+      title = task.title
+    )
     return ActionExecutionOutcome.Success("Time-blocked \"${task.title}\" (${durationMinutes}m)")
+  }
+
+  private suspend fun mirrorTaskScheduleToLinkedEvents(
+    taskId: String,
+    startMillis: Long,
+    endMillis: Long,
+    isAllDay: Boolean,
+    title: String
+  ) {
+    val repo = calendarRepository ?: return
+    val linked = repo.observeExternalEvents(0L, Long.MAX_VALUE)
+      .firstOrNull()
+      .orEmpty()
+      .filter { it.linkedTaskId == taskId }
+    if (linked.isNotEmpty()) {
+      val now = nowMillis()
+      repo.upsertEvents(
+        linked.map { ev ->
+          ev.copy(
+            title = title,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            isAllDay = isAllDay,
+            updatedAtMillis = now
+          )
+        }
+      )
+    }
   }
 
   private suspend fun handleToggleCalendarAccount(payload: Map<String, String>): ActionExecutionOutcome {
