@@ -13,6 +13,12 @@ export default defineRailway(() => {
     },
   });
   Postgres.networking = { privateNetworkEndpoint: "postgres" };
+  // Keep Postgres awake: Railway private-network TCP (postgres.railway.internal)
+  // does not wake a sleeping database service.
+  Postgres.deploy = {
+    ...Postgres.deploy,
+    sleepApplication: false,
+  };
 
   const nyx = service("nyx", {
     // Railway deploys backend/ from main after the repository is connected.
@@ -40,23 +46,13 @@ export default defineRailway(() => {
       restartPolicyMaxRetries: 10,
       drainingSeconds: 20,
       overlapSeconds: 10,
-      // Railway "Replica Limits": cap each replica at 1 vCPU / 1 GiB. This bounds
-      // cost without changing the one-replica baseline; raise both values if the
-      // sync workload ever needs more headroom.
-      limitOverride: { containers: { cpu: 1, memoryBytes: 1_073_741_824 } },
     },
     replicas: { [REGION]: 1 },
     env: {
-      ACCESS_TOKEN_MINUTES: preserve(),
       DATABASE_URL: Postgres.env.DATABASE_URL,
-      ENVIRONMENT: preserve(),
-      JWT_ALGORITHM: preserve(),
       JWT_SECRET: preserve(),
-      LOG_LEVEL: preserve(),
-      MAX_REQUEST_BYTES: preserve(),
-      REFRESH_TOKEN_DAYS: preserve(),
-      // The existing Railway-generated domain targets port 8080; make the
-      // container's listening port explicit instead of relying on injection.
+      // The custom domain targets port 8080; make the container's listening
+      // port explicit instead of relying on the Dockerfile's default 8000.
       PORT: "8080",
 
       // Serverless: no idle PostgreSQL pool keeping the container awake.
@@ -64,14 +60,10 @@ export default defineRailway(() => {
       // Cross-replica WebSocket fan-out over LISTEN/NOTIFY; the listener is lazy
       // and closes when the last local socket disconnects, so idle still sleeps.
       REALTIME_MODE: "postgres",
-      REALTIME_CHANNEL: "nyx_realtime",
 
       // Hermes AI Assistant (Ollama deepseek-v4.1-flash). The API key lives only
       // in Railway's encrypted service variables; preserve() keeps it intact.
       OLLAMA_API_KEY: preserve(),
-      OLLAMA_BASE_URL: "https://ollama.com/api",
-      OLLAMA_MODEL: "deepseek-v4.1-flash",
-      OLLAMA_TIMEOUT_SECONDS: "90",
     },
     networking: {
       privateNetworkEndpoint: "nyx",

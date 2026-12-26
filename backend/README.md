@@ -106,4 +106,4 @@ railway config plan --detailed-exit-code
 railway config apply
 ```
 
-The API service is `nyx`; PostgreSQL is the `Postgres` service. The IaC sets `sleepApplication: true`, `DATABASE_POOL_MODE=null`, `REALTIME_MODE=postgres`, a one-replica baseline, and **Replica Limits** of 1 vCPU / 1 GiB per replica (`deploy.limitOverride.containers`). Raise `limitOverride` if sync load needs more headroom. `.github/workflows/railway-check.yml` only typechecks the IaC file and never contacts Railway.
+The API service is `nyx`; PostgreSQL is the `Postgres` service. The IaC enables serverless (`sleepApplication: true`) on `nyx` while keeping `Postgres` awake (`sleepApplication: false`) because Railway private-network TCP does not wake sleeping databases. It sets `DATABASE_POOL_MODE=null`, `REALTIME_MODE=postgres`, and a one-replica baseline with no `limitOverride` cap so vertical scaling can use the full plan limit. `.github/workflows/railway-check.yml` only typechecks the IaC file and never contacts Railway.

@@ -1,13 +1,30 @@
 import asyncio
+import logging
 import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy import pool
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import async_engine_from_config
+
+try:
+    from asyncpg import PostgresConnectionError as AsyncpgPostgresConnectionError
+except ImportError:  # pragma: no cover - optional in SQLite-only environments
+    AsyncpgPostgresConnectionError = None
 
 from app.database import Base
 from app import models  # noqa: F401
+
+logger = logging.getLogger("alembic.env")
+
+MIGRATION_CONNECT_ATTEMPTS = 5
+MIGRATION_CONNECT_BACKOFF_SECONDS = (2, 4, 6, 8)
+TRANSIENT_DB_ERRORS: tuple[type[BaseException], ...] = (
+    TimeoutError,
+    OSError,
+    OperationalError,
+) + ((AsyncpgPostgresConnectionError,) if AsyncpgPostgresConnectionError is not None else ())
 
 config = context.config
 if config.config_file_name is not None:
@@ -65,14 +82,41 @@ def do_run_migrations(connection) -> None:
 
 
 async def run_migrations_online() -> None:
+    url = config.get_main_option("sqlalchemy.url") or ""
+    engine_options: dict[str, object] = {"poolclass": pool.NullPool}
+    if url.startswith("postgresql+asyncpg://"):
+        engine_options["connect_args"] = {"timeout": 15}
+
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+        **engine_options,
     )
-    async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
-    await connectable.dispose()
+    try:
+        for attempt in range(1, MIGRATION_CONNECT_ATTEMPTS + 1):
+            try:
+                async with connectable.connect() as connection:
+                    await connection.run_sync(do_run_migrations)
+                break
+            except TRANSIENT_DB_ERRORS as exc:
+                if attempt >= MIGRATION_CONNECT_ATTEMPTS:
+                    logger.warning(
+                        "Migration database connection failed after %d attempts (%s)",
+                        attempt,
+                        type(exc).__name__,
+                    )
+                    raise
+                delay = MIGRATION_CONNECT_BACKOFF_SECONDS[attempt - 1]
+                logger.warning(
+                    "Migration database connection attempt %d/%d failed (%s); retrying in %ds",
+                    attempt,
+                    MIGRATION_CONNECT_ATTEMPTS,
+                    type(exc).__name__,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+    finally:
+        await connectable.dispose()
 
 
 if context.is_offline_mode():

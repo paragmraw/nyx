@@ -4,6 +4,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+
+try:
+    from asyncpg import InterfaceError as AsyncpgInterfaceError
+    from asyncpg import PostgresConnectionError as AsyncpgPostgresConnectionError
+except ImportError:  # pragma: no cover - optional in SQLite-only environments
+    AsyncpgInterfaceError = None
+    AsyncpgPostgresConnectionError = None
 
 from app.config import Settings
 from app.database import Database
@@ -19,6 +27,33 @@ from app.schemas import HealthResponse
 from app.services.ollama_client import OllamaClient
 
 logger = logging.getLogger("nyx.health")
+db_logger = logging.getLogger("nyx.database")
+
+_database_unavailable_exceptions: list[type[Exception]] = [
+    TimeoutError,
+    OSError,
+    OperationalError,
+]
+if AsyncpgPostgresConnectionError is not None:
+    _database_unavailable_exceptions.append(AsyncpgPostgresConnectionError)
+if AsyncpgInterfaceError is not None:
+    _database_unavailable_exceptions.append(AsyncpgInterfaceError)
+DATABASE_UNAVAILABLE_EXCEPTIONS: tuple[type[Exception], ...] = tuple(
+    _database_unavailable_exceptions
+)
+
+
+async def database_unavailable_exception_handler(
+    request: Request,
+    exc: BaseException,
+) -> JSONResponse:
+    del request
+    db_logger.warning(
+        "Database unavailable during request (%s)",
+        type(exc).__name__,
+        extra={"event": "database_unavailable"},
+    )
+    return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -57,6 +92,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         production=settings.environment == "production",
     )
     app.add_exception_handler(RequestBodyLimitExceeded, body_limit_exception_handler)
+    for exc_type in DATABASE_UNAVAILABLE_EXCEPTIONS:
+        app.add_exception_handler(exc_type, database_unavailable_exception_handler)
     app.include_router(well_known.router)
     app.include_router(auth.router)
     app.include_router(sync.router)
