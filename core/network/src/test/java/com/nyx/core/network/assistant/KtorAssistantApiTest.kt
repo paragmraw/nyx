@@ -1,0 +1,288 @@
+package com.nyx.core.network.assistant
+
+import com.nyx.core.domain.model.OllamaSettingsSummary
+import com.nyx.core.network.CloudConfig
+import com.nyx.core.network.api.AuthResponse
+import com.nyx.core.network.api.CloudApiException
+import com.nyx.core.network.api.CloudUser
+import com.nyx.core.network.auth.AccessTokenCoordinator
+import com.nyx.core.network.auth.CloudSession
+import com.nyx.core.network.auth.SessionStore
+import com.nyx.core.network.auth.StoredTokens
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+
+class KtorAssistantApiTest {
+  private val json = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+    encodeDefaults = true
+  }
+  private val user = CloudUser("user-1", "nyx-user", "User")
+  private val authResponse = AuthResponse("refreshed-access", "new-refresh", "bearer", 3600, user)
+
+  @Test
+  fun `sendMessage injects bearer and ollama headers when configured`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals(HttpMethod.Post, request.method)
+      assertEquals("/v1/assistant/sessions/sess-1/messages", request.url.encodedPath)
+      assertEquals("Bearer access-token", request.headers[HttpHeaders.Authorization])
+      assertEquals("ollama-secret-9999", request.headers[KtorAssistantApi.HEADER_OLLAMA_API_KEY])
+      assertEquals("deepseek-v4.1-flash", request.headers[KtorAssistantApi.HEADER_OLLAMA_MODEL])
+      assertEquals("https://ollama.com/api", request.headers[KtorAssistantApi.HEADER_OLLAMA_BASE_URL])
+
+      val sent = json.decodeFromString<SendMessageRequestDto>((request.body as TextContent).text)
+      assertEquals("Plan my sprint", sent.content)
+      assertEquals("break_down_project", sent.mode)
+
+      jsonResponse(
+        json.encodeToString(
+          SendMessageResponseDto(
+            userMessage = AssistantMessageDto("m1", "sess-1", "user", "Plan my sprint"),
+            assistantMessage = AssistantMessageDto("m2", "sess-1", "assistant", "Done", "prop-1"),
+            proposal = AssistantProposalDto("prop-1", "sess-1", "Sprint plan")
+          )
+        )
+      )
+    }
+    val creds = FakeOllamaCredentialsStore(
+      apiKey = "ollama-secret-9999",
+      baseUrl = "https://ollama.com/api",
+      model = "deepseek-v4.1-flash"
+    )
+    val response = api(engine, creds).sendMessage(
+      "sess-1",
+      SendMessageRequestDto(content = "Plan my sprint", mode = "break_down_project")
+    )
+
+    assertEquals("m2", response.assistantMessage.id)
+    assertEquals("prop-1", response.proposal?.id)
+  }
+
+  @Test
+  fun `sendMessage omits ollama headers when unconfigured`() = runTest {
+    val engine = MockEngine { request ->
+      assertNull(request.headers[KtorAssistantApi.HEADER_OLLAMA_API_KEY])
+      assertNull(request.headers[KtorAssistantApi.HEADER_OLLAMA_MODEL])
+      assertNull(request.headers[KtorAssistantApi.HEADER_OLLAMA_BASE_URL])
+      jsonResponse(
+        json.encodeToString(
+          SendMessageResponseDto(
+            userMessage = AssistantMessageDto("m1", "sess-1", "user", "Hi"),
+            assistantMessage = AssistantMessageDto("m2", "sess-1", "assistant", "Hello")
+          )
+        )
+      )
+    }
+    val creds = FakeOllamaCredentialsStore(apiKey = null)
+    api(engine, creds).sendMessage("sess-1", SendMessageRequestDto(content = "Hi"))
+  }
+
+  @Test
+  fun `session CRUD and proposal lifecycle call expected endpoints`() = runTest {
+    val calls = mutableListOf<String>()
+    val engine = MockEngine { request ->
+      calls.add("${request.method.value} ${request.url.encodedPath}")
+      when {
+        request.method == HttpMethod.Get && request.url.encodedPath == "/v1/assistant/status" ->
+          jsonResponse(json.encodeToString(AssistantStatusDto(configured = true)))
+        request.method == HttpMethod.Get && request.url.encodedPath == "/v1/assistant/sessions" ->
+          jsonResponse(
+            json.encodeToString(
+              listOf(AssistantSessionSummaryDto("s1", "Morning Plan", pendingProposalCount = 1))
+            )
+          )
+        request.method == HttpMethod.Post && request.url.encodedPath == "/v1/assistant/sessions" ->
+          jsonResponse(json.encodeToString(AssistantSessionDetailDto("s2", "New Plan")), HttpStatusCode.Created)
+        request.method == HttpMethod.Get && request.url.encodedPath == "/v1/assistant/sessions/s1" ->
+          jsonResponse(json.encodeToString(AssistantSessionDetailDto("s1", "Morning Plan")))
+        request.method == HttpMethod.Patch && request.url.encodedPath == "/v1/assistant/proposals/p1" ->
+          jsonResponse(json.encodeToString(AssistantProposalDto("p1", "s1", "Updated")))
+        request.method == HttpMethod.Post && request.url.encodedPath == "/v1/assistant/proposals/p1/approve" ->
+          jsonResponse(
+            json.encodeToString(
+              ApproveProposalResponseDto(
+                proposal = AssistantProposalDto("p1", "s1", "Updated", status = "committed"),
+                committedTaskIds = listOf("t1", "t2"),
+                nextCursor = 42L
+              )
+            )
+          )
+        request.method == HttpMethod.Post && request.url.encodedPath == "/v1/assistant/proposals/p1/reject" ->
+          jsonResponse(json.encodeToString(AssistantProposalDto("p1", "s1", "Updated", status = "rejected")))
+        request.method == HttpMethod.Delete && request.url.encodedPath == "/v1/assistant/sessions/s2" ->
+          respond("", HttpStatusCode.NoContent)
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+
+    val assistantApi = api(engine, FakeOllamaCredentialsStore(null))
+    assertTrue(assistantApi.status().configured)
+    assertEquals(1, assistantApi.listSessions().size)
+    assertEquals("s2", assistantApi.createSession("New Plan").id)
+    assertEquals("s1", assistantApi.getSession("s1").id)
+    assertEquals(
+      "Updated",
+      assistantApi.updateProposal(
+        "p1",
+        UpdateProposalRequestDto(
+          title = "Updated",
+          items = listOf(ProposedTaskItemDto(tempId = "i1", title = "Task"))
+        )
+      ).title
+    )
+    val approved = assistantApi.approveProposal("p1")
+    assertEquals(listOf("t1", "t2"), approved.committedTaskIds)
+    assertEquals(42L, approved.nextCursor)
+    assertEquals("rejected", assistantApi.rejectProposal("p1").status)
+    assistantApi.deleteSession("s2")
+
+    assertEquals(
+      listOf(
+        "GET /v1/assistant/status",
+        "GET /v1/assistant/sessions",
+        "POST /v1/assistant/sessions",
+        "GET /v1/assistant/sessions/s1",
+        "PATCH /v1/assistant/proposals/p1",
+        "POST /v1/assistant/proposals/p1/approve",
+        "POST /v1/assistant/proposals/p1/reject",
+        "DELETE /v1/assistant/sessions/s2"
+      ),
+      calls
+    )
+  }
+
+  @Test
+  fun `retries once after 401 refresh and does not leak api key in errors`() = runTest {
+    val attempts = AtomicInteger(0)
+    val engine = MockEngine { request ->
+      when (request.url.encodedPath) {
+        "/v1/auth/refresh" -> jsonResponse(json.encodeToString(authResponse))
+        "/v1/assistant/sessions/s1/messages" -> {
+          if (attempts.incrementAndGet() == 1) {
+            respond("", HttpStatusCode.Unauthorized)
+          } else {
+            assertEquals("Bearer refreshed-access", request.headers[HttpHeaders.Authorization])
+            respond("upstream error", HttpStatusCode.BadGateway)
+          }
+        }
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val secret = "sk-super-secret-value"
+    val error = runCatching {
+      api(engine, FakeOllamaCredentialsStore(secret))
+        .sendMessage("s1", SendMessageRequestDto(content = "Hi"))
+    }.exceptionOrNull() as CloudApiException
+
+    assertEquals(502, error.httpStatus)
+    assertFalse(error.message.orEmpty().contains(secret))
+    assertEquals(2, attempts.get())
+  }
+
+  private fun api(
+    engine: MockEngine,
+    credentialsStore: OllamaCredentialsStore
+  ): KtorAssistantApi {
+    val client = HttpClient(engine) {
+      install(ContentNegotiation) { json(json) }
+    }
+    val config = CloudConfig("https://cloud.example.com")
+    val sessionStore = FakeAssistantSessionStore(
+      StoredTokens("access-token", "refresh-token", System.currentTimeMillis() + 3_600_000L, user)
+    )
+    return KtorAssistantApi(
+      client = client,
+      config = config,
+      tokens = AccessTokenCoordinator(client, config, sessionStore),
+      ollamaCredentials = credentialsStore
+    )
+  }
+
+  private fun io.ktor.client.engine.mock.MockRequestHandleScope.jsonResponse(
+    body: String,
+    status: HttpStatusCode = HttpStatusCode.OK
+  ) = respond(
+    body,
+    status,
+    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+  )
+}
+
+private class FakeAssistantSessionStore(initial: StoredTokens?) : SessionStore {
+  private var tokens = initial
+  private val mutableSession = MutableStateFlow(initial?.let { CloudSession(it.user, it.expiresAtMillis) })
+  override val session: StateFlow<CloudSession?> = mutableSession
+
+  override suspend fun readTokens(): StoredTokens? = tokens
+
+  override suspend fun save(response: AuthResponse) {
+    val expiry = System.currentTimeMillis() + response.expiresIn * 1000
+    tokens = StoredTokens(response.accessToken, response.refreshToken, expiry, response.user)
+    mutableSession.value = CloudSession(response.user, expiry)
+  }
+
+  override suspend fun clear() {
+    tokens = null
+    mutableSession.value = null
+  }
+}
+
+internal class FakeOllamaCredentialsStore(
+  private var apiKey: String?,
+  baseUrl: String = OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL,
+  model: String = OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL
+) : OllamaCredentialsStore {
+  private val mutableSettings = MutableStateFlow(
+    OllamaSettingsSummary(
+      baseUrl = baseUrl,
+      model = model,
+      hasApiKey = !apiKey.isNullOrBlank(),
+      maskedKey = apiKey?.let(::maskApiKey).orEmpty()
+    )
+  )
+  override val settings: StateFlow<OllamaSettingsSummary> = mutableSettings
+
+  override suspend fun readApiKey(): String? = apiKey?.trim()?.takeIf { it.isNotEmpty() }
+
+  override suspend fun save(apiKey: String?, baseUrl: String, model: String) {
+    val normalizedBaseUrl = baseUrl.trim().ifBlank { OllamaSettingsSummary.DEFAULT_OLLAMA_BASE_URL }
+    val normalizedModel = model.trim().ifBlank { OllamaSettingsSummary.DEFAULT_OLLAMA_MODEL }
+    if (!apiKey.isNullOrBlank()) {
+      this.apiKey = apiKey.trim()
+    }
+    val current = this.apiKey?.trim()?.takeIf { it.isNotEmpty() }
+    mutableSettings.value = OllamaSettingsSummary(
+      baseUrl = normalizedBaseUrl,
+      model = normalizedModel,
+      hasApiKey = current != null,
+      maskedKey = current?.let(::maskApiKey).orEmpty()
+    )
+  }
+
+  override suspend fun clearApiKey() {
+    this.apiKey = null
+    val current = mutableSettings.value
+    mutableSettings.value = current.copy(hasApiKey = false, maskedKey = "")
+  }
+}

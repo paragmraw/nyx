@@ -1,5 +1,9 @@
 package com.nyx.core.domain.repository
 
+import com.nyx.core.domain.model.AssistantConnectionMode
+import com.nyx.core.domain.model.AssistantMode
+import com.nyx.core.domain.model.AssistantProposal
+import com.nyx.core.domain.model.AssistantSession
 import com.nyx.core.domain.model.CalendarViewMode
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.CustomFilter
@@ -108,6 +112,27 @@ interface AiProductivityAssistant {
     recentFocusMinutes: Int
   ): Result<String>
   suspend fun extractTasksFromTranscript(transcript: String): Result<List<TaskItem>>
+}
+
+/**
+ * Hermes-style conversational planning assistant repository supporting multi-session chat,
+ * staged task proposals with explicit user review/approval, and cloud/direct/offline modes.
+ */
+interface HermesAssistantRepository {
+  val sessions: Flow<List<AssistantSession>>
+  val connectionMode: Flow<AssistantConnectionMode>
+  suspend fun refreshSessions(): Result<List<AssistantSession>>
+  suspend fun createSession(title: String? = null): Result<AssistantSession>
+  suspend fun loadSession(sessionId: String): Result<AssistantSession>
+  suspend fun deleteSession(sessionId: String): Result<Unit>
+  suspend fun sendMessage(
+    sessionId: String,
+    content: String,
+    mode: AssistantMode = AssistantMode.CHAT
+  ): Result<AssistantSession>
+  suspend fun updateProposal(proposal: AssistantProposal): Result<AssistantProposal>
+  suspend fun approveProposal(proposalId: String): Result<Int>
+  suspend fun rejectProposal(proposalId: String): Result<AssistantProposal>
 }
 
 /**
