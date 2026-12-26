@@ -65,6 +65,13 @@ export default defineRailway(() => {
       // and closes when the last local socket disconnects, so idle still sleeps.
       REALTIME_MODE: "postgres",
       REALTIME_CHANNEL: "nyx_realtime",
+
+      // Hermes AI Assistant (Ollama deepseek-v4.1-flash). The API key lives only
+      // in Railway's encrypted service variables; preserve() keeps it intact.
+      OLLAMA_API_KEY: preserve(),
+      OLLAMA_BASE_URL: "https://ollama.com/api",
+      OLLAMA_MODEL: "deepseek-v4.1-flash",
+      OLLAMA_TIMEOUT_SECONDS: "90",
     },
     networking: {
       privateNetworkEndpoint: "nyx",
