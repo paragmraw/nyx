@@ -14,8 +14,9 @@ from app.middleware import (
     body_limit_exception_handler,
 )
 from app.realtime import ConnectionHub, RealtimeRouter
-from app.routers import auth, sync, ws
+from app.routers import assistant, auth, sync, ws
 from app.schemas import HealthResponse
+from app.services.ollama_client import OllamaClient
 
 logger = logging.getLogger("nyx.health")
 
@@ -30,6 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await app.state.ollama_client.close()
             await app.state.realtime.stop()
             await app.state.database.dispose()
 
@@ -42,6 +44,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.database = Database(settings)
     app.state.hub = ConnectionHub()
     app.state.realtime = RealtimeRouter(settings, app.state.hub, app.state.database)
+    app.state.ollama_client = OllamaClient(
+        base_url=settings.ollama_base_url,
+        default_model=settings.ollama_model,
+        api_key=settings.ollama_api_key,
+        timeout_seconds=settings.ollama_timeout_seconds,
+    )
     app.add_middleware(
         SecurityAndBodyLimitMiddleware,
         max_body_bytes=settings.max_request_bytes,
@@ -50,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(RequestBodyLimitExceeded, body_limit_exception_handler)
     app.include_router(auth.router)
     app.include_router(sync.router)
+    app.include_router(assistant.router)
     app.include_router(ws.router)
 
     @app.get("/health/live", tags=["health"])
