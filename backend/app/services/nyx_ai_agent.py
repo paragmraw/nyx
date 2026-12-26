@@ -1,4 +1,4 @@
-"""Hermes-style AI planning agent: prompts, context builder, parser, and sync commit."""
+"""Nyx AI control plane and planning agent: prompts, context builder, parser, and sync commit."""
 
 from __future__ import annotations
 
@@ -14,11 +14,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AssistantMemory, AssistantProposal, SyncEntity, User, utc_now, uuid_string
-from app.schemas import AssistantMode, ProposedTaskItem, WorkspaceContextSnapshot
-from app.services.hermes_skills import select_skill
+from app.schemas import (
+    AssistantControlAction,
+    AssistantMode,
+    ProposedTaskItem,
+    WorkspaceContextSnapshot,
+)
+from app.services.nyx_ai_skills import select_skill
 from app.services.ollama_client import OllamaClient
 
-logger = logging.getLogger("nyx.hermes")
+logger = logging.getLogger("nyx.ai")
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.IGNORECASE | re.DOTALL)
@@ -26,19 +31,46 @@ _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 _VALID_PRIORITIES = frozenset({"NONE", "LOW", "MEDIUM", "HIGH"})
 _VALID_MEMORY_CATEGORIES = frozenset({"preference", "goal", "context", "workflow"})
+_VALID_ACTION_TYPES = frozenset(
+    {
+        "COMPLETE_TASK",
+        "UPDATE_TASK",
+        "DELETE_TASK",
+        "CREATE_LIST",
+        "START_FOCUS",
+        "PAUSE_FOCUS",
+        "RESUME_FOCUS",
+        "STOP_FOCUS",
+        "CREATE_HABIT",
+        "CHECK_IN_HABIT",
+        "ARCHIVE_HABIT",
+        "CREATE_COUNTDOWN",
+        "DELETE_COUNTDOWN",
+        "UPDATE_PREFERENCE",
+        "NAVIGATE",
+    }
+)
+_DESTRUCTIVE_ACTION_TYPES = frozenset(
+    {"DELETE_TASK", "ARCHIVE_HABIT", "DELETE_COUNTDOWN"}
+)
 _DONE_STATUSES = frozenset({"COMPLETED", "ARCHIVED", "CANCELLED", "DONE"})
 
 _MAX_CONTEXT_TASKS = 60
 _MAX_CONTEXT_LISTS = 30
 _MAX_CONTEXT_HABITS = 30
+_MAX_CONTEXT_COUNTDOWNS = 30
 _MAX_PROPOSED_ITEMS = 100
+_MAX_QUEUED_ACTIONS = 15
+_MAX_ACTION_PAYLOAD_KEYS = 20
+_MAX_ACTION_PAYLOAD_VALUE_LEN = 500
 _MAX_MEMORIES_PER_USER = 50
 _MAX_AGENT_STEPS = 5
 
 MODE_INSTRUCTIONS: dict[AssistantMode, str] = {
     "chat": (
         "Answer clearly and strategically. Propose concrete tasks only when the user "
-        "asks for a plan, tasks, or actionable next steps; otherwise set proposal to null."
+        "asks for a plan, tasks, or actionable next steps; otherwise set proposal to null. "
+        "Queue control actions only when the user requests direct Nyx actions."
     ),
     "plan_day": (
         "Build a realistic, focused daily plan ordered by leverage and urgency. "
@@ -55,9 +87,26 @@ MODE_INSTRUCTIONS: dict[AssistantMode, str] = {
         "Group related actions under a parent task when helpful, assign priorities and list names "
         "matching the user's existing lists when relevant."
     ),
+    "backlog_audit": (
+        "Audit overdue, stale, and low-leverage active tasks. Recommend what to finish, update, "
+        "or prune, and queue COMPLETE_TASK, UPDATE_TASK, or DELETE_TASK control actions for review."
+    ),
+    "habit_coach": (
+        "Review active habits, streaks, and today's uncompleted check-ins. Coach concretely and "
+        "queue CHECK_IN_HABIT or CREATE_HABIT control actions where helpful."
+    ),
+    "focus_sprint": (
+        "Pick the single highest-leverage task for right now based on priority, deadlines, and "
+        "recent focus minutes. Queue a START_FOCUS control action with durationMinutes, task title, "
+        "and optional soundscape."
+    ),
+    "weekly_review": (
+        "Synthesize active tasks, habit consistency, recent focus minutes, and upcoming countdowns. "
+        "Highlight wins and risks, and stage next-week priorities via a task proposal or actions."
+    ),
 }
 
-SYSTEM_PROMPT = """You are Hermes, Nyx's strategic AI planning assistant.
+SYSTEM_PROMPT = """You are Nyx AI, Nyx's strategic AI control plane and planning assistant.
 You are concise, pragmatic, calm, and action-oriented. You help users turn goals,
 messy notes, and priorities into clear, executable task plans inside Nyx.
 
@@ -304,24 +353,118 @@ def _parse_proposal(raw_proposal: Any) -> ParsedProposal | None:
     return ParsedProposal(title=title, summary=summary, items=normalized_items)
 
 
-def parse_hermes_response(raw_text: str) -> tuple[str, ParsedProposal | None]:
-    """Strip <think> blocks, parse JSON response, validate proposal, or fall back cleanly."""
+def _coerce_payload_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)[:_MAX_ACTION_PAYLOAD_VALUE_LEN]
+    if isinstance(value, str):
+        return value.strip()[:_MAX_ACTION_PAYLOAD_VALUE_LEN]
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return str(value)[:_MAX_ACTION_PAYLOAD_VALUE_LEN]
+    return encoded[:_MAX_ACTION_PAYLOAD_VALUE_LEN]
+
+
+def _parse_control_action(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_type = _trim_str(raw.get("type"), 64).upper()
+    if raw_type not in _VALID_ACTION_TYPES:
+        return None
+    label = _trim_str(raw.get("label"), 120)
+    if not label:
+        return None
+    description = _trim_str(raw.get("description"), 500)
+
+    payload_out: dict[str, str] = {}
+    raw_payload = raw.get("payload")
+    if isinstance(raw_payload, dict):
+        for raw_key, raw_val in list(raw_payload.items())[:_MAX_ACTION_PAYLOAD_KEYS]:
+            key = str(raw_key).strip()[:64]
+            if not key:
+                continue
+            coerced = _coerce_payload_value(raw_val)
+            if coerced is not None:
+                payload_out[key] = coerced
+
+    raw_confirm = (
+        raw.get("requiresConfirmation")
+        if "requiresConfirmation" in raw
+        else raw.get("requires_confirmation", False)
+    )
+    if isinstance(raw_confirm, str):
+        requires_confirmation = raw_confirm.strip().lower() == "true"
+    else:
+        requires_confirmation = raw_confirm is True
+
+    if raw_type in _DESTRUCTIVE_ACTION_TYPES:
+        requires_confirmation = True
+
+    raw_id = _trim_str(raw.get("id"), 64)
+    action_id = raw_id or uuid_string()[:12]
+
+    model = AssistantControlAction(
+        id=action_id,
+        type=raw_type,  # type: ignore[arg-type]
+        label=label,
+        description=description,
+        payload=payload_out,
+        requires_confirmation=requires_confirmation,
+    )
+    return model.model_dump()
+
+
+def _parse_control_actions(raw_actions: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_actions, list):
+        return []
+    parsed: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for raw in raw_actions:
+        if len(parsed) >= _MAX_QUEUED_ACTIONS:
+            break
+        action = _parse_control_action(raw)
+        if action is None:
+            continue
+        if action["id"] in seen_ids:
+            action["id"] = uuid_string()[:12]
+        seen_ids.add(action["id"])
+        parsed.append(action)
+    return parsed
+
+
+def _parse_nyx_ai_response_full(
+    raw_text: str,
+) -> tuple[str, ParsedProposal | None, list[dict[str, Any]]]:
+    """Strip <think> blocks, parse JSON response, validate proposal and optional inline actions."""
     cleaned = _THINK_BLOCK_RE.sub("", raw_text or "").strip()
     decoded = _extract_json_object(cleaned)
     if decoded is None:
         fallback = cleaned or "I didn't receive a valid response. Please try again."
-        return fallback, None
+        return fallback, None, []
 
     raw_reply = decoded.get("reply")
     proposal = _parse_proposal(decoded.get("proposal"))
+    actions = _parse_control_actions(decoded.get("actions"))
 
     if isinstance(raw_reply, str) and raw_reply.strip():
         reply = raw_reply.strip()
     elif proposal is not None:
         reply = proposal.summary or f"I prepared a plan: {proposal.title}."
+    elif actions:
+        reply = f"I queued {len(actions)} action(s) for your review."
     else:
         reply = cleaned or "I didn't receive a valid response. Please try again."
 
+    return reply, proposal, actions
+
+
+def parse_nyx_ai_response(raw_text: str) -> tuple[str, ParsedProposal | None]:
+    """Strip <think> blocks, parse JSON response, validate proposal, or fall back cleanly."""
+    reply, proposal, _actions = _parse_nyx_ai_response_full(raw_text)
     return reply, proposal
 
 
@@ -334,7 +477,7 @@ async def build_workspace_context(
     result = await session.execute(
         select(SyncEntity).where(
             SyncEntity.user_id == user_id,
-            SyncEntity.entity_type.in_(("tasks", "task_lists", "habits")),
+            SyncEntity.entity_type.in_(("tasks", "task_lists", "habits", "countdowns")),
             SyncEntity.deleted.is_(False),
         )
     )
@@ -346,6 +489,8 @@ async def build_workspace_context(
     seen_task_keys: set[str] = set()
     habits_out: list[dict[str, Any]] = []
     seen_habit_keys: set[str] = set()
+    countdowns_out: list[dict[str, Any]] = []
+    seen_countdown_keys: set[str] = set()
 
     for row in rows:
         payload = row.payload if isinstance(row.payload, dict) else {}
@@ -392,10 +537,32 @@ async def build_workspace_context(
                 continue
             seen_habit_keys.add(key)
             habits_out.append({"id": row.entity_id, "name": name})
+        elif row.entity_type == "countdowns":
+            title = _trim_str(payload.get("title") or payload.get("name"), 255)
+            if not title:
+                continue
+            key = row.entity_id or title.lower()
+            if key in seen_countdown_keys:
+                continue
+            seen_countdown_keys.add(key)
+            countdowns_out.append(
+                {
+                    "id": row.entity_id,
+                    "title": title,
+                    "targetMillis": payload.get("targetMillis", payload.get("targetDateMillis")),
+                    "isPinned": bool(payload.get("isPinned") in (1, True)),
+                }
+            )
 
     recent_focus_minutes = 0
+    live_focus: dict[str, Any] | None = None
+    preferences: dict[str, Any] = {}
     if client_snapshot is not None:
         recent_focus_minutes = client_snapshot.recent_focus_minutes
+        if client_snapshot.live_focus is not None:
+            live_focus = dict(client_snapshot.live_focus)
+        if client_snapshot.preferences:
+            preferences = dict(client_snapshot.preferences)
         for item in client_snapshot.lists:
             if len(lists_out) >= _MAX_CONTEXT_LISTS:
                 break
@@ -420,13 +587,24 @@ async def build_workspace_context(
             if name and key not in seen_habit_keys:
                 seen_habit_keys.add(key)
                 habits_out.append(item)
+        for item in client_snapshot.countdowns:
+            if len(countdowns_out) >= _MAX_CONTEXT_COUNTDOWNS:
+                break
+            title = _trim_str(item.get("title") or item.get("name"), 255)
+            key = _trim_str(item.get("id"), 128) or title.lower()
+            if title and key not in seen_countdown_keys:
+                seen_countdown_keys.add(key)
+                countdowns_out.append(item)
 
     return {
         "todayUtc": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "lists": lists_out[:_MAX_CONTEXT_LISTS],
         "activeTasks": tasks_out[:_MAX_CONTEXT_TASKS],
         "habits": habits_out[:_MAX_CONTEXT_HABITS],
+        "countdowns": countdowns_out[:_MAX_CONTEXT_COUNTDOWNS],
         "recentFocusMinutes": recent_focus_minutes,
+        "liveFocus": live_focus,
+        "preferences": preferences,
     }
 
 
@@ -453,7 +631,7 @@ def build_chat_messages(
     return messages
 
 
-HERMES_TOOLS: list[dict[str, Any]] = [
+NYX_AI_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -491,8 +669,80 @@ HERMES_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_habits_and_focus",
-            "description": "Inspect the user's active habits and recent focus minutes.",
+            "description": "Inspect the user's active habits, recent focus minutes, and live focus timer.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_countdowns",
+            "description": "Inspect the user's active and pinned countdowns.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pinnedOnly": {
+                        "type": "boolean",
+                        "description": "If true, only return pinned countdowns.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_user_memories",
+            "description": "Inspect all stored user memories (preferences, goals, context, workflows).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "enum": ["preference", "goal", "context", "workflow"],
+                        "description": "Optional category filter.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "queue_control_action",
+            "description": (
+                "Stage a validated control action for execution in the Nyx client. "
+                "Destructive actions (DELETE_TASK, ARCHIVE_HABIT, DELETE_COUNTDOWN) "
+                "always require user confirmation."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "enum": sorted(_VALID_ACTION_TYPES),
+                        "description": "Control action type.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Short actionable label displayed on the action card.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional explanation of what this action will do.",
+                    },
+                    "payload": {
+                        "type": "object",
+                        "description": "Action parameters as key/value pairs (coerced to strings).",
+                        "additionalProperties": True,
+                    },
+                    "requiresConfirmation": {
+                        "type": "boolean",
+                        "description": "Whether confirmation is required (forced true for destructive types).",
+                    },
+                },
+                "required": ["type", "label"],
+            },
         },
     },
     {
@@ -600,51 +850,75 @@ async def _load_user_memories(session: AsyncSession, user_id: str) -> list[dict[
     ]
 
 
+async def upsert_user_memory(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    key: str,
+    content: str,
+    category: str = "context",
+) -> tuple[AssistantMemory, str]:
+    """Insert or update a user memory row inside the caller's active transaction."""
+    normalized_key = _normalize_memory_key(key)
+    normalized_content = _trim_str(content, 2_000)
+    normalized_category = _normalize_memory_category(category)
+    if not normalized_key or not normalized_content:
+        raise ValueError("Both key and content are required.")
+
+    result = await session.execute(
+        select(AssistantMemory).where(
+            AssistantMemory.user_id == user_id,
+            AssistantMemory.key == normalized_key,
+        )
+    )
+    existing = result.scalar_one_or_none()
+    if existing is not None:
+        existing.content = normalized_content
+        existing.category = normalized_category
+        existing.updated_at = utc_now()
+        await session.flush()
+        return existing, "updated"
+
+    all_result = await session.execute(
+        select(AssistantMemory)
+        .where(AssistantMemory.user_id == user_id)
+        .order_by(AssistantMemory.updated_at.asc())
+    )
+    existing_rows = list(all_result.scalars().all())
+    if len(existing_rows) >= _MAX_MEMORIES_PER_USER:
+        await session.delete(existing_rows[0])
+
+    row = AssistantMemory(
+        user_id=user_id,
+        key=normalized_key,
+        content=normalized_content,
+        category=normalized_category,
+    )
+    session.add(row)
+    await session.flush()
+    return row, "saved"
+
+
 async def _save_user_memory(
     session: AsyncSession,
     user_id: str,
     args: dict[str, Any],
 ) -> dict[str, Any]:
-    key = _normalize_memory_key(args.get("key"))
-    content = _trim_str(args.get("content"), 2_000)
-    category = _normalize_memory_category(args.get("category"))
-    if not key or not content:
-        return {"ok": False, "error": "Both key and content are required."}
-
-    async with session.begin():
-        result = await session.execute(
-            select(AssistantMemory).where(
-                AssistantMemory.user_id == user_id,
-                AssistantMemory.key == key,
+    raw_key = args.get("key")
+    raw_content = args.get("content")
+    raw_category = args.get("category")
+    try:
+        async with session.begin():
+            row, action = await upsert_user_memory(
+                session,
+                user_id,
+                key=raw_key if isinstance(raw_key, str) else "",
+                content=raw_content if isinstance(raw_content, str) else "",
+                category=raw_category if isinstance(raw_category, str) else "context",
             )
-        )
-        existing = result.scalar_one_or_none()
-        if existing is not None:
-            existing.content = content
-            existing.category = category
-            existing.updated_at = utc_now()
-            await session.flush()
-            return {"ok": True, "action": "updated", "key": key, "category": category}
-
-        all_result = await session.execute(
-            select(AssistantMemory)
-            .where(AssistantMemory.user_id == user_id)
-            .order_by(AssistantMemory.updated_at.asc())
-        )
-        existing_rows = list(all_result.scalars().all())
-        if len(existing_rows) >= _MAX_MEMORIES_PER_USER:
-            await session.delete(existing_rows[0])
-
-        session.add(
-            AssistantMemory(
-                user_id=user_id,
-                key=key,
-                content=content,
-                category=category,
-            )
-        )
-        await session.flush()
-    return {"ok": True, "action": "saved", "key": key, "category": category}
+            return {"ok": True, "action": action, "key": row.key, "category": row.category}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 async def _delete_user_memory(
@@ -696,7 +970,10 @@ def _build_agent_system_prompt(
             "taskCount": len(context.get("activeTasks", [])),
             "listCount": len(context.get("lists", [])),
             "habitCount": len(context.get("habits", [])),
+            "countdownCount": len(context.get("countdowns", [])),
             "recentFocusMinutes": context.get("recentFocusMinutes", 0),
+            "liveFocus": context.get("liveFocus"),
+            "preferences": context.get("preferences", {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -704,9 +981,12 @@ def _build_agent_system_prompt(
     return (
         f"{SYSTEM_PROMPT}\n"
         "AGENTIC TOOLS:\n"
-        "- You have tools to inspect tasks, lists, habits/focus, manage persistent user memory, "
-        "and stage task proposals for review.\n"
-        "- Call `stage_task_proposal` whenever proposing tasks (never claim tasks are already saved).\n"
+        "- You have tools to inspect tasks, lists, habits/focus, countdowns, and user memories, "
+        "manage persistent user memory, stage task proposals for review, and queue control actions "
+        "for execution inside Nyx.\n"
+        "- Call `stage_task_proposal` whenever proposing new tasks (never claim tasks are already saved).\n"
+        "- Call `queue_control_action` for direct client actions; destructive actions "
+        "(DELETE_TASK, ARCHIVE_HABIT, DELETE_COUNTDOWN) always require user confirmation.\n"
         "- When you finish using tools and respond to the user, either return the strict JSON schema "
         "above (with `proposal: null` if you already called `stage_task_proposal`) or a concise "
         "plain-text strategic reply.\n"
@@ -719,7 +999,7 @@ def _build_agent_system_prompt(
     )
 
 
-async def run_hermes_agent_loop(
+async def run_nyx_ai_agent_loop(
     session: AsyncSession,
     ollama_client: OllamaClient,
     *,
@@ -728,8 +1008,8 @@ async def run_hermes_agent_loop(
     user_content: str,
     mode: AssistantMode,
     context: dict[str, Any],
-) -> tuple[str, ParsedProposal | None, list[str]]:
-    """Run the lean Hermes multi-step tool-calling loop with cross-session memory."""
+) -> tuple[str, ParsedProposal | None, list[str], list[dict[str, Any]]]:
+    """Run the lean Nyx AI multi-step tool-calling loop with cross-session memory."""
     async with session.begin():
         memories = await _load_user_memories(session, user_id)
 
@@ -749,11 +1029,12 @@ async def run_hermes_agent_loop(
     messages.append({"role": "user", "content": user_content})
 
     staged_proposal: ParsedProposal | None = None
+    queued_actions: list[dict[str, Any]] = []
     tools_used: list[str] = []
     final_content = ""
 
     for _step in range(_MAX_AGENT_STEPS):
-        turn = await ollama_client.chat_with_tools(messages, tools=HERMES_TOOLS)
+        turn = await ollama_client.chat_with_tools(messages, tools=NYX_AI_TOOLS)
         if not turn.tool_calls:
             final_content = turn.content
             break
@@ -791,7 +1072,43 @@ async def run_hermes_agent_loop(
                 result_payload = {
                     "habits": list(context.get("habits", [])),
                     "recentFocusMinutes": context.get("recentFocusMinutes", 0),
+                    "liveFocus": context.get("liveFocus"),
                 }
+            elif tool_name == "list_countdowns":
+                countdowns = list(context.get("countdowns", []))
+                if args.get("pinnedOnly") is True:
+                    countdowns = [c for c in countdowns if c.get("isPinned") in (1, True)]
+                result_payload = {"countdowns": countdowns}
+            elif tool_name == "list_user_memories":
+                async with session.begin():
+                    current_memories = await _load_user_memories(session, user_id)
+                cat = _trim_str(args.get("category"), 32).lower()
+                if cat in _VALID_MEMORY_CATEGORIES:
+                    current_memories = [m for m in current_memories if m["category"] == cat]
+                result_payload = {"memories": current_memories}
+            elif tool_name == "queue_control_action":
+                if len(queued_actions) >= _MAX_QUEUED_ACTIONS:
+                    result_payload = {
+                        "ok": False,
+                        "error": f"Maximum of {_MAX_QUEUED_ACTIONS} queued actions reached.",
+                    }
+                else:
+                    parsed_action = _parse_control_action(args)
+                    if parsed_action is None:
+                        result_payload = {
+                            "ok": False,
+                            "error": "Invalid control action; provide a valid type and non-empty label.",
+                        }
+                    else:
+                        queued_actions.append(parsed_action)
+                        result_payload = {
+                            "ok": True,
+                            "status": "queued",
+                            "id": parsed_action["id"],
+                            "type": parsed_action["type"],
+                            "label": parsed_action["label"],
+                            "requiresConfirmation": parsed_action["requires_confirmation"],
+                        }
             elif tool_name == "save_user_memory":
                 result_payload = await _save_user_memory(session, user_id, args)
             elif tool_name == "delete_user_memory":
@@ -826,11 +1143,14 @@ async def run_hermes_agent_loop(
         final_turn = await ollama_client.chat_with_tools(messages, tools=None)
         final_content = final_turn.content
 
-    reply_text, parsed_from_text = parse_hermes_response(final_content)
+    reply_text, parsed_from_text, inline_actions = _parse_nyx_ai_response_full(final_content)
     final_proposal = staged_proposal if staged_proposal is not None else parsed_from_text
+    final_actions = queued_actions if queued_actions else inline_actions
     if staged_proposal is not None and not _THINK_BLOCK_RE.sub("", final_content).strip():
         reply_text = staged_proposal.summary or f"I prepared a plan: {staged_proposal.title}."
-    return reply_text, final_proposal, tools_used
+    elif final_actions and not _THINK_BLOCK_RE.sub("", final_content).strip():
+        reply_text = f"I queued {len(final_actions)} action(s) for your review."
+    return reply_text, final_proposal, tools_used, final_actions
 
 
 def _topological_order_selected(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

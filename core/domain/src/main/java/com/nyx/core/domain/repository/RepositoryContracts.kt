@@ -1,6 +1,8 @@
 package com.nyx.core.domain.repository
 
+import com.nyx.core.domain.model.ActionExecutionStatus
 import com.nyx.core.domain.model.AssistantConnectionMode
+import com.nyx.core.domain.model.AssistantMemoryItem
 import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantSession
@@ -115,12 +117,13 @@ interface AiProductivityAssistant {
 }
 
 /**
- * Hermes-style conversational planning assistant repository supporting multi-session chat,
- * staged task proposals with explicit user review/approval, and cloud/direct/offline modes.
+ * Nyx AI conversational planning assistant repository supporting multi-session chat,
+ * staged task proposals with explicit user review/approval, and cloud/offline modes.
  */
-interface HermesAssistantRepository {
+interface NyxAiRepository {
   val sessions: Flow<List<AssistantSession>>
   val connectionMode: Flow<AssistantConnectionMode>
+  val memories: Flow<List<AssistantMemoryItem>>
   suspend fun refreshSessions(): Result<List<AssistantSession>>
   suspend fun createSession(title: String? = null): Result<AssistantSession>
   suspend fun loadSession(sessionId: String): Result<AssistantSession>
@@ -133,6 +136,20 @@ interface HermesAssistantRepository {
   suspend fun updateProposal(proposal: AssistantProposal): Result<AssistantProposal>
   suspend fun approveProposal(proposalId: String): Result<Int>
   suspend fun rejectProposal(proposalId: String): Result<AssistantProposal>
+  suspend fun refreshMemories(): Result<List<AssistantMemoryItem>>
+  suspend fun saveMemory(
+    key: String,
+    content: String,
+    category: String = "context"
+  ): Result<AssistantMemoryItem>
+  suspend fun deleteMemory(memoryId: String): Result<Unit>
+  suspend fun updateActionStatus(
+    sessionId: String,
+    messageId: String,
+    actionId: String,
+    status: ActionExecutionStatus,
+    resultMessage: String? = null
+  )
 }
 
 /**

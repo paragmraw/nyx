@@ -349,9 +349,44 @@ class PushResponse(ApiModel):
     next_cursor: int = Field(ge=0)
 
 
-AssistantMode = Literal["chat", "plan_day", "break_down_project", "brain_dump"]
+AssistantMode = Literal[
+    "chat",
+    "plan_day",
+    "break_down_project",
+    "brain_dump",
+    "backlog_audit",
+    "habit_coach",
+    "focus_sprint",
+    "weekly_review",
+]
+ControlActionType = Literal[
+    "COMPLETE_TASK",
+    "UPDATE_TASK",
+    "DELETE_TASK",
+    "CREATE_LIST",
+    "START_FOCUS",
+    "PAUSE_FOCUS",
+    "RESUME_FOCUS",
+    "STOP_FOCUS",
+    "CREATE_HABIT",
+    "CHECK_IN_HABIT",
+    "ARCHIVE_HABIT",
+    "CREATE_COUNTDOWN",
+    "DELETE_COUNTDOWN",
+    "UPDATE_PREFERENCE",
+    "NAVIGATE",
+]
 ProposalStatus = Literal["pending_review", "committed", "rejected"]
 TaskPriorityLiteral = Literal["NONE", "LOW", "MEDIUM", "HIGH"]
+
+
+class AssistantControlAction(ApiModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: ControlActionType
+    label: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    payload: dict[str, str] = Field(default_factory=dict)
+    requires_confirmation: bool = False
 
 
 class AssistantStatusResponse(ApiModel):
@@ -421,6 +456,14 @@ class WorkspaceContextSnapshot(ApiModel):
     lists: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
     habits: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
     recent_focus_minutes: int = Field(default=0, ge=0, le=100_000)
+    countdowns: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+    live_focus: dict[str, Any] | None = None
+    preferences: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("preferences", mode="before")
+    @classmethod
+    def coerce_none_preferences(cls, value: Any) -> Any:
+        return {} if value is None else value
 
 
 class SendMessageRequest(RequestModel):
@@ -433,6 +476,8 @@ class SendMessageResponse(ApiModel):
     user_message: AssistantMessageResponse
     assistant_message: AssistantMessageResponse
     proposal: AssistantProposalResponse | None = None
+    actions: list[AssistantControlAction] = Field(default_factory=list)
+    tools_used: list[str] = Field(default_factory=list)
 
 
 class UpdateProposalRequest(RequestModel):
@@ -448,6 +493,12 @@ class ApproveProposalResponse(ApiModel):
 
 
 MemoryCategory = Literal["preference", "goal", "context", "workflow"]
+
+
+class UpsertMemoryRequest(RequestModel):
+    key: str = Field(min_length=1, max_length=128)
+    content: str = Field(min_length=1, max_length=2_000)
+    category: MemoryCategory = "context"
 
 
 class AssistantMemoryResponse(ApiModel):

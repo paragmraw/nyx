@@ -9,7 +9,7 @@ import org.junit.Test
 import java.util.Calendar
 import java.util.TimeZone
 
-class HermesResponseParserTest {
+class NyxAiResponseParserTest {
   @Test
   fun `strips think blocks and parses fenced json proposal with subtasks`() {
     val raw = """
@@ -51,7 +51,7 @@ class HermesResponseParserTest {
       ```
     """.trimIndent()
 
-    val parsed = HermesResponseParser.parse(raw)
+    val parsed = NyxAiResponseParser.parse(raw)
 
     assertEquals("I prepared a launch checklist for your review.", parsed.reply)
     val proposal = parsed.proposal
@@ -100,7 +100,7 @@ class HermesResponseParserTest {
       }
     """.trimIndent()
 
-    val parsed = HermesResponseParser.parse(raw)
+    val parsed = NyxAiResponseParser.parse(raw)
     val itemsById = parsed.proposal!!.items.associateBy { it.tempId }
 
     assertNull(itemsById.getValue("dangling").parentTempId)
@@ -137,7 +137,7 @@ class HermesResponseParserTest {
       }
     """.trimIndent()
 
-    val parsed = HermesResponseParser.parse(raw)
+    val parsed = NyxAiResponseParser.parse(raw)
     val first = parsed.proposal!!.items[0]
     assertEquals(TaskPriority.NONE, first.priority)
     assertNull(first.dueMillis)
@@ -152,7 +152,7 @@ class HermesResponseParserTest {
   fun `falls back gracefully to plain trimmed text when output is not json`() {
     val raw = "<think>Internal reasoning</think>\n  Focus on your top two priorities this morning.  "
 
-    val parsed = HermesResponseParser.parse(raw)
+    val parsed = NyxAiResponseParser.parse(raw)
 
     assertEquals("Focus on your top two priorities this morning.", parsed.reply)
     assertNull(parsed.proposal)

@@ -2,22 +2,78 @@ package com.nyx.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nyx.assistant.ActionExecutionOutcome
+import com.nyx.assistant.AssistantActionExecutor
+import com.nyx.assistant.AssistantNavigationTarget
+import com.nyx.core.domain.model.ActionExecutionStatus
+import com.nyx.core.domain.model.AssistantActionType
 import com.nyx.core.domain.model.AssistantConnectionMode
+import com.nyx.core.domain.model.AssistantControlAction
+import com.nyx.core.domain.model.AssistantMemoryItem
 import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantSession
 import com.nyx.core.domain.model.ProposalStatus
 import com.nyx.core.domain.model.ProposedTaskDraft
+import com.nyx.core.domain.model.SmartListType
 import com.nyx.core.domain.model.TaskPriority
-import com.nyx.core.domain.repository.HermesAssistantRepository
+import com.nyx.core.domain.model.TaskStatus
+import com.nyx.core.domain.repository.CountdownRepository
+import com.nyx.core.domain.repository.FocusRepository
+import com.nyx.core.domain.repository.HabitRepository
+import com.nyx.core.domain.repository.NyxAiRepository
+import com.nyx.core.domain.repository.TaskRepository
+import com.nyx.feature.focus.FocusTimerController
+import com.nyx.feature.focus.LiveFocusState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 import javax.inject.Inject
+
+/** Live, at-a-glance snapshot of the user's workspace shown in the Nyx AI pulse bar. */
+data class WorkspacePulse(
+  val todayTaskCount: Int = 0,
+  val overdueTaskCount: Int = 0,
+  val completedHabitsToday: Int = 0,
+  val totalHabits: Int = 0,
+  val todayFocusMinutes: Int = 0,
+  val countdownCount: Int = 0,
+  val liveFocus: LiveFocusState = LiveFocusState(),
+  val pendingProposalCount: Int = 0
+)
+
+/** A composer slash command surfaced as a tappable suggestion. */
+data class SlashCommandOption(
+  val command: String,
+  val label: String,
+  val description: String,
+  val template: String
+)
+
+/** Slash commands understood by both the offline engine and the cloud Nyx AI agent. */
+val NyxAiSlashCommands: List<SlashCommandOption> = listOf(
+  SlashCommandOption("/plan", "Plan my day", "Build today's plan from tasks, habits and focus", "/plan"),
+  SlashCommandOption("/focus", "Start focus", "Start a sprint, e.g. /focus 25 Write report", "/focus 25 "),
+  SlashCommandOption("/habit", "New habit", "Create a habit or get habit coaching", "/habit "),
+  SlashCommandOption("/checkin", "Check in habit", "Log today's completion for a habit", "/checkin "),
+  SlashCommandOption("/countdown", "New countdown", "e.g. /countdown Launch 14d or 2026-12-31", "/countdown "),
+  SlashCommandOption("/complete", "Complete task", "Mark a task as done by name", "/complete "),
+  SlashCommandOption("/audit", "Audit backlog", "Find overdue and stale tasks to clean up", "/audit"),
+  SlashCommandOption("/review", "Weekly review", "Review the week and stage next priorities", "/review"),
+  SlashCommandOption("/open", "Open screen", "Jump to tasks, focus, habits, settings", "/open "),
+  SlashCommandOption("/theme", "Change theme", "/theme dark, light or system", "/theme ")
+)
 
 data class AssistantUiState(
   val sessions: List<AssistantSession> = emptyList(),
@@ -31,20 +87,64 @@ data class AssistantUiState(
   val reviewingProposal: AssistantProposal? = null,
   val statusMessage: String? = null,
   val errorMessage: String? = null,
-  val showSessionDrawer: Boolean = false
+  val showSessionDrawer: Boolean = false,
+  val workspacePulse: WorkspacePulse = WorkspacePulse(),
+  val memories: List<AssistantMemoryItem> = emptyList(),
+  val showMemorySheet: Boolean = false,
+  val isLoadingMemories: Boolean = false,
+  val showWorkspacePulse: Boolean = true,
+  val slashSuggestions: List<SlashCommandOption> = emptyList(),
+  val executingActionId: String? = null
 )
 
 @HiltViewModel
-class AssistantViewModel @Inject constructor(
-  private val assistantRepository: HermesAssistantRepository
+class AssistantViewModel private constructor(
+  private val nyxAiRepository: NyxAiRepository,
+  private val taskRepository: TaskRepository?,
+  private val habitRepository: HabitRepository?,
+  private val focusRepository: FocusRepository?,
+  private val countdownRepository: CountdownRepository?,
+  private val focusTimerController: FocusTimerController?,
+  private val actionExecutor: AssistantActionExecutor?,
+  @Suppress("UNUSED_PARAMETER") marker: Unit
 ) : ViewModel() {
+
+  @Inject
+  constructor(
+    nyxAiRepository: NyxAiRepository,
+    taskRepository: TaskRepository,
+    habitRepository: HabitRepository,
+    focusRepository: FocusRepository,
+    countdownRepository: CountdownRepository,
+    focusTimerController: FocusTimerController,
+    actionExecutor: AssistantActionExecutor
+  ) : this(
+    nyxAiRepository,
+    taskRepository,
+    habitRepository,
+    focusRepository,
+    countdownRepository,
+    focusTimerController,
+    actionExecutor,
+    Unit
+  )
+
+  /** Chat-only construction (no live workspace pulse or action execution). */
+  constructor(nyxAiRepository: NyxAiRepository) : this(
+    nyxAiRepository, null, null, null, null, null, null, Unit
+  )
 
   private val _state = MutableStateFlow(AssistantUiState())
   val state: StateFlow<AssistantUiState> = _state.asStateFlow()
 
+  private val _navigationEvents = MutableSharedFlow<AssistantNavigationTarget>(
+    extraBufferCapacity = 8
+  )
+  val navigationEvents: SharedFlow<AssistantNavigationTarget> = _navigationEvents.asSharedFlow()
+
   init {
     viewModelScope.launch {
-      assistantRepository.sessions.collect { sessions ->
+      nyxAiRepository.sessions.collect { sessions ->
         _state.update { current ->
           val activeId = current.activeSession?.id
           val updatedActive = if (activeId != null) {
@@ -62,22 +162,92 @@ class AssistantViewModel @Inject constructor(
           } else {
             current.activeSession
           }
-          current.copy(sessions = sessions, activeSession = updatedActive)
+          current.copy(
+            sessions = sessions,
+            activeSession = updatedActive,
+            workspacePulse = current.workspacePulse.copy(
+              pendingProposalCount = sessions.sumOf { it.pendingProposalCount }
+            )
+          )
         }
       }
     }
     viewModelScope.launch {
-      assistantRepository.connectionMode.collect { mode ->
+      nyxAiRepository.connectionMode.collect { mode ->
         _state.update { it.copy(connectionMode = mode) }
       }
     }
+    viewModelScope.launch {
+      nyxAiRepository.memories.collect { memories ->
+        _state.update { it.copy(memories = memories) }
+      }
+    }
+    observeWorkspacePulse()
     refreshSessions()
+  }
+
+  private fun observeWorkspacePulse() {
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val dayEnd = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val epochDay = today.toEpochDay()
+
+    taskRepository?.let { repo ->
+      viewModelScope.launch {
+        repo.observeSmartList(SmartListType.ALL, System.currentTimeMillis())
+          .catch { }
+          .collect { tasks ->
+            val active = tasks.filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+            val todayCount = active.count { (it.dueMillis ?: Long.MAX_VALUE) in dayStart until dayEnd }
+            val overdue = active.count { (it.dueMillis ?: Long.MAX_VALUE) < dayStart }
+            updatePulse { it.copy(todayTaskCount = todayCount, overdueTaskCount = overdue) }
+          }
+      }
+    }
+    habitRepository?.let { repo ->
+      viewModelScope.launch {
+        repo.observeActiveHabits().catch { }.collect { habits ->
+          updatePulse { it.copy(totalHabits = habits.count { h -> !h.isArchived }) }
+        }
+      }
+      viewModelScope.launch {
+        repo.observeLogsForDateRange(epochDay, epochDay).catch { }.collect { logs ->
+          val done = logs.filter { it.isCompleted }.map { it.habitId }.distinct().size
+          updatePulse { it.copy(completedHabitsToday = done) }
+        }
+      }
+    }
+    focusRepository?.let { repo ->
+      viewModelScope.launch {
+        repo.observeFocusSessions(dayStart, dayEnd).catch { }.collect { sessions ->
+          val minutes = sessions.sumOf { it.actualDurationSeconds } / 60
+          updatePulse { it.copy(todayFocusMinutes = minutes) }
+        }
+      }
+    }
+    countdownRepository?.let { repo ->
+      viewModelScope.launch {
+        repo.observeCountdowns().catch { }.collect { items ->
+          updatePulse { it.copy(countdownCount = items.size) }
+        }
+      }
+    }
+    focusTimerController?.let { controller ->
+      viewModelScope.launch {
+        controller.state.collect { live -> updatePulse { it.copy(liveFocus = live) } }
+      }
+    }
+  }
+
+  private fun updatePulse(transform: (WorkspacePulse) -> WorkspacePulse) {
+    _state.update { it.copy(workspacePulse = transform(it.workspacePulse)) }
   }
 
   fun refreshSessions() {
     viewModelScope.launch {
       _state.update { it.copy(isLoadingSessions = true) }
-      assistantRepository.refreshSessions()
+      nyxAiRepository.refreshSessions()
         .onSuccess { list ->
           _state.update { current ->
             val currentActiveId = current.activeSession?.id
@@ -104,7 +274,7 @@ class AssistantViewModel @Inject constructor(
           }
           val active = _state.value.activeSession
           if (active != null && active.messages.isEmpty()) {
-            assistantRepository.loadSession(active.id)
+            nyxAiRepository.loadSession(active.id)
               .onSuccess { loaded ->
                 _state.update { current ->
                   if (current.activeSession?.id == loaded.id) {
@@ -130,7 +300,7 @@ class AssistantViewModel @Inject constructor(
   fun startNewSession() {
     viewModelScope.launch {
       _state.update { it.copy(errorMessage = null, statusMessage = null, showSessionDrawer = false) }
-      assistantRepository.createSession()
+      nyxAiRepository.createSession()
         .onSuccess { session ->
           _state.update {
             it.copy(
@@ -152,7 +322,7 @@ class AssistantViewModel @Inject constructor(
   fun selectSession(sessionId: String) {
     viewModelScope.launch {
       _state.update { it.copy(showSessionDrawer = false, errorMessage = null, reviewingProposal = null) }
-      assistantRepository.loadSession(sessionId)
+      nyxAiRepository.loadSession(sessionId)
         .onSuccess { session ->
           _state.update { it.copy(activeSession = session) }
         }
@@ -164,7 +334,7 @@ class AssistantViewModel @Inject constructor(
 
   fun deleteSession(sessionId: String) {
     viewModelScope.launch {
-      assistantRepository.deleteSession(sessionId)
+      nyxAiRepository.deleteSession(sessionId)
         .onSuccess {
           _state.update { current ->
             val remaining = current.sessions.filterNot { it.id == sessionId }
@@ -197,7 +367,31 @@ class AssistantViewModel @Inject constructor(
   }
 
   fun updateComposerText(text: String) {
-    _state.update { it.copy(composerText = text, errorMessage = null) }
+    _state.update {
+      it.copy(
+        composerText = text,
+        errorMessage = null,
+        slashSuggestions = computeSlashSuggestions(text)
+      )
+    }
+  }
+
+  private fun computeSlashSuggestions(text: String): List<SlashCommandOption> {
+    if (!text.startsWith("/")) return emptyList()
+    // Once the user is typing arguments (a space after the command) the menu has done its job.
+    if (text.any { it.isWhitespace() }) return emptyList()
+    val prefix = text.lowercase()
+    return NyxAiSlashCommands.filter { it.command.startsWith(prefix) }
+  }
+
+  fun applySlashSuggestion(option: SlashCommandOption) {
+    _state.update {
+      it.copy(
+        composerText = option.template,
+        slashSuggestions = emptyList(),
+        errorMessage = null
+      )
+    }
   }
 
   fun selectMode(mode: AssistantMode) {
@@ -222,11 +416,12 @@ class AssistantViewModel @Inject constructor(
           errorMessage = null,
           statusMessage = null,
           composerText = if (clearedComposer) "" else it.composerText,
+          slashSuggestions = emptyList(),
           selectedMode = mode
         )
       }
       val sessionId = _state.value.activeSession?.id ?: run {
-        val created = assistantRepository.createSession()
+        val created = nyxAiRepository.createSession()
         created.getOrElse { error ->
           _state.update {
             it.copy(
@@ -241,7 +436,7 @@ class AssistantViewModel @Inject constructor(
         }.id
       }
 
-      assistantRepository.sendMessage(sessionId = sessionId, content = content, mode = mode)
+      nyxAiRepository.sendMessage(sessionId = sessionId, content = content, mode = mode)
         .onSuccess { updatedSession ->
           _state.update {
             it.copy(
@@ -256,7 +451,7 @@ class AssistantViewModel @Inject constructor(
             it.copy(
               isThinking = false,
               composerText = if (clearedComposer && it.composerText.isEmpty()) content else it.composerText,
-              errorMessage = error.message ?: "Hermes couldn't respond right now."
+              errorMessage = error.message ?: "Nyx AI couldn't respond right now."
             )
           }
         }
@@ -269,6 +464,34 @@ class AssistantViewModel @Inject constructor(
         sendMessage(
           modeOverride = AssistantMode.PLAN_DAY,
           contentOverride = "Plan my day using my active tasks, habits, and recent focus cadence."
+        )
+      }
+
+      AssistantMode.FOCUS_SPRINT -> {
+        sendMessage(
+          modeOverride = AssistantMode.FOCUS_SPRINT,
+          contentOverride = "Pick my highest-leverage task and set me up for a focus sprint."
+        )
+      }
+
+      AssistantMode.BACKLOG_AUDIT -> {
+        sendMessage(
+          modeOverride = AssistantMode.BACKLOG_AUDIT,
+          contentOverride = "Audit my backlog: surface overdue and stale tasks and suggest what to complete, reschedule, or drop."
+        )
+      }
+
+      AssistantMode.HABIT_COACH -> {
+        sendMessage(
+          modeOverride = AssistantMode.HABIT_COACH,
+          contentOverride = "Coach me on my habits: review streaks and what I still haven't done today."
+        )
+      }
+
+      AssistantMode.WEEKLY_REVIEW -> {
+        sendMessage(
+          modeOverride = AssistantMode.WEEKLY_REVIEW,
+          contentOverride = "Run my weekly review across tasks, habits, focus time, and countdowns, then stage next week's priorities."
         )
       }
 
@@ -299,6 +522,165 @@ class AssistantViewModel @Inject constructor(
       AssistantMode.CHAT -> {
         selectMode(AssistantMode.CHAT)
       }
+    }
+  }
+
+  // ── Control actions ──────────────────────────────────────────────────────────────────────
+
+  fun executeAction(messageId: String, action: AssistantControlAction) {
+    val executor = actionExecutor ?: run {
+      _state.update { it.copy(errorMessage = "Actions are unavailable right now.") }
+      return
+    }
+    val snapshot = _state.value
+    if (snapshot.executingActionId != null) return
+    val sessionId = snapshot.activeSession?.id ?: return
+    viewModelScope.launch {
+      _state.update { it.copy(executingActionId = action.id, errorMessage = null) }
+      val outcome = try {
+        executor.execute(action)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (error: Throwable) {
+        ActionExecutionOutcome.Failure(error.message ?: "Action failed.")
+      }
+      when (outcome) {
+        is ActionExecutionOutcome.Success -> {
+          persistActionStatus(sessionId, messageId, action.id, ActionExecutionStatus.EXECUTED, outcome.message)
+          _state.update { it.copy(executingActionId = null, statusMessage = outcome.message) }
+          outcome.navigationTarget?.let { _navigationEvents.emit(it) }
+        }
+
+        is ActionExecutionOutcome.Failure -> {
+          persistActionStatus(sessionId, messageId, action.id, ActionExecutionStatus.FAILED, outcome.error)
+          _state.update { it.copy(executingActionId = null, errorMessage = outcome.error) }
+        }
+      }
+    }
+  }
+
+  fun dismissAction(messageId: String, action: AssistantControlAction) {
+    val sessionId = _state.value.activeSession?.id ?: return
+    viewModelScope.launch {
+      persistActionStatus(sessionId, messageId, action.id, ActionExecutionStatus.DISMISSED, null)
+    }
+  }
+
+  private suspend fun persistActionStatus(
+    sessionId: String,
+    messageId: String,
+    actionId: String,
+    status: ActionExecutionStatus,
+    resultMessage: String?
+  ) {
+    // Reflect the change immediately; the repository flow re-confirms it moments later.
+    _state.update { current ->
+      val session = current.activeSession ?: return@update current
+      if (session.id != sessionId) return@update current
+      current.copy(
+        activeSession = session.copy(
+          messages = session.messages.map { message ->
+            if (message.id != messageId) {
+              message
+            } else {
+              message.copy(
+                actions = message.actions.map { action ->
+                  if (action.id == actionId) {
+                    action.copy(status = status, resultMessage = resultMessage)
+                  } else {
+                    action
+                  }
+                }
+              )
+            }
+          }
+        )
+      )
+    }
+    try {
+      nyxAiRepository.updateActionStatus(sessionId, messageId, actionId, status, resultMessage)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Throwable) {
+      // Status is cosmetic history; the action itself has already run.
+    }
+  }
+
+  fun toggleFocusPauseResume() {
+    val live = _state.value.workspacePulse.liveFocus
+    if (!live.isRunning) return
+    val type = if (live.isPaused) AssistantActionType.RESUME_FOCUS else AssistantActionType.PAUSE_FOCUS
+    runFocusControl(type, if (live.isPaused) "Resume focus" else "Pause focus")
+  }
+
+  fun stopFocus() {
+    if (!_state.value.workspacePulse.liveFocus.isRunning) return
+    runFocusControl(AssistantActionType.STOP_FOCUS, "Stop focus")
+  }
+
+  private fun runFocusControl(type: AssistantActionType, label: String) {
+    val executor = actionExecutor ?: return
+    viewModelScope.launch {
+      val outcome = executor.execute(
+        AssistantControlAction(id = "pulse-${UUID.randomUUID()}", type = type, label = label)
+      )
+      if (outcome is ActionExecutionOutcome.Failure) {
+        _state.update { it.copy(errorMessage = outcome.error) }
+      }
+    }
+  }
+
+  // ── Memories ─────────────────────────────────────────────────────────────────────────────
+
+  fun openMemorySheet() {
+    _state.update { it.copy(showMemorySheet = true) }
+    refreshMemories()
+  }
+
+  fun dismissMemorySheet() {
+    _state.update { it.copy(showMemorySheet = false) }
+  }
+
+  fun refreshMemories() {
+    viewModelScope.launch {
+      _state.update { it.copy(isLoadingMemories = true) }
+      nyxAiRepository.refreshMemories()
+        .onSuccess { list -> _state.update { it.copy(memories = list, isLoadingMemories = false) } }
+        .onFailure { _state.update { it.copy(isLoadingMemories = false) } }
+    }
+  }
+
+  fun addMemory(key: String, content: String, category: String) {
+    val cleanKey = key.trim()
+    val cleanContent = content.trim()
+    if (cleanKey.isEmpty() || cleanContent.isEmpty()) return
+    viewModelScope.launch {
+      nyxAiRepository.saveMemory(cleanKey, cleanContent, category)
+        .onSuccess { saved ->
+          _state.update { current ->
+            current.copy(
+              memories = current.memories.filterNot { it.id == saved.id } + saved,
+              statusMessage = "Saved to Nyx AI memory."
+            )
+          }
+        }
+        .onFailure { error ->
+          _state.update { it.copy(errorMessage = error.message ?: "Could not save memory.") }
+        }
+    }
+  }
+
+  fun deleteMemory(memoryId: String) {
+    viewModelScope.launch {
+      nyxAiRepository.deleteMemory(memoryId)
+        .onSuccess {
+          _state.update { current ->
+            current.copy(memories = current.memories.filterNot { it.id == memoryId })
+          }
+        }
+        .onFailure { error ->
+          _state.update { it.copy(errorMessage = error.message ?: "Could not delete memory.") }
+        }
     }
   }
 
@@ -379,7 +761,7 @@ class AssistantViewModel @Inject constructor(
     if (reviewing.status != ProposalStatus.PENDING_REVIEW) return
     viewModelScope.launch {
       _state.update { it.copy(isMutatingProposal = true, errorMessage = null) }
-      assistantRepository.updateProposal(reviewing)
+      nyxAiRepository.updateProposal(reviewing)
         .onSuccess { updated ->
           _state.update { current ->
             current.copy(
@@ -406,7 +788,7 @@ class AssistantViewModel @Inject constructor(
       _state.update { it.copy(isMutatingProposal = true, errorMessage = null) }
       val reviewing = _state.value.reviewingProposal
       if (reviewing != null && reviewing.id == proposalId && reviewing.status == ProposalStatus.PENDING_REVIEW) {
-        val updateResult = assistantRepository.updateProposal(reviewing)
+        val updateResult = nyxAiRepository.updateProposal(reviewing)
         if (updateResult.isFailure) {
           _state.update {
             it.copy(
@@ -419,7 +801,7 @@ class AssistantViewModel @Inject constructor(
         }
       }
 
-      assistantRepository.approveProposal(proposalId)
+      nyxAiRepository.approveProposal(proposalId)
         .onSuccess { count ->
           _state.update { current ->
             current.copy(
@@ -451,7 +833,7 @@ class AssistantViewModel @Inject constructor(
   fun rejectProposal(proposalId: String) {
     viewModelScope.launch {
       _state.update { it.copy(isMutatingProposal = true, errorMessage = null) }
-      assistantRepository.rejectProposal(proposalId)
+      nyxAiRepository.rejectProposal(proposalId)
         .onSuccess { rejected ->
           _state.update { current ->
             current.copy(

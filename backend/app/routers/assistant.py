@@ -1,4 +1,4 @@
-"""HTTP endpoints for the Hermes AI Planning Assistant."""
+"""HTTP endpoints for the Nyx AI Control Plane and Planning Assistant."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from app.models import (
 )
 from app.schemas import (
     ApproveProposalResponse,
+    AssistantControlAction,
     AssistantMemoryResponse,
     AssistantMessageResponse,
     AssistantProposalResponse,
@@ -28,13 +29,15 @@ from app.schemas import (
     SendMessageRequest,
     SendMessageResponse,
     UpdateProposalRequest,
+    UpsertMemoryRequest,
 )
-from app.services.hermes_agent import (
+from app.services.nyx_ai_agent import (
     ProposalConflictError,
     build_workspace_context,
     commit_proposal_to_sync_entities,
     normalize_parent_links,
-    run_hermes_agent_loop,
+    run_nyx_ai_agent_loop,
+    upsert_user_memory,
 )
 from app.services.ollama_client import OllamaConfigurationError, OllamaUpstreamError
 
@@ -223,7 +226,7 @@ async def send_message(
 
     ollama = request.app.state.ollama_client
     try:
-        reply_text, parsed_proposal, tools_used = await run_hermes_agent_loop(
+        reply_text, parsed_proposal, tools_used, queued_actions = await run_nyx_ai_agent_loop(
             session,
             ollama,
             user_id=principal.user_id,
@@ -293,6 +296,8 @@ async def send_message(
                 if proposal_row is not None
                 else None
             ),
+            actions=[AssistantControlAction.model_validate(a) for a in queued_actions],
+            tools_used=tools_used,
         )
 
     logger.info(
@@ -303,6 +308,7 @@ async def send_message(
             "session_id": session_id,
             "mode": body.mode,
             "has_proposal": parsed_proposal is not None,
+            "action_count": len(queued_actions),
             "tools_used": tools_used,
         },
     )
@@ -324,6 +330,33 @@ async def list_memories(
             AssistantMemoryResponse.model_validate(row)
             for row in result.scalars().all()
         ]
+
+
+@router.post(
+    "/memories",
+    response_model=AssistantMemoryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upsert_memory(
+    body: UpsertMemoryRequest,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_session),
+) -> AssistantMemoryResponse:
+    try:
+        async with session.begin():
+            row, _action = await upsert_user_memory(
+                session,
+                principal.user_id,
+                key=body.key,
+                content=body.content,
+                category=body.category,
+            )
+            return AssistantMemoryResponse.model_validate(row)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.delete("/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -415,7 +448,7 @@ async def approve_proposal(
             {
                 "type": "sync",
                 "cursor": next_cursor,
-                "originClientId": "hermes-assistant",
+                "originClientId": "nyx-ai-assistant",
             },
         )
 

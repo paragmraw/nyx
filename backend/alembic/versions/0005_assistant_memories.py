@@ -1,4 +1,4 @@
-"""Add per-user cross-session memory table for the Hermes assistant.
+"""Add per-user cross-session memory table for the Nyx AI assistant.
 
 Revision ID: 0005_assistant_memories
 Revises: 0004_assistant_tables

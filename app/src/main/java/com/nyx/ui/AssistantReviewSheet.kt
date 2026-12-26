@@ -246,7 +246,7 @@ fun AssistantReviewSheet(
                     modifier = Modifier.size(16.dp)
                   )
                   Text(
-                    text = "Request revision from Hermes",
+                    text = "Request revision from Nyx AI",
                     style = MaterialTheme.typography.labelLarge
                   )
                 }
@@ -273,7 +273,7 @@ fun AssistantReviewSheet(
                     },
                     enabled = !isBusy && revisionFeedback.isNotBlank()
                   ) {
-                    Text("Ask Hermes to Revise")
+                    Text("Ask Nyx AI to Revise")
                   }
                 }
               }

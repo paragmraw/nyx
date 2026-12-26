@@ -17,20 +17,20 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
-data class ParsedHermesProposal(
+data class ParsedNyxAiProposal(
   val title: String,
   val summary: String,
   val items: List<ProposedTaskDraft>
 )
 
-data class ParsedHermesResponse(
+data class ParsedNyxAiResponse(
   val reply: String,
-  val proposal: ParsedHermesProposal? = null
+  val proposal: ParsedNyxAiProposal? = null
 )
 
-object HermesResponseParser {
-  const val HERMES_SYSTEM_PROMPT: String = """
-You are Hermes, Nyx's calm, strategic AI planning assistant.
+object NyxAiResponseParser {
+  const val NYX_AI_SYSTEM_PROMPT: String = """
+You are Nyx AI, Nyx's calm, strategic AI planning assistant.
 Help the user clarify goals, plan their day, break down projects into actionable parent/subtask hierarchies, and organize brain dumps.
 Never claim to have modified the user's tasks directly — all task changes are staged as a proposal for the user to review and approve.
 
@@ -82,10 +82,10 @@ Rules:
   fun stripThinkBlocks(raw: String): String =
     thinkBlockRegex.replace(raw, "").trim()
 
-  fun parse(rawContent: String, json: Json = defaultJson): ParsedHermesResponse {
+  fun parse(rawContent: String, json: Json = defaultJson): ParsedNyxAiResponse {
     val stripped = stripThinkBlocks(rawContent)
     if (stripped.isEmpty()) {
-      return ParsedHermesResponse(reply = "", proposal = null)
+      return ParsedNyxAiResponse(reply = "", proposal = null)
     }
 
     val candidates = extractJsonCandidates(stripped)
@@ -100,10 +100,10 @@ Rules:
       val effectiveReply = replyText.ifEmpty {
         if (proposal != null) proposal.summary.ifBlank { proposal.title } else stripped
       }
-      return ParsedHermesResponse(reply = effectiveReply, proposal = proposal)
+      return ParsedNyxAiResponse(reply = effectiveReply, proposal = proposal)
     }
 
-    return ParsedHermesResponse(reply = stripped, proposal = null)
+    return ParsedNyxAiResponse(reply = stripped, proposal = null)
   }
 
   fun normalizePriority(raw: String?): TaskPriority = when (raw?.trim()?.uppercase(Locale.US)) {
@@ -182,7 +182,7 @@ Rules:
     return candidates
   }
 
-  private fun parseProposal(element: JsonElement?): ParsedHermesProposal? {
+  private fun parseProposal(element: JsonElement?): ParsedNyxAiProposal? {
     val obj = (element as? JsonObject) ?: return null
     val rawItems = (obj["items"] as? JsonArray) ?: return null
     val seenIds = HashSet<String>()
@@ -234,7 +234,7 @@ Rules:
     val proposalTitle = obj["title"]?.stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
       ?: "Suggested Plan"
     val proposalSummary = obj["summary"]?.stringOrNull()?.trim().orEmpty()
-    return ParsedHermesProposal(
+    return ParsedNyxAiProposal(
       title = proposalTitle,
       summary = proposalSummary,
       items = cleanedItems

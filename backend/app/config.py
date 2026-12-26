@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     pairing_ttl_seconds: int = Field(default=150, ge=60, le=300)
     max_users: int = Field(default=3, ge=0, le=100)
 
-    # Hermes AI planning assistant (Ollama Cloud or self-hosted compatible endpoint).
+    # Nyx AI planning assistant (Ollama Cloud or self-hosted compatible endpoint).
     ollama_base_url: str = "https://ollama.com/api"
     ollama_model: str = "deepseek-v4.1-flash"
     ollama_api_key: SecretStr | None = None

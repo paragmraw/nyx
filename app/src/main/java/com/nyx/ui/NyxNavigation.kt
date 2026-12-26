@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Timer
@@ -71,6 +72,7 @@ internal data class PrimaryTabMeta(
 )
 
 internal val primaryTabs = listOf(
+  PrimaryTabMeta("Nyx AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, AssistantRoute, "bottom_tab_assistant"),
   PrimaryTabMeta("Plan", Icons.Filled.CheckCircle, Icons.Outlined.CheckCircle, PlanRoute, "bottom_tab_plan"),
   PrimaryTabMeta("Focus", Icons.Filled.Timer, Icons.Outlined.Timer, FocusRoute, "bottom_tab_focus"),
   PrimaryTabMeta(
@@ -93,7 +95,6 @@ internal data class OverflowEntry(
 internal val overflowEntries = listOf(
   OverflowEntry("Countdowns", Icons.Outlined.HourglassTop, CountdownRoute, "overflow_countdown"),
   OverflowEntry("Insights", Icons.Outlined.Analytics, AnalyticsRoute, "overflow_analytics"),
-  OverflowEntry("Assistant", Icons.Outlined.AutoAwesome, AssistantRoute, "overflow_assistant"),
   OverflowEntry("Widgets", Icons.Outlined.Widgets, WidgetsRoute, "overflow_widgets"),
   OverflowEntry("Settings", Icons.Outlined.Settings, SettingsRoute, "overflow_settings")
 )

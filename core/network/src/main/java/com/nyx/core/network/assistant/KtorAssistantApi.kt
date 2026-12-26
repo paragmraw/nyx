@@ -114,6 +114,36 @@ class KtorAssistantApi @Inject constructor(
       }
     }.successBody()
 
+  override suspend fun listMemories(): List<AssistantMemoryDto> = authorizedResponse { token ->
+    client.get(config.endpoint("/v1/assistant/memories")) {
+      header(HttpHeaders.Authorization, "Bearer $token")
+    }
+  }.successBody()
+
+  override suspend fun upsertMemory(request: UpsertMemoryRequestDto): AssistantMemoryDto =
+    authorizedResponse(retryTransient = false) { token ->
+      client.post(config.endpoint("/v1/assistant/memories")) {
+        header(HttpHeaders.Authorization, "Bearer $token")
+        contentType(ContentType.Application.Json)
+        setBody(request)
+      }
+    }.successBody()
+
+  override suspend fun deleteMemory(memoryId: String) {
+    val response = authorizedResponse { token ->
+      client.delete(config.endpoint("/v1/assistant/memories/${memoryId.encodeURLPathPart()}")) {
+        header(HttpHeaders.Authorization, "Bearer $token")
+      }
+    }
+    if (!response.status.isSuccess()) {
+      throw CloudApiException(
+        response.status.value,
+        "Assistant request failed (HTTP ${response.status.value})."
+      )
+    }
+    response.bodyAsText()
+  }
+
   private suspend fun authorizedResponse(
     retryTransient: Boolean = true,
     request: suspend (accessToken: String) -> HttpResponse

@@ -1,12 +1,24 @@
 package com.nyx
 
-import com.nyx.assistant.HermesAssistantRepositoryImpl
+import com.nyx.assistant.ActionExecutionOutcome
+import com.nyx.assistant.AssistantActionExecutor
+import com.nyx.assistant.AssistantNavigationTarget
+import com.nyx.assistant.NyxAiRepositoryImpl
+import com.nyx.core.domain.model.AccentPalette
+import com.nyx.core.domain.model.ActionExecutionStatus
+import com.nyx.core.domain.model.AmbientSoundscape
+import com.nyx.core.domain.model.AppThemeMode
+import com.nyx.core.domain.model.AssistantActionType
 import com.nyx.core.domain.model.AssistantConnectionMode
+import com.nyx.core.domain.model.AssistantControlAction
 import com.nyx.core.domain.model.AssistantMode
+import com.nyx.core.domain.model.CountdownItem
+import com.nyx.core.domain.model.FocusMode
 import com.nyx.core.domain.model.FocusSession
 import com.nyx.core.domain.model.Folder
 import com.nyx.core.domain.model.Habit
 import com.nyx.core.domain.model.HabitLog
+import com.nyx.core.domain.model.HabitSection
 import com.nyx.core.domain.model.ProposalStatus
 import com.nyx.core.domain.model.ProposedTaskDraft
 import com.nyx.core.domain.model.SmartListType
@@ -17,15 +29,20 @@ import com.nyx.core.domain.model.TaskPriority
 import com.nyx.core.domain.model.TaskSection
 import com.nyx.core.domain.model.TaskStatus
 import com.nyx.core.domain.model.TaskTemplate
+import com.nyx.core.domain.model.UserPreferences
 import com.nyx.core.domain.repository.AiProductivityAssistant
+import com.nyx.core.domain.repository.CountdownRepository
 import com.nyx.core.domain.repository.FocusRepository
 import com.nyx.core.domain.repository.HabitRepository
+import com.nyx.core.domain.repository.PreferencesRepository
 import com.nyx.core.domain.repository.TaskRepository
 import com.nyx.core.network.CloudConfig
 import com.nyx.core.network.api.AuthResponse
 import com.nyx.core.network.api.CloudUser
 import com.nyx.core.network.assistant.ApproveProposalResponseDto
 import com.nyx.core.network.assistant.AssistantApi
+import com.nyx.core.network.assistant.AssistantControlActionDto
+import com.nyx.core.network.assistant.AssistantMemoryDto
 import com.nyx.core.network.assistant.AssistantMessageDto
 import com.nyx.core.network.assistant.AssistantProposalDto
 import com.nyx.core.network.assistant.AssistantSessionDetailDto
@@ -35,6 +52,7 @@ import com.nyx.core.network.assistant.ProposedTaskItemDto
 import com.nyx.core.network.assistant.SendMessageRequestDto
 import com.nyx.core.network.assistant.SendMessageResponseDto
 import com.nyx.core.network.assistant.UpdateProposalRequestDto
+import com.nyx.core.network.assistant.UpsertMemoryRequestDto
 import com.nyx.core.network.assistant.WorkspaceContextSnapshotDto
 import com.nyx.core.network.auth.CloudSession
 import com.nyx.core.network.auth.SessionStore
@@ -73,6 +91,8 @@ class AssistantWorkflowTest {
   private lateinit var fakeTaskRepo: FakeTaskRepository
   private lateinit var fakeHabitRepo: FakeHabitRepository
   private lateinit var fakeFocusRepo: FakeFocusRepository
+  private lateinit var fakeCountdownRepo: FakeCountdownRepository
+  private lateinit var fakePrefsRepo: FakePreferencesRepository
   private lateinit var fakeLocalAssistant: FakeLocalAssistant
   private var syncRequests = 0
 
@@ -84,6 +104,8 @@ class AssistantWorkflowTest {
     fakeTaskRepo = FakeTaskRepository()
     fakeHabitRepo = FakeHabitRepository()
     fakeFocusRepo = FakeFocusRepository()
+    fakeCountdownRepo = FakeCountdownRepository()
+    fakePrefsRepo = FakePreferencesRepository()
     fakeLocalAssistant = FakeLocalAssistant()
     syncRequests = 0
   }
@@ -93,8 +115,8 @@ class AssistantWorkflowTest {
     Dispatchers.resetMain()
   }
 
-  private fun createRepo(apiBaseUrl: String = "https://api.nyx.example"): HermesAssistantRepositoryImpl =
-    HermesAssistantRepositoryImpl(
+  private fun createRepo(apiBaseUrl: String = "https://api.nyx.example"): NyxAiRepositoryImpl =
+    NyxAiRepositoryImpl(
       assistantApi = fakeApi,
       sessionStore = fakeSessionStore,
       cloudConfig = CloudConfig(apiBaseUrl = apiBaseUrl),
@@ -103,7 +125,9 @@ class AssistantWorkflowTest {
       focusRepository = fakeFocusRepo,
       requestImmediateSync = { syncRequests += 1 },
       localAssistant = fakeLocalAssistant,
-      nowMillis = { 1_760_000_000_000L }
+      nowMillis = { 1_760_000_000_000L },
+      countdownRepository = fakeCountdownRepo,
+      preferencesRepository = fakePrefsRepo
     )
 
   @Test
@@ -283,6 +307,288 @@ class AssistantWorkflowTest {
     assertEquals(listOf(0, 1, 2), ordered.map { it.depth })
   }
 
+  @Test
+  fun `offline new modes inspect workspace and emit control actions and toolsUsed`() = runTest {
+    val now = 1_760_000_000_000L
+    val day = 86_400_000L
+    fakeTaskRepo.existingTasks.addAll(
+      listOf(
+        TaskItem(id = "t-overdue", title = "Pay invoice", priority = TaskPriority.HIGH, dueMillis = now - 2 * day),
+        TaskItem(id = "t-stale", title = "Organize photos", createdAtMillis = now - 10 * day)
+      )
+    )
+    fakeHabitRepo.habits.add(Habit(id = "h1", name = "Meditate", currentStreak = 4))
+    fakeFocusRepo.sessions.add(
+      FocusSession(
+        id = "f1",
+        startMillis = now - 3_600_000L,
+        endMillis = now - 1_800_000L,
+        plannedDurationSeconds = 1800,
+        actualDurationSeconds = 1800
+      )
+    )
+    fakeCountdownRepo.items.add(
+      CountdownItem(id = "c1", title = "Launch Day", targetEpochMillis = now + 10 * day, isPinned = true)
+    )
+
+    val repo = createRepo()
+    val session = repo.createSession().getOrThrow()
+
+    val afterAudit = repo.sendMessage(session.id, "Audit my backlog", AssistantMode.BACKLOG_AUDIT).getOrThrow()
+    val auditMsg = afterAudit.messages.last()
+    assertTrue(auditMsg.toolsUsed.contains("list_active_tasks"))
+    assertTrue(auditMsg.actions.any { it.type == AssistantActionType.UPDATE_TASK })
+    assertTrue(auditMsg.actions.any { it.type == AssistantActionType.DELETE_TASK && it.requiresConfirmation })
+
+    val afterHabit = repo.sendMessage(session.id, "Check my habits", AssistantMode.HABIT_COACH).getOrThrow()
+    val habitMsg = afterHabit.messages.last()
+    assertTrue(habitMsg.toolsUsed.contains("list_habits"))
+    assertTrue(habitMsg.actions.any { it.type == AssistantActionType.CHECK_IN_HABIT })
+
+    val afterSprint = repo.sendMessage(session.id, "Give me a 45m sprint", AssistantMode.FOCUS_SPRINT).getOrThrow()
+    val sprintMsg = afterSprint.messages.last()
+    val focusAction = sprintMsg.actions.first { it.type == AssistantActionType.START_FOCUS }
+    assertEquals("45", focusAction.payload["durationMinutes"])
+    assertEquals("Pay invoice", focusAction.payload["taskTitle"])
+
+    val afterReview = repo.sendMessage(session.id, "Weekly review", AssistantMode.WEEKLY_REVIEW).getOrThrow()
+    val reviewMsg = afterReview.messages.last()
+    assertTrue(reviewMsg.toolsUsed.contains("list_countdowns"))
+    assertTrue(reviewMsg.actions.any { it.type == AssistantActionType.NAVIGATE })
+    assertNotNull(afterReview.proposals.firstOrNull { it.title == "Next Week Focus Priorities" })
+  }
+
+  @Test
+  fun `offline slash commands emit expected control actions`() = runTest {
+    val now = 1_760_000_000_000L
+    fakeTaskRepo.existingTasks.add(TaskItem(id = "t1", title = "Write spec", priority = TaskPriority.HIGH))
+    fakeHabitRepo.habits.add(Habit(id = "h1", name = "Read 20 pages"))
+    val repo = createRepo()
+    val session = repo.createSession().getOrThrow()
+
+    suspend fun runSlash(cmd: String): AssistantControlAction =
+      repo.sendMessage(session.id, cmd, AssistantMode.CHAT).getOrThrow().messages.last().actions.first()
+
+    val focus = runSlash("/focus 25")
+    assertEquals(AssistantActionType.START_FOCUS, focus.type)
+    assertEquals("25", focus.payload["durationMinutes"])
+
+    val habit = runSlash("/habit Read")
+    assertEquals(AssistantActionType.CREATE_HABIT, habit.type)
+    assertEquals("Read", habit.payload["name"])
+
+    val checkin = runSlash("/checkin Read")
+    assertEquals(AssistantActionType.CHECK_IN_HABIT, checkin.type)
+    assertEquals("h1", checkin.payload["habitId"])
+
+    val countdown = runSlash("/countdown Launch 14d")
+    assertEquals(AssistantActionType.CREATE_COUNTDOWN, countdown.type)
+    assertEquals("Launch", countdown.payload["title"])
+    assertEquals("14", countdown.payload["daysFromNow"])
+
+    val complete = runSlash("/complete spec")
+    assertEquals(AssistantActionType.COMPLETE_TASK, complete.type)
+    assertEquals("t1", complete.payload["taskId"])
+
+    val theme = runSlash("/theme dark")
+    assertEquals(AssistantActionType.UPDATE_PREFERENCE, theme.type)
+    assertEquals("DARK", theme.payload["themeMode"])
+
+    val nav = runSlash("/open matrix")
+    assertEquals(AssistantActionType.NAVIGATE, nav.type)
+    assertEquals("matrix", nav.payload["destination"])
+
+    val audit = runSlash("/audit")
+    assertEquals(AssistantActionType.COMPLETE_TASK, audit.type)
+
+    val review = runSlash("/review")
+    assertEquals(AssistantActionType.NAVIGATE, review.type)
+    assertEquals("analytics", review.payload["destination"])
+  }
+
+  @Test
+  fun `cloud mode maps actions and toolsUsed and forces confirmation for destructive types`() = runTest {
+    fakeSessionStore.setSignedIn(CloudUser(id = "u1", username = "parag", displayName = "Parag"))
+    fakeTaskRepo.existingTasks.add(TaskItem(id = "t1", title = "Draft doc"))
+    fakeCountdownRepo.items.add(CountdownItem(id = "c1", title = "Demo", targetEpochMillis = 1_761_000_000_000L))
+    fakeApi.nextActions = listOf(
+      AssistantControlActionDto(
+        id = "a-del",
+        type = "DELETE_TASK",
+        label = "Delete Draft doc",
+        payload = mapOf("taskId" to "t1"),
+        requiresConfirmation = false
+      ),
+      AssistantControlActionDto(
+        id = "a-arch",
+        type = "ARCHIVE_HABIT",
+        label = "Archive habit",
+        payload = mapOf("habitId" to "h1"),
+        requiresConfirmation = false
+      ),
+      AssistantControlActionDto(
+        id = "a-cd",
+        type = "DELETE_COUNTDOWN",
+        label = "Delete countdown",
+        payload = mapOf("countdownId" to "c1"),
+        requiresConfirmation = false
+      ),
+      AssistantControlActionDto(
+        id = "a-unknown",
+        type = "UNKNOWN_FUTURE_ACTION",
+        label = "Ignore me"
+      )
+    )
+    fakeApi.nextToolsUsed = listOf("list_active_tasks", "list_countdowns", "queue_control_action")
+
+    val repo = createRepo()
+    val session = repo.createSession().getOrThrow()
+    val updated = repo.sendMessage(session.id, "Clean up", AssistantMode.BACKLOG_AUDIT).getOrThrow()
+
+    assertNotNull(fakeApi.lastRequest?.workspaceContext)
+    assertEquals(1, fakeApi.lastRequest?.workspaceContext?.countdowns?.size)
+    assertNotNull(fakeApi.lastRequest?.workspaceContext?.preferences)
+
+    val assistantMsg = updated.messages.last()
+    assertEquals(3, assistantMsg.actions.size)
+    assertTrue(assistantMsg.actions.all { it.requiresConfirmation })
+    assertEquals(
+      listOf("list_active_tasks", "list_countdowns", "queue_control_action"),
+      assistantMsg.toolsUsed
+    )
+
+    repo.updateActionStatus(
+      sessionId = session.id,
+      messageId = assistantMsg.id,
+      actionId = "a-del",
+      status = ActionExecutionStatus.EXECUTED,
+      resultMessage = "Moved to trash"
+    )
+    val persisted = repo.sessions.first().first { it.id == session.id }.messages.last().actions.first { it.id == "a-del" }
+    assertEquals(ActionExecutionStatus.EXECUTED, persisted.status)
+    assertEquals("Moved to trash", persisted.resultMessage)
+  }
+
+  @Test
+  fun `memory CRUD works in both offline and cloud modes`() = runTest {
+    val repo = createRepo()
+    val localMem = repo.saveMemory("focus_window", "09:00-11:30", "preference").getOrThrow()
+    assertEquals(1, repo.refreshMemories().getOrThrow().size)
+    val updatedLocal = repo.saveMemory("focus_window", "08:30-11:00", "preference").getOrThrow()
+    assertEquals(localMem.id, updatedLocal.id)
+    assertEquals("08:30-11:00", updatedLocal.content)
+    repo.deleteMemory(localMem.id).getOrThrow()
+    assertTrue(repo.memories.first().isEmpty())
+
+    fakeSessionStore.setSignedIn(CloudUser(id = "u1", username = "parag", displayName = "Parag"))
+    val cloudMem = repo.saveMemory("timezone", "Asia/Kolkata", "profile").getOrThrow()
+    assertEquals(1, repo.refreshMemories().getOrThrow().size)
+    assertEquals("timezone", repo.memories.first().single().key)
+    repo.deleteMemory(cloudMem.id).getOrThrow()
+    assertTrue(repo.memories.first().isEmpty())
+  }
+
+  @Test
+  fun `AssistantActionExecutor executes all 15 action types`() = runTest {
+    val now = 1_760_000_000_000L
+    fakeTaskRepo.existingTasks.addAll(
+      listOf(
+        TaskItem(id = "t1", title = "Prepare slides", priority = TaskPriority.LOW),
+        TaskItem(id = "t2", title = "Old draft", priority = TaskPriority.NONE)
+      )
+    )
+    fakeHabitRepo.habits.add(Habit(id = "h1", name = "Stretch"))
+    fakeCountdownRepo.items.add(CountdownItem(id = "c1", title = "Conference", targetEpochMillis = now + 5 * 86_400_000L))
+
+    var startedArgs: String? = null
+    var paused = false
+    var resumed = false
+    var stoppedCompleted: Boolean? = null
+
+    val executor = AssistantActionExecutor(
+      taskRepository = fakeTaskRepo,
+      habitRepository = fakeHabitRepo,
+      focusTimerController = null,
+      countdownRepository = fakeCountdownRepo,
+      preferencesRepository = fakePrefsRepo,
+      context = null,
+      focusStartRunner = { mins, taskId, title, mode, soundscape, strict ->
+        startedArgs = "$mins|$taskId|$title|$mode|$soundscape|$strict"
+      },
+      focusPauseRunner = { paused = true },
+      focusResumeRunner = { resumed = true },
+      focusStopRunner = { wasCompleted -> stoppedCompleted = wasCompleted },
+      nowMillis = { now }
+    )
+
+    fun act(type: AssistantActionType, payload: Map<String, String> = emptyMap()) =
+      AssistantControlAction(id = "id-${type.name}", type = type, label = type.name, payload = payload)
+
+    assertTrue(executor.execute(act(AssistantActionType.COMPLETE_TASK, mapOf("taskId" to "t1"))) is ActionExecutionOutcome.Success)
+    assertEquals(TaskStatus.COMPLETED, fakeTaskRepo.statusUpdates["t1"])
+
+    assertTrue(
+      executor.execute(
+        act(AssistantActionType.UPDATE_TASK, mapOf("taskId" to "t1", "priority" to "HIGH", "newTitle" to "Final slides"))
+      ) is ActionExecutionOutcome.Success
+    )
+    assertTrue(fakeTaskRepo.upserted.any { it.id == "t1" && it.title == "Final slides" && it.priority == TaskPriority.HIGH })
+
+    assertTrue(executor.execute(act(AssistantActionType.DELETE_TASK, mapOf("taskId" to "t2"))) is ActionExecutionOutcome.Success)
+    assertEquals(TaskStatus.TRASHED, fakeTaskRepo.statusUpdates["t2"])
+
+    assertTrue(
+      executor.execute(act(AssistantActionType.CREATE_LIST, mapOf("name" to "Roadtrip"))) is ActionExecutionOutcome.Success
+    )
+    assertTrue(fakeTaskRepo.lists.any { it.name == "Roadtrip" })
+
+    val startOut = executor.execute(
+      act(
+        AssistantActionType.START_FOCUS,
+        mapOf("durationMinutes" to "40", "taskId" to "t1", "mode" to "POMODORO", "soundscape" to "RAIN", "strictMode" to "true")
+      )
+    )
+    assertTrue(startOut is ActionExecutionOutcome.Success)
+    assertEquals("40|t1|Prepare slides|POMODORO|RAIN|true", startedArgs)
+
+    assertTrue(executor.execute(act(AssistantActionType.PAUSE_FOCUS)) is ActionExecutionOutcome.Success)
+    assertTrue(paused)
+    assertTrue(executor.execute(act(AssistantActionType.RESUME_FOCUS)) is ActionExecutionOutcome.Success)
+    assertTrue(resumed)
+    assertTrue(executor.execute(act(AssistantActionType.STOP_FOCUS, mapOf("wasCompleted" to "false"))) is ActionExecutionOutcome.Success)
+    assertEquals(false, stoppedCompleted)
+
+    assertTrue(
+      executor.execute(act(AssistantActionType.CREATE_HABIT, mapOf("name" to "Hydrate", "section" to "AFTERNOON"))) is ActionExecutionOutcome.Success
+    )
+    assertTrue(fakeHabitRepo.habits.any { it.name == "Hydrate" && it.section == HabitSection.AFTERNOON })
+
+    assertTrue(executor.execute(act(AssistantActionType.CHECK_IN_HABIT, mapOf("habitId" to "h1"))) is ActionExecutionOutcome.Success)
+    assertEquals(1, fakeHabitRepo.checkIns.size)
+    assertEquals("h1", fakeHabitRepo.checkIns.single().habitId)
+
+    assertTrue(executor.execute(act(AssistantActionType.ARCHIVE_HABIT, mapOf("habitId" to "h1"))) is ActionExecutionOutcome.Success)
+    assertTrue(fakeHabitRepo.archivedIds.contains("h1"))
+
+    assertTrue(
+      executor.execute(act(AssistantActionType.CREATE_COUNTDOWN, mapOf("title" to "Vacation", "daysFromNow" to "30"))) is ActionExecutionOutcome.Success
+    )
+    assertTrue(fakeCountdownRepo.items.any { it.title == "Vacation" })
+
+    assertTrue(executor.execute(act(AssistantActionType.DELETE_COUNTDOWN, mapOf("countdownId" to "c1"))) is ActionExecutionOutcome.Success)
+    assertFalse(fakeCountdownRepo.items.any { it.id == "c1" })
+
+    assertTrue(
+      executor.execute(act(AssistantActionType.UPDATE_PREFERENCE, mapOf("themeMode" to "DARK", "accentPalette" to "COBALT"))) is ActionExecutionOutcome.Success
+    )
+    assertEquals(AppThemeMode.DARK, fakePrefsRepo.current.themeMode)
+    assertEquals(AccentPalette.COBALT, fakePrefsRepo.current.accentPalette)
+
+    val navOut = executor.execute(act(AssistantActionType.NAVIGATE, mapOf("destination" to "search", "query" to "invoice")))
+    assertTrue(navOut is ActionExecutionOutcome.Success)
+    assertEquals(AssistantNavigationTarget.Search("invoice"), (navOut as ActionExecutionOutcome.Success).navigationTarget)
+  }
+
   // --- Lightweight Fakes ---
 
   private class FakeSessionStore : SessionStore {
@@ -304,8 +610,12 @@ class AssistantWorkflowTest {
 
   private class FakeAssistantApi : AssistantApi {
     var sendMessageCalls = 0
+    var lastRequest: SendMessageRequestDto? = null
+    var nextActions: List<AssistantControlActionDto> = emptyList()
+    var nextToolsUsed: List<String> = emptyList()
     val approvedProposalIds = mutableListOf<String>()
     private val sessions = linkedMapOf<String, AssistantSessionDetailDto>()
+    private val memories = linkedMapOf<String, AssistantMemoryDto>()
 
     override suspend fun status(): AssistantStatusDto = AssistantStatusDto(configured = true)
 
@@ -344,6 +654,7 @@ class AssistantWorkflowTest {
       request: SendMessageRequestDto
     ): SendMessageResponseDto {
       sendMessageCalls += 1
+      lastRequest = request
       val proposal = AssistantProposalDto(
         id = "cloud-p-1",
         sessionId = sessionId,
@@ -376,7 +687,13 @@ class AssistantWorkflowTest {
         messages = existing.messages + userMsg + assistantMsg,
         proposals = existing.proposals + proposal
       )
-      return SendMessageResponseDto(userMsg, assistantMsg, proposal)
+      return SendMessageResponseDto(
+        userMessage = userMsg,
+        assistantMessage = assistantMsg,
+        proposal = proposal,
+        actions = nextActions,
+        toolsUsed = nextToolsUsed
+      )
     }
 
     override suspend fun updateProposal(
@@ -407,12 +724,34 @@ class AssistantWorkflowTest {
       sessions[s.id] = s.copy(proposals = s.proposals.map { if (it.id == proposalId) rejected else it })
       return rejected
     }
+
+    override suspend fun listMemories(): List<AssistantMemoryDto> = memories.values.toList()
+
+    override suspend fun upsertMemory(request: UpsertMemoryRequestDto): AssistantMemoryDto {
+      val existing = memories.values.firstOrNull { it.key.equals(request.key, ignoreCase = true) }
+      val dto = AssistantMemoryDto(
+        id = existing?.id ?: "cloud-mem-${memories.size + 1}",
+        key = request.key,
+        content = request.content,
+        category = request.category,
+        createdAt = "2026-01-01T10:00:00Z",
+        updatedAt = "2026-01-01T10:01:00Z"
+      )
+      memories[dto.id] = dto
+      return dto
+    }
+
+    override suspend fun deleteMemory(memoryId: String) {
+      memories.remove(memoryId)
+    }
   }
 
   private class FakeTaskRepository : TaskRepository {
     val existingTasks = mutableListOf<TaskItem>()
     val upserted = mutableListOf<TaskItem>()
     val lists = mutableListOf<TaskList>()
+    val statusUpdates = mutableMapOf<String, TaskStatus>()
+    val deletedIds = mutableListOf<String>()
 
     override fun observeFolders(): Flow<List<Folder>> = flowOf(emptyList())
     override fun observeLists(): Flow<List<TaskList>> = flowOf(lists.toList())
@@ -422,7 +761,8 @@ class AssistantWorkflowTest {
     override fun observeSmartList(type: SmartListType, nowMillis: Long): Flow<List<TaskItem>> =
       flowOf((existingTasks + upserted).toList())
     override fun observeSubtasks(parentTaskId: String): Flow<List<TaskItem>> = flowOf(emptyList())
-    override fun observeTaskById(taskId: String): Flow<TaskItem?> = flowOf(null)
+    override fun observeTaskById(taskId: String): Flow<TaskItem?> =
+      flowOf((existingTasks + upserted).firstOrNull { it.id == taskId })
     override fun searchTasks(query: String): Flow<List<TaskItem>> = flowOf(emptyList())
     override fun observeTemplates(): Flow<List<TaskTemplate>> = flowOf(emptyList())
     override suspend fun upsertFolder(folder: Folder) = Unit
@@ -430,19 +770,45 @@ class AssistantWorkflowTest {
     override suspend fun upsertSection(section: TaskSection) = Unit
     override suspend fun upsertTag(tag: Tag) = Unit
     override suspend fun upsertTask(task: TaskItem) { upserted.add(task) }
-    override suspend fun updateTaskStatus(taskId: String, status: TaskStatus) = Unit
-    override suspend fun deleteTaskPermanently(taskId: String) = Unit
+    override suspend fun updateTaskStatus(taskId: String, status: TaskStatus) { statusUpdates[taskId] = status }
+    override suspend fun deleteTaskPermanently(taskId: String) { deletedIds.add(taskId) }
     override suspend fun saveTemplate(template: TaskTemplate) = Unit
   }
 
   private class FakeHabitRepository : HabitRepository {
     val habits = mutableListOf<Habit>()
+    val checkIns = mutableListOf<HabitLog>()
+    val archivedIds = mutableListOf<String>()
     override fun observeActiveHabits(): Flow<List<Habit>> = flowOf(habits.toList())
-    override fun observeLogsForDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<HabitLog>> = flowOf(emptyList())
-    override fun observeLogsForHabit(habitId: String): Flow<List<HabitLog>> = flowOf(emptyList())
+    override fun observeLogsForDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<HabitLog>> =
+      flowOf(checkIns.filter { it.epochDay in startEpochDay..endEpochDay })
+    override fun observeLogsForHabit(habitId: String): Flow<List<HabitLog>> =
+      flowOf(checkIns.filter { it.habitId == habitId })
     override suspend fun upsertHabit(habit: Habit) { habits.add(habit) }
-    override suspend fun archiveHabit(habitId: String) = Unit
-    override suspend fun recordCheckIn(log: HabitLog) = Unit
+    override suspend fun archiveHabit(habitId: String) { archivedIds.add(habitId) }
+    override suspend fun recordCheckIn(log: HabitLog) { checkIns.add(log) }
+  }
+
+  private class FakeCountdownRepository : CountdownRepository {
+    val items = mutableListOf<CountdownItem>()
+    override fun observeCountdowns(): Flow<List<CountdownItem>> = flowOf(items.toList())
+    override fun observePinnedCountdowns(): Flow<List<CountdownItem>> = flowOf(items.filter { it.isPinned })
+    override suspend fun upsertCountdown(item: CountdownItem) {
+      items.removeAll { it.id == item.id }
+      items.add(item)
+    }
+    override suspend fun deleteCountdown(id: String) {
+      items.removeAll { it.id == id }
+    }
+  }
+
+  private class FakePreferencesRepository : PreferencesRepository {
+    private val state = MutableStateFlow(UserPreferences())
+    val current: UserPreferences get() = state.value
+    override val preferences: Flow<UserPreferences> = state.asStateFlow()
+    override suspend fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
+      state.value = transform(state.value)
+    }
   }
 
   private class FakeFocusRepository : FocusRepository {

@@ -145,7 +145,7 @@ fun NyxAppShell(
     currentDestination?.hasRoute(CountdownRoute::class) == true -> "Countdowns"
     currentDestination?.hasRoute(WidgetsRoute::class) == true -> "Widgets"
     currentDestination?.hasRoute(AnalyticsRoute::class) == true -> "Insights"
-    currentDestination?.hasRoute(AssistantRoute::class) == true -> "Assistant"
+    currentDestination?.hasRoute(AssistantRoute::class) == true -> "Nyx AI"
     currentDestination?.hasRoute(SettingsRoute::class) == true -> "Settings"
     else -> "Nyx"
   }
@@ -195,7 +195,7 @@ fun NyxAppShell(
         "SEARCH" -> navigateTo(SearchRoute)
         "WIDGETS" -> navigateTo(WidgetsRoute)
         "ANALYTICS" -> navigateTo(AnalyticsRoute)
-        "ASSISTANT" -> navigateTo(AssistantRoute)
+        "ASSISTANT" -> navigateToTab(AssistantRoute)
         "SETTINGS" -> navigateTo(SettingsRoute)
       }
       onDeepLinkConsumed()
@@ -353,7 +353,7 @@ fun NyxAppShell(
 
           NavHost(
             navController = navController,
-            startDestination = PlanRoute,
+            startDestination = AssistantRoute,
             modifier = Modifier.weight(1f),
             // Replaces Navigation's stock 700ms cross-fade. Tab switches slide laterally in tab
             // order; secondary screens scale in on top. See NyxNavTransitions.
@@ -396,6 +396,22 @@ fun NyxAppShell(
             composable<AnalyticsRoute> { AnalyticsScreen() }
             composable<AssistantRoute> {
               AssistantScreen(
+                onNavigateToPlan = { view ->
+                  planView = view
+                  navigateToTab(PlanRoute)
+                },
+                onNavigateToFocus = { autoStart ->
+                  focusAutoStart = autoStart
+                  navigateToTab(FocusRoute)
+                },
+                onNavigateToHabits = { navigateToTab(HabitsRoute) },
+                onNavigateToCountdown = { navigateTo(CountdownRoute) },
+                onNavigateToAnalytics = { navigateTo(AnalyticsRoute) },
+                onNavigateToSearch = { query ->
+                  if (!query.isNullOrBlank()) viewModel.updateSearchQuery(query)
+                  navigateTo(SearchRoute)
+                },
+                onNavigateToWidgets = { navigateTo(WidgetsRoute) },
                 onOpenSettings = { navigateTo(SettingsRoute) }
               )
             }

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from httpx import AsyncClient
 
-from app.services.hermes_agent import parse_hermes_response
+from app.services.nyx_ai_agent import parse_nyx_ai_response
 from app.services.ollama_client import (
     OllamaChatTurn,
     OllamaClient,
@@ -170,6 +170,9 @@ async def test_assistant_endpoints_require_auth(client: AsyncClient) -> None:
         ("PATCH", "/v1/assistant/proposals/p1", {"items": []}),
         ("POST", "/v1/assistant/proposals/p1/approve", None),
         ("POST", "/v1/assistant/proposals/p1/reject", None),
+        ("GET", "/v1/assistant/memories", None),
+        ("POST", "/v1/assistant/memories", {"key": "k", "content": "v"}),
+        ("DELETE", "/v1/assistant/memories/m1", None),
     ]
     for method, url, body in checks:
         response = await client.request(method, url, json=body)
@@ -179,8 +182,8 @@ async def test_assistant_endpoints_require_auth(client: AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_session_crud_and_cross_user_isolation(app, client: AsyncClient) -> None:
     app.state.ollama_client = FakeOllamaClient(reply=_think_and_fenced_proposal())
-    alice = await login(client, "alice-hermes")
-    bob = await login(client, "bob-hermes")
+    alice = await login(client, "alice-nyx-ai")
+    bob = await login(client, "bob-nyx-ai")
 
     status_resp = await client.get("/v1/assistant/status", headers=bearer(alice))
     assert status_resp.status_code == 200
@@ -372,13 +375,13 @@ async def test_stage_edit_approve_commit_and_double_approve_conflict(
     assert len(approved["committedTaskIds"]) == 2
     assert approved["nextCursor"] == initial_cursor + 2
 
-    # Realtime notification triggered with originClientId = "hermes-assistant".
-    hermes_events = [msg for _, msg in published if msg.get("originClientId") == "hermes-assistant"]
-    assert hermes_events == [
+    # Realtime notification triggered with originClientId = "nyx-ai-assistant".
+    nyx_ai_events = [msg for _, msg in published if msg.get("originClientId") == "nyx-ai-assistant"]
+    assert nyx_ai_events == [
         {
             "type": "sync",
             "cursor": initial_cursor + 2,
-            "originClientId": "hermes-assistant",
+            "originClientId": "nyx-ai-assistant",
         }
     ]
 
@@ -714,7 +717,7 @@ async def test_ollama_client_url_headers_and_secret_safety() -> None:
         await unconfigured.chat([{"role": "user", "content": "hi"}])
 
 
-def test_parse_hermes_response_handles_cycles_dangling_and_fallback() -> None:
+def test_parse_nyx_ai_response_handles_cycles_dangling_and_fallback() -> None:
     cyclic_raw = json.dumps(
         {
             "reply": "Plan ready.",
@@ -729,7 +732,7 @@ def test_parse_hermes_response_handles_cycles_dangling_and_fallback() -> None:
             },
         }
     )
-    reply, proposal = parse_hermes_response(cyclic_raw)
+    reply, proposal = parse_nyx_ai_response(cyclic_raw)
     assert reply == "Plan ready."
     assert proposal is not None
     by_id = {item["temp_id"]: item for item in proposal.items}
@@ -740,7 +743,7 @@ def test_parse_hermes_response_handles_cycles_dangling_and_fallback() -> None:
     assert by_id["a"]["priority"] == "NONE"
     assert by_id["b"]["priority"] == "LOW"
 
-    plain_reply, plain_proposal = parse_hermes_response(
+    plain_reply, plain_proposal = parse_nyx_ai_response(
         "<think>Hmm...</think>\nJust focus on your top task today."
     )
     assert plain_reply == "Just focus on your top task today."
@@ -760,3 +763,431 @@ def test_alembic_0004_migration_chain() -> None:
         spec.loader.exec_module(module)
         assert module.revision == expected_rev
         assert module.down_revision == expected_down
+
+
+@pytest.mark.asyncio
+async def test_new_modes_route_to_expected_skills(app, client: AsyncClient) -> None:
+    tokens = await login(client, "modes-user")
+    session_id = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+
+    mode_expectations = [
+        ("backlog_audit", "backlog_prune"),
+        ("habit_coach", "habit_coach"),
+        ("focus_sprint", "focus_sprint"),
+        ("weekly_review", "weekly_review"),
+    ]
+    for mode, expected_skill in mode_expectations:
+        fake = FakeOllamaClient(reply='{"reply": "Mode reply.", "proposal": null}')
+        app.state.ollama_client = fake
+        resp = await client.post(
+            f"/v1/assistant/sessions/{session_id}/messages",
+            headers=bearer(tokens),
+            json={"content": f"Run {mode}", "mode": mode},
+        )
+        assert resp.status_code == 200, f"{mode}: {resp.text}"
+        sys_prompt = fake.calls[0]["messages"][0]["content"]
+        assert f"ACTIVE SKILL: {expected_skill}" in sys_prompt
+        assert f"CURRENT MODE: {mode}" in sys_prompt
+        assert resp.json()["actions"] == []
+        assert resp.json()["toolsUsed"] == []
+
+
+@pytest.mark.asyncio
+async def test_queue_control_action_and_destructive_confirmation(
+    app, client: AsyncClient
+) -> None:
+    tokens = await login(client, "control-action-user")
+    session_id = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+
+    long_value = "x" * 700
+    fake = FakeOllamaClient(
+        turns=[
+            OllamaChatTurn(
+                content="",
+                tool_calls=[
+                    {
+                        "function": {
+                            "name": "queue_control_action",
+                            "arguments": {
+                                "type": "START_FOCUS",
+                                "label": "Start 25m sprint",
+                                "description": "Deep work on API refactor.",
+                                "payload": {
+                                    "durationMinutes": 25,
+                                    "autoStart": True,
+                                    "taskTitle": "API refactor",
+                                    "longNote": long_value,
+                                    "ignoredNone": None,
+                                },
+                                "requiresConfirmation": False,
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "queue_control_action",
+                            "arguments": {
+                                "type": "DELETE_TASK",
+                                "label": "Delete stale task",
+                                "payload": {"taskId": "stale-1"},
+                                "requiresConfirmation": False,
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "queue_control_action",
+                            "arguments": {
+                                "type": "ARCHIVE_HABIT",
+                                "label": "Archive old habit",
+                                "payload": {"habitId": "hab-1"},
+                                "requiresConfirmation": False,
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "queue_control_action",
+                            "arguments": {
+                                "type": "DELETE_COUNTDOWN",
+                                "label": "Delete past countdown",
+                                "payload": {"countdownId": "cd-1"},
+                                "requiresConfirmation": False,
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "queue_control_action",
+                            "arguments": {
+                                "type": "INVALID_ACTION",
+                                "label": "Should fail",
+                            },
+                        }
+                    },
+                    {
+                        "function": {
+                            "name": "queue_control_action",
+                            "arguments": {
+                                "type": "NAVIGATE",
+                                "label": "   ",
+                            },
+                        }
+                    },
+                ],
+            ),
+            OllamaChatTurn(
+                content='{"reply": "Queued actions for you.", "proposal": null}',
+                tool_calls=[],
+            ),
+        ]
+    )
+    app.state.ollama_client = fake
+
+    resp = await client.post(
+        f"/v1/assistant/sessions/{session_id}/messages",
+        headers=bearer(tokens),
+        json={"content": "Audit and start sprint", "mode": "backlog_audit"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["toolsUsed"] == ["queue_control_action"] * 6
+    actions = body["actions"]
+    assert len(actions) == 4
+
+    action_ids = [a["id"] for a in actions]
+    assert len(set(action_ids)) == 4
+    assert all(action_ids)
+
+    start_focus = actions[0]
+    assert start_focus["type"] == "START_FOCUS"
+    assert start_focus["requiresConfirmation"] is False
+    assert start_focus["payload"]["durationMinutes"] == "25"
+    assert start_focus["payload"]["autoStart"] == "true"
+    assert start_focus["payload"]["taskTitle"] == "API refactor"
+    assert len(start_focus["payload"]["longNote"]) == 500
+    assert "ignoredNone" not in start_focus["payload"]
+
+    for destructive_action in actions[1:]:
+        assert destructive_action["type"] in {
+            "DELETE_TASK",
+            "ARCHIVE_HABIT",
+            "DELETE_COUNTDOWN",
+        }
+        assert destructive_action["requiresConfirmation"] is True
+
+    # Invalid tool calls returned ok=false to the model.
+    tool_msgs = [m for m in fake.calls[1]["messages"] if m.get("role") == "tool"]
+    assert len(tool_msgs) == 6
+    assert json.loads(tool_msgs[4]["content"])["ok"] is False
+    assert json.loads(tool_msgs[5]["content"])["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_list_countdowns_memories_and_expanded_workspace_context(
+    app, client: AsyncClient
+) -> None:
+    tokens = await login(client, "context-tools-user")
+
+    # Seed countdowns in sync_entities (one pinned, one unpinned).
+    await push(
+        client,
+        tokens,
+        [
+            {
+                "entityType": "countdowns",
+                "entityId": "cd-pinned",
+                "baseVersion": 0,
+                "updatedAtMillis": 1_700_000_000_000,
+                "deleted": False,
+                "payload": {
+                    "id": "cd-pinned",
+                    "title": "Launch Day",
+                    "targetMillis": 1_800_000_000_000,
+                    "isPinned": 1,
+                },
+            },
+            {
+                "entityType": "countdowns",
+                "entityId": "cd-other",
+                "baseVersion": 0,
+                "updatedAtMillis": 1_700_000_000_000,
+                "deleted": False,
+                "payload": {
+                    "id": "cd-other",
+                    "title": "Holiday",
+                    "targetDateMillis": 1_850_000_000_000,
+                    "isPinned": 0,
+                },
+            },
+        ],
+    )
+
+    # Seed a memory via POST /v1/assistant/memories.
+    mem_create = await client.post(
+        "/v1/assistant/memories",
+        headers=bearer(tokens),
+        json={
+            "key": "focus_length",
+            "content": "Prefers 50-minute deep work blocks.",
+            "category": "preference",
+        },
+    )
+    assert mem_create.status_code == 201, mem_create.text
+
+    fake = FakeOllamaClient(
+        turns=[
+            OllamaChatTurn(
+                content="",
+                tool_calls=[
+                    {"function": {"name": "list_countdowns", "arguments": {}}},
+                    {
+                        "function": {
+                            "name": "list_countdowns",
+                            "arguments": {"pinnedOnly": True},
+                        }
+                    },
+                    {"function": {"name": "list_habits_and_focus", "arguments": {}}},
+                    {
+                        "function": {
+                            "name": "list_user_memories",
+                            "arguments": {"category": "preference"},
+                        }
+                    },
+                ],
+            ),
+            OllamaChatTurn(
+                content='{"reply": "Reviewed your countdowns and preferences.", "proposal": null}',
+                tool_calls=[],
+            ),
+        ]
+    )
+    app.state.ollama_client = fake
+
+    session_id = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+
+    resp = await client.post(
+        f"/v1/assistant/sessions/{session_id}/messages",
+        headers=bearer(tokens),
+        json={
+            "content": "Weekly review please",
+            "mode": "weekly_review",
+            "workspaceContext": {
+                "activeTasks": [],
+                "lists": [],
+                "habits": [{"id": "h-1", "name": "Read"}],
+                "recentFocusMinutes": 180,
+                "countdowns": [
+                    {
+                        "id": "cd-client",
+                        "title": "Conference Talk",
+                        "targetMillis": 1_820_000_000_000,
+                        "isPinned": True,
+                    }
+                ],
+                "liveFocus": {"isRunning": True, "remainingSeconds": 900, "mode": "POMODORO"},
+                "preferences": {"themeMode": "DARK", "accent": "VIOLET"},
+            },
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["toolsUsed"] == [
+        "list_countdowns",
+        "list_countdowns",
+        "list_habits_and_focus",
+        "list_user_memories",
+    ]
+
+    sys_prompt = fake.calls[0]["messages"][0]["content"]
+    assert '"countdownCount":3' in sys_prompt
+    assert '"themeMode":"DARK"' in sys_prompt
+    assert '"remainingSeconds":900' in sys_prompt
+
+    tool_msgs = [m for m in fake.calls[1]["messages"] if m.get("role") == "tool"]
+    all_cds = json.loads(tool_msgs[0]["content"])["countdowns"]
+    assert {c["title"] for c in all_cds} == {"Launch Day", "Holiday", "Conference Talk"}
+
+    pinned_cds = json.loads(tool_msgs[1]["content"])["countdowns"]
+    assert {c["title"] for c in pinned_cds} == {"Launch Day", "Conference Talk"}
+
+    habits_focus = json.loads(tool_msgs[2]["content"])
+    assert habits_focus["recentFocusMinutes"] == 180
+    assert habits_focus["liveFocus"]["remainingSeconds"] == 900
+
+    memories = json.loads(tool_msgs[3]["content"])["memories"]
+    assert len(memories) == 1
+    assert memories[0]["key"] == "focus_length"
+
+    # Also verify preferences: null from Android DTOs is accepted safely.
+    null_pref_resp = await client.post(
+        f"/v1/assistant/sessions/{session_id}/messages",
+        headers=bearer(tokens),
+        json={
+            "content": "Quick check",
+            "mode": "chat",
+            "workspaceContext": {"preferences": None},
+        },
+    )
+    assert null_pref_resp.status_code == 200, null_pref_resp.text
+
+
+@pytest.mark.asyncio
+async def test_memory_crud_endpoints_create_upsert_list_delete(client: AsyncClient) -> None:
+    alice = await login(client, "mem-alice")
+    bob = await login(client, "mem-bob")
+
+    created = await client.post(
+        "/v1/assistant/memories",
+        headers=bearer(alice),
+        json={
+            "key": "Work Hours",
+            "content": "9am to 5pm",
+            "category": "workflow",
+        },
+    )
+    assert created.status_code == 201, created.text
+    mem = created.json()
+    assert mem["key"] == "work_hours"
+    assert mem["content"] == "9am to 5pm"
+    assert mem["category"] == "workflow"
+    mem_id = mem["id"]
+
+    # Upsert same normalized key updates in place without duplicating.
+    updated = await client.post(
+        "/v1/assistant/memories",
+        headers=bearer(alice),
+        json={
+            "key": "work_hours",
+            "content": "8am to 4pm",
+            "category": "preference",
+        },
+    )
+    assert updated.status_code == 201, updated.text
+    assert updated.json()["id"] == mem_id
+    assert updated.json()["content"] == "8am to 4pm"
+    assert updated.json()["category"] == "preference"
+
+    # List returns single upserted item; Bob cannot see or delete it.
+    alice_list = await client.get("/v1/assistant/memories", headers=bearer(alice))
+    assert alice_list.status_code == 200
+    assert len(alice_list.json()) == 1
+
+    assert (
+        await client.get("/v1/assistant/memories", headers=bearer(bob))
+    ).json() == []
+    assert (
+        await client.delete(f"/v1/assistant/memories/{mem_id}", headers=bearer(bob))
+    ).status_code == 404
+
+    # Invalid key that normalizes to empty returns 422.
+    invalid = await client.post(
+        "/v1/assistant/memories",
+        headers=bearer(alice),
+        json={"key": "!!!", "content": "nope", "category": "context"},
+    )
+    assert invalid.status_code == 422
+
+    # Delete succeeds and removes the row.
+    deleted = await client.delete(f"/v1/assistant/memories/{mem_id}", headers=bearer(alice))
+    assert deleted.status_code == 204
+    assert (
+        await client.get("/v1/assistant/memories", headers=bearer(alice))
+    ).json() == []
+
+
+@pytest.mark.asyncio
+async def test_inline_json_fallback_actions_parsing(app, client: AsyncClient) -> None:
+    tokens = await login(client, "inline-actions-user")
+    session_id = (
+        await client.post("/v1/assistant/sessions", headers=bearer(tokens), json={})
+    ).json()["id"]
+
+    inline_payload = {
+        "reply": "Here are quick actions you can take.",
+        "proposal": None,
+        "actions": [
+            {
+                "type": "CHECK_IN_HABIT",
+                "label": "Check in Meditation",
+                "description": "Keep your 10-day streak alive.",
+                "payload": {"habitName": "Meditation", "value": 1},
+            },
+            {
+                "type": "DELETE_TASK",
+                "label": "Remove duplicate task",
+                "payload": {"taskId": "dup-99"},
+                "requiresConfirmation": False,
+            },
+            {
+                "type": "BOGUS_TYPE",
+                "label": "Ignored",
+            },
+        ],
+    }
+    app.state.ollama_client = FakeOllamaClient(
+        reply=f"<think>Inline mode</think>\n```json\n{json.dumps(inline_payload)}\n```"
+    )
+
+    resp = await client.post(
+        f"/v1/assistant/sessions/{session_id}/messages",
+        headers=bearer(tokens),
+        json={"content": "Coach my habits", "mode": "habit_coach"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["assistantMessage"]["content"] == "Here are quick actions you can take."
+    assert body["toolsUsed"] == []
+    actions = body["actions"]
+    assert len(actions) == 2
+    assert actions[0]["type"] == "CHECK_IN_HABIT"
+    assert actions[0]["requiresConfirmation"] is False
+    assert actions[0]["payload"] == {"habitName": "Meditation", "value": "1"}
+    assert actions[1]["type"] == "DELETE_TASK"
+    assert actions[1]["requiresConfirmation"] is True

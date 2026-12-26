@@ -73,11 +73,41 @@ data class CreateSessionRequestDto(
 )
 
 @Serializable
+data class AssistantControlActionDto(
+  val id: String,
+  val type: String,
+  val label: String,
+  val description: String = "",
+  val payload: Map<String, String> = emptyMap(),
+  val requiresConfirmation: Boolean = false
+)
+
+@Serializable
+data class AssistantMemoryDto(
+  val id: String,
+  val key: String,
+  val content: String,
+  val category: String = "context",
+  val createdAt: String = "",
+  val updatedAt: String = ""
+)
+
+@Serializable
+data class UpsertMemoryRequestDto(
+  val key: String,
+  val content: String,
+  val category: String = "context"
+)
+
+@Serializable
 data class WorkspaceContextSnapshotDto(
   val activeTasks: List<JsonObject> = emptyList(),
   val lists: List<JsonObject> = emptyList(),
   val habits: List<JsonObject> = emptyList(),
-  val recentFocusMinutes: Int = 0
+  val recentFocusMinutes: Int = 0,
+  val countdowns: List<JsonObject> = emptyList(),
+  val liveFocus: JsonObject? = null,
+  val preferences: JsonObject? = null
 )
 
 @Serializable
@@ -91,7 +121,9 @@ data class SendMessageRequestDto(
 data class SendMessageResponseDto(
   val userMessage: AssistantMessageDto,
   val assistantMessage: AssistantMessageDto,
-  val proposal: AssistantProposalDto? = null
+  val proposal: AssistantProposalDto? = null,
+  val actions: List<AssistantControlActionDto> = emptyList(),
+  val toolsUsed: List<String> = emptyList()
 )
 
 @Serializable

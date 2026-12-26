@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,10 +44,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -70,36 +76,162 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.nyx.core.designsystem.components.NyxEmptyState
+import com.nyx.assistant.AssistantNavigationTarget
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.components.PriorityBadge
 import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.domain.model.AssistantConnectionMode
+import com.nyx.core.domain.model.AssistantControlAction
 import com.nyx.core.domain.model.AssistantMessage
 import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantRole
 import com.nyx.core.domain.model.AssistantSession
 import com.nyx.core.domain.model.ProposalStatus
+import com.nyx.core.domain.model.TaskPriority
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+/**
+ * Hilt-backed entry point for the Nyx AI tab. Collects [AssistantViewModel], forwards navigation
+ * events produced by executed control actions to the shell, and delegates all rendering to the
+ * stateless [AssistantScreenContent].
+ */
 @Composable
-fun AssistantScreen(
+internal fun AssistantScreen(
   modifier: Modifier = Modifier,
+  onNavigateToPlan: (PlanView) -> Unit = {},
+  onNavigateToFocus: (autoStart: Boolean) -> Unit = {},
+  onNavigateToHabits: () -> Unit = {},
+  onNavigateToCountdown: () -> Unit = {},
+  onNavigateToAnalytics: () -> Unit = {},
+  onNavigateToSearch: (query: String?) -> Unit = {},
+  onNavigateToWidgets: () -> Unit = {},
   onOpenSettings: () -> Unit = {},
   viewModel: AssistantViewModel = hiltViewModel()
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
+
+  LaunchedEffect(viewModel) {
+    viewModel.navigationEvents.collect { target ->
+      when (target) {
+        AssistantNavigationTarget.Tasks -> onNavigateToPlan(PlanView.TASKS)
+        AssistantNavigationTarget.Calendar -> onNavigateToPlan(PlanView.CALENDAR)
+        AssistantNavigationTarget.Matrix -> onNavigateToPlan(PlanView.MATRIX)
+        is AssistantNavigationTarget.Focus -> onNavigateToFocus(target.autoStart)
+        AssistantNavigationTarget.Habits -> onNavigateToHabits()
+        AssistantNavigationTarget.Countdown -> onNavigateToCountdown()
+        AssistantNavigationTarget.Analytics -> onNavigateToAnalytics()
+        is AssistantNavigationTarget.Search -> onNavigateToSearch(target.query)
+        AssistantNavigationTarget.Widgets -> onNavigateToWidgets()
+        AssistantNavigationTarget.Settings -> onOpenSettings()
+      }
+    }
+  }
+
+  AssistantScreenContent(
+    state = state,
+    modifier = modifier,
+    onOpenSettings = onOpenSettings,
+    onNewChat = viewModel::startNewSession,
+    onOpenMemories = viewModel::openMemorySheet,
+    onDismissMemories = viewModel::dismissMemorySheet,
+    onAddMemory = viewModel::addMemory,
+    onDeleteMemory = viewModel::deleteMemory,
+    onShowHistory = { viewModel.setSessionDrawerVisible(true) },
+    onHideHistory = { viewModel.setSessionDrawerVisible(false) },
+    onSelectSession = viewModel::selectSession,
+    onDeleteSession = viewModel::deleteSession,
+    onQuickAction = viewModel::triggerQuickAction,
+    onSelectMode = viewModel::selectMode,
+    onComposerTextChange = viewModel::updateComposerText,
+    onSend = { viewModel.sendMessage() },
+    onApplySlashSuggestion = viewModel::applySlashSuggestion,
+    onExecuteAction = viewModel::executeAction,
+    onDismissAction = viewModel::dismissAction,
+    onPulseTasksClick = { onNavigateToPlan(PlanView.TASKS) },
+    onPulseFocusClick = { onNavigateToFocus(false) },
+    onPulseHabitsClick = onNavigateToHabits,
+    onPulseCountdownsClick = onNavigateToCountdown,
+    onToggleFocusPauseResume = viewModel::toggleFocusPauseResume,
+    onStopFocus = viewModel::stopFocus,
+    onDismissError = viewModel::dismissError,
+    onDismissStatus = viewModel::dismissStatus,
+    onReviewProposal = viewModel::openReview,
+    onApproveProposal = viewModel::approveProposal,
+    onRejectProposal = viewModel::rejectProposal,
+    onDismissReview = viewModel::dismissReview,
+    onToggleProposalItem = viewModel::toggleProposalItem,
+    onUpdateProposalItem = { tempId, title, notes, priority, pomodoros ->
+      viewModel.updateProposalItem(tempId, title, notes, priority, pomodoros)
+    },
+    onAddProposalItem = viewModel::addCustomProposalItem,
+    onRemoveProposalItem = viewModel::removeProposalItem,
+    onSaveProposalEdits = viewModel::saveProposalEdits,
+    onRequestRevision = viewModel::requestRevision
+  )
+}
+
+/**
+ * Stateless Nyx AI surface. Everything it needs arrives as [state] plus lambdas, so it can be
+ * rendered directly in Robolectric Compose tests without Hilt.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AssistantScreenContent(
+  state: AssistantUiState,
+  modifier: Modifier = Modifier,
+  onOpenSettings: () -> Unit = {},
+  onNewChat: () -> Unit = {},
+  onOpenMemories: () -> Unit = {},
+  onDismissMemories: () -> Unit = {},
+  onAddMemory: (key: String, content: String, category: String) -> Unit = { _, _, _ -> },
+  onDeleteMemory: (String) -> Unit = {},
+  onShowHistory: () -> Unit = {},
+  onHideHistory: () -> Unit = {},
+  onSelectSession: (String) -> Unit = {},
+  onDeleteSession: (String) -> Unit = {},
+  onQuickAction: (AssistantMode) -> Unit = {},
+  onSelectMode: (AssistantMode) -> Unit = {},
+  onComposerTextChange: (String) -> Unit = {},
+  onSend: () -> Unit = {},
+  onApplySlashSuggestion: (SlashCommandOption) -> Unit = {},
+  onExecuteAction: (messageId: String, action: AssistantControlAction) -> Unit = { _, _ -> },
+  onDismissAction: (messageId: String, action: AssistantControlAction) -> Unit = { _, _ -> },
+  onPulseTasksClick: () -> Unit = {},
+  onPulseFocusClick: () -> Unit = {},
+  onPulseHabitsClick: () -> Unit = {},
+  onPulseCountdownsClick: () -> Unit = {},
+  onToggleFocusPauseResume: () -> Unit = {},
+  onStopFocus: () -> Unit = {},
+  onDismissError: () -> Unit = {},
+  onDismissStatus: () -> Unit = {},
+  onReviewProposal: (AssistantProposal) -> Unit = {},
+  onApproveProposal: (String) -> Unit = {},
+  onRejectProposal: (String) -> Unit = {},
+  onDismissReview: () -> Unit = {},
+  onToggleProposalItem: (String) -> Unit = {},
+  onUpdateProposalItem: (
+    tempId: String,
+    title: String?,
+    notes: String?,
+    priority: TaskPriority?,
+    estimatedPomodoros: Int?
+  ) -> Unit = { _, _, _, _, _ -> },
+  onAddProposalItem: (String) -> Unit = {},
+  onRemoveProposalItem: (String) -> Unit = {},
+  onSaveProposalEdits: () -> Unit = {},
+  onRequestRevision: (AssistantProposal, String) -> Unit = { _, _ -> }
+) {
   val activeSession = state.activeSession
   val messages = activeSession?.messages.orEmpty()
   val proposalsById = remember(activeSession?.proposals) {
@@ -112,6 +244,7 @@ fun AssistantScreen(
     activeSession?.proposals.orEmpty().filter { it.id !in attachedProposalIds }
   }
   val listState = rememberLazyListState()
+  val showEmptyState = messages.isEmpty() && orphanProposals.isEmpty() && !state.isThinking
 
   LaunchedEffect(messages.size, state.isThinking) {
     val totalItems = messages.size + orphanProposals.size + if (state.isThinking) 1 else 0
@@ -131,22 +264,28 @@ fun AssistantScreen(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp)
+        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
       NyxSectionHeader(
-        title = "Hermes Assistant",
-        subtitle = activeSession?.title ?: "Plan your day & review task proposals",
+        title = "Nyx AI",
+        subtitle = activeSession?.title ?: "Your workspace control plane",
         trailing = {
           Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
-              onClick = viewModel::startNewSession,
+              onClick = onNewChat,
               modifier = Modifier.testTag("assistant_new_chat_button")
             ) {
               Icon(Icons.Rounded.AddComment, contentDescription = "New chat")
             }
             IconButton(
-              onClick = { viewModel.setSessionDrawerVisible(true) },
+              onClick = onOpenMemories,
+              modifier = Modifier.testTag("assistant_memories_button")
+            ) {
+              Icon(Icons.Rounded.Psychology, contentDescription = "Memories")
+            }
+            IconButton(
+              onClick = onShowHistory,
               modifier = Modifier.testTag("assistant_history_button")
             ) {
               Icon(Icons.Rounded.History, contentDescription = "Chat history")
@@ -155,13 +294,7 @@ fun AssistantScreen(
         }
       )
 
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        itemVerticalAlignment = Alignment.CenterVertically
-      ) {
-        ConnectionModeBadge(mode = state.connectionMode)
-      }
+      ConnectionModeBadge(mode = state.connectionMode)
 
       if (state.connectionMode != AssistantConnectionMode.CLOUD_BACKEND) {
         Surface(
@@ -173,7 +306,7 @@ fun AssistantScreen(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
+              .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
@@ -184,7 +317,7 @@ fun AssistantScreen(
               modifier = Modifier.size(18.dp)
             )
             Text(
-              text = "Sign in to Nyx Cloud for live Hermes AI planning with memory and tools.",
+              text = "Sign in to Nyx Cloud for live Nyx AI planning with memory and tools.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSecondaryContainer,
               modifier = Modifier.weight(1f)
@@ -223,7 +356,7 @@ fun AssistantScreen(
               color = MaterialTheme.colorScheme.onErrorContainer,
               modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = viewModel::dismissError, modifier = Modifier.size(24.dp)) {
+            IconButton(onClick = onDismissError, modifier = Modifier.size(24.dp)) {
               Icon(
                 Icons.Rounded.Close,
                 contentDescription = "Dismiss error",
@@ -258,7 +391,7 @@ fun AssistantScreen(
               color = MaterialTheme.colorScheme.onPrimaryContainer,
               modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = viewModel::dismissStatus, modifier = Modifier.size(24.dp)) {
+            IconButton(onClick = onDismissStatus, modifier = Modifier.size(24.dp)) {
               Icon(
                 Icons.Rounded.Close,
                 contentDescription = "Dismiss status",
@@ -269,33 +402,51 @@ fun AssistantScreen(
           }
         }
       }
+    }
 
-      // Quick-action skill chips
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-      ) {
-        SuggestionChip(
-          onClick = { viewModel.triggerQuickAction(AssistantMode.PLAN_DAY) },
-          enabled = !state.isThinking,
-          icon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          label = { Text("Plan My Day") },
-          modifier = Modifier.testTag("assistant_skill_plan_day")
-        )
-        SuggestionChip(
-          onClick = { viewModel.triggerQuickAction(AssistantMode.BREAK_DOWN_PROJECT) },
-          enabled = !state.isThinking,
-          icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          label = { Text("Break Down Project") },
-          modifier = Modifier.testTag("assistant_skill_breakdown")
-        )
-        SuggestionChip(
-          onClick = { viewModel.triggerQuickAction(AssistantMode.BRAIN_DUMP) },
-          enabled = !state.isThinking,
-          icon = { Icon(Icons.AutoMirrored.Rounded.Notes, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          label = { Text("Brain Dump") },
-          modifier = Modifier.testTag("assistant_skill_brain_dump")
-        )
+    if (state.showWorkspacePulse) {
+      WorkspacePulseBar(
+        pulse = state.workspacePulse,
+        onTasksClick = onPulseTasksClick,
+        onFocusClick = onPulseFocusClick,
+        onHabitsClick = onPulseHabitsClick,
+        onCountdownsClick = onPulseCountdownsClick,
+        onToggleFocusPauseResume = onToggleFocusPauseResume,
+        onStopFocus = onStopFocus
+      )
+    }
+
+    // Quick-action skill chips. A scrolling Row (rather than a LazyRow) keeps all seven chips in
+    // the composition so they stay reachable by accessibility services and UI tests, while the
+    // strip stays a single compact line on a 360dp phone.
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 4.dp)
+        .testTag("assistant_skill_row"),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      SkillChip("Plan My Day", Icons.Rounded.Schedule, "assistant_skill_plan_day", !state.isThinking) {
+        onQuickAction(AssistantMode.PLAN_DAY)
+      }
+      SkillChip("Focus Sprint", Icons.Rounded.Timer, "assistant_skill_focus_sprint", !state.isThinking) {
+        onQuickAction(AssistantMode.FOCUS_SPRINT)
+      }
+      SkillChip("Break Down", Icons.Rounded.AutoAwesome, "assistant_skill_breakdown", !state.isThinking) {
+        onQuickAction(AssistantMode.BREAK_DOWN_PROJECT)
+      }
+      SkillChip("Brain Dump", Icons.AutoMirrored.Rounded.Notes, "assistant_skill_brain_dump", !state.isThinking) {
+        onQuickAction(AssistantMode.BRAIN_DUMP)
+      }
+      SkillChip("Backlog Audit", Icons.Rounded.Inventory2, "assistant_skill_backlog_audit", !state.isThinking) {
+        onQuickAction(AssistantMode.BACKLOG_AUDIT)
+      }
+      SkillChip("Habit Coach", Icons.Rounded.LocalFireDepartment, "assistant_skill_habit_coach", !state.isThinking) {
+        onQuickAction(AssistantMode.HABIT_COACH)
+      }
+      SkillChip("Weekly Review", Icons.Rounded.Today, "assistant_skill_weekly_review", !state.isThinking) {
+        onQuickAction(AssistantMode.WEEKLY_REVIEW)
       }
     }
 
@@ -310,14 +461,9 @@ fun AssistantScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-      if (messages.isEmpty() && orphanProposals.isEmpty() && !state.isThinking) {
+      if (showEmptyState) {
         item(key = "welcome_empty_state") {
-          NyxEmptyState(
-            icon = Icons.Rounded.AutoAwesome,
-            title = "Meet Hermes",
-            subtitle = "Ask to plan your day, break down a project, or turn messy notes into tasks. " +
-              "Every proposed task waits for your review before anything is added."
-          )
+          CommandCenterEmptyState(onQuickCommand = onQuickAction)
         }
       }
 
@@ -327,9 +473,12 @@ fun AssistantScreen(
           message = message,
           proposal = attachedProposal,
           isMutatingProposal = state.isMutatingProposal,
-          onReviewProposal = viewModel::openReview,
-          onApproveProposal = viewModel::approveProposal,
-          onRejectProposal = viewModel::rejectProposal
+          executingActionId = state.executingActionId,
+          onReviewProposal = onReviewProposal,
+          onApproveProposal = onApproveProposal,
+          onRejectProposal = onRejectProposal,
+          onExecuteAction = { action -> onExecuteAction(message.id, action) },
+          onDismissAction = { action -> onDismissAction(message.id, action) }
         )
       }
 
@@ -337,14 +486,14 @@ fun AssistantScreen(
         StagedProposalCard(
           proposal = proposal,
           isBusy = state.isMutatingProposal,
-          onReview = { viewModel.openReview(proposal) },
-          onApprove = { viewModel.approveProposal(proposal.id) },
-          onReject = { viewModel.rejectProposal(proposal.id) }
+          onReview = { onReviewProposal(proposal) },
+          onApprove = { onApproveProposal(proposal.id) },
+          onReject = { onRejectProposal(proposal.id) }
         )
       }
 
       if (state.isThinking) {
-        item(key = "hermes_thinking_indicator") {
+        item(key = "nyx_ai_thinking_indicator") {
           ThinkingIndicatorBubble()
         }
       }
@@ -364,10 +513,16 @@ fun AssistantScreen(
           .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
+        if (state.slashSuggestions.isNotEmpty()) {
+          SlashCommandSuggestionsBar(
+            suggestions = state.slashSuggestions,
+            onSelect = onApplySlashSuggestion
+          )
+        }
         if (state.selectedMode != AssistantMode.CHAT) {
           FilterChip(
             selected = true,
-            onClick = { viewModel.selectMode(AssistantMode.CHAT) },
+            onClick = { onSelectMode(AssistantMode.CHAT) },
             label = { Text("Skill: ${state.selectedMode.displayLabel()}") },
             trailingIcon = {
               Icon(
@@ -385,17 +540,8 @@ fun AssistantScreen(
         ) {
           OutlinedTextField(
             value = state.composerText,
-            onValueChange = viewModel::updateComposerText,
-            placeholder = {
-              Text(
-                when (state.selectedMode) {
-                  AssistantMode.BREAK_DOWN_PROJECT -> "Describe your project or milestone..."
-                  AssistantMode.BRAIN_DUMP -> "Paste notes or voice transcript..."
-                  AssistantMode.PLAN_DAY -> "Add constraints for today (optional)..."
-                  AssistantMode.CHAT -> "Ask Hermes to plan, clarify, or break down work..."
-                }
-              )
-            },
+            onValueChange = onComposerTextChange,
+            placeholder = { Text(state.selectedMode.composerPlaceholder()) },
             maxLines = 4,
             enabled = !state.isThinking,
             modifier = Modifier
@@ -403,7 +549,7 @@ fun AssistantScreen(
               .testTag("assistant_composer_input")
           )
           FilledIconButton(
-            onClick = { viewModel.sendMessage() },
+            onClick = onSend,
             enabled = !state.isThinking && state.composerText.isNotBlank(),
             modifier = Modifier
               .size(48.dp)
@@ -420,10 +566,20 @@ fun AssistantScreen(
     SessionHistorySheet(
       sessions = state.sessions,
       activeSessionId = activeSession?.id,
-      onDismiss = { viewModel.setSessionDrawerVisible(false) },
-      onNewSession = viewModel::startNewSession,
-      onSelectSession = viewModel::selectSession,
-      onDeleteSession = viewModel::deleteSession
+      onDismiss = onHideHistory,
+      onNewSession = onNewChat,
+      onSelectSession = onSelectSession,
+      onDeleteSession = onDeleteSession
+    )
+  }
+
+  if (state.showMemorySheet) {
+    AssistantMemorySheet(
+      memories = state.memories,
+      isLoading = state.isLoadingMemories,
+      onDismiss = onDismissMemories,
+      onAddMemory = onAddMemory,
+      onDeleteMemory = onDeleteMemory
     )
   }
 
@@ -431,35 +587,53 @@ fun AssistantScreen(
     AssistantReviewSheet(
       proposal = proposal,
       isBusy = state.isMutatingProposal,
-      onDismiss = viewModel::dismissReview,
-      onToggleItem = viewModel::toggleProposalItem,
-      onUpdateItem = viewModel::updateProposalItem,
-      onAddItem = viewModel::addCustomProposalItem,
-      onRemoveItem = viewModel::removeProposalItem,
-      onSaveEdits = viewModel::saveProposalEdits,
-      onApprove = viewModel::approveProposal,
-      onReject = viewModel::rejectProposal,
-      onRequestRevision = viewModel::requestRevision
+      onDismiss = onDismissReview,
+      onToggleItem = onToggleProposalItem,
+      onUpdateItem = onUpdateProposalItem,
+      onAddItem = onAddProposalItem,
+      onRemoveItem = onRemoveProposalItem,
+      onSaveEdits = onSaveProposalEdits,
+      onApprove = onApproveProposal,
+      onReject = onRejectProposal,
+      onRequestRevision = onRequestRevision
     )
   }
+}
+
+@Composable
+private fun SkillChip(
+  label: String,
+  icon: ImageVector,
+  tag: String,
+  enabled: Boolean,
+  onClick: () -> Unit
+) {
+  SuggestionChip(
+    onClick = onClick,
+    enabled = enabled,
+    icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+    label = { Text(label, maxLines = 1) },
+    modifier = Modifier.testTag(tag)
+  )
 }
 
 @Composable
 private fun ConnectionModeBadge(mode: AssistantConnectionMode) {
   val (label, containerColor, contentColor) = when (mode) {
     AssistantConnectionMode.CLOUD_BACKEND -> Triple(
-      "Hermes · Cloud",
+      "Nyx AI · Cloud",
       MaterialTheme.colorScheme.primaryContainer,
       MaterialTheme.colorScheme.onPrimaryContainer
     )
     AssistantConnectionMode.OFFLINE_FALLBACK -> Triple(
-      "Offline",
+      "Nyx AI · Local",
       MaterialTheme.colorScheme.surfaceContainerHighest,
       MaterialTheme.colorScheme.onSurfaceVariant
     )
   }
   Row(
     modifier = Modifier
+      .testTag("assistant_connection_badge")
       .clip(RoundedCornerShape(NyxRadius.chip))
       .background(containerColor)
       .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -485,9 +659,12 @@ private fun ChatMessageItem(
   message: AssistantMessage,
   proposal: AssistantProposal?,
   isMutatingProposal: Boolean,
+  executingActionId: String?,
   onReviewProposal: (AssistantProposal) -> Unit,
   onApproveProposal: (String) -> Unit,
-  onRejectProposal: (String) -> Unit
+  onRejectProposal: (String) -> Unit,
+  onExecuteAction: (AssistantControlAction) -> Unit,
+  onDismissAction: (AssistantControlAction) -> Unit
 ) {
   if (message.role == AssistantRole.USER) {
     Row(
@@ -532,7 +709,7 @@ private fun ChatMessageItem(
             modifier = Modifier.size(16.dp)
           )
           Text(
-            text = "Hermes",
+            text = "Nyx AI",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.primary
           )
@@ -542,6 +719,20 @@ private fun ChatMessageItem(
           text = message.content,
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurface
+        )
+        if (message.toolsUsed.isNotEmpty()) {
+          Spacer(Modifier.height(8.dp))
+          ToolActivityRow(toolsUsed = message.toolsUsed)
+        }
+      }
+
+      message.actions.forEach { action ->
+        ControlActionCard(
+          action = action,
+          isExecuting = executingActionId == action.id,
+          onExecute = { onExecuteAction(action) },
+          onDismiss = { onDismissAction(action) },
+          modifier = Modifier.widthIn(max = 620.dp)
         )
       }
 
@@ -719,7 +910,7 @@ private fun StagedProposalCard(
 
 @Composable
 private fun ThinkingIndicatorBubble() {
-  val transition = rememberInfiniteTransition(label = "hermesThinking")
+  val transition = rememberInfiniteTransition(label = "nyxAiThinking")
   val pulse by transition.animateFloat(
     initialValue = 0.35f,
     targetValue = 1f,
@@ -727,7 +918,7 @@ private fun ThinkingIndicatorBubble() {
       animation = tween(durationMillis = 700),
       repeatMode = RepeatMode.Reverse
     ),
-    label = "hermesPulse"
+    label = "nyxAiPulse"
   )
   NyxSurfaceCard(
     modifier = Modifier.widthIn(max = 260.dp),
@@ -745,7 +936,7 @@ private fun ThinkingIndicatorBubble() {
         modifier = Modifier.size(16.dp)
       )
       Text(
-        text = "Hermes is thinking...",
+        text = "Nyx AI is thinking...",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
       )
@@ -755,7 +946,7 @@ private fun ThinkingIndicatorBubble() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionHistorySheet(
+internal fun SessionHistorySheet(
   sessions: List<AssistantSession>,
   activeSessionId: String?,
   onDismiss: () -> Unit,
@@ -877,6 +1068,21 @@ private fun AssistantMode.displayLabel(): String = when (this) {
   AssistantMode.PLAN_DAY -> "Plan My Day"
   AssistantMode.BREAK_DOWN_PROJECT -> "Break Down Project"
   AssistantMode.BRAIN_DUMP -> "Brain Dump"
+  AssistantMode.BACKLOG_AUDIT -> "Backlog Audit"
+  AssistantMode.HABIT_COACH -> "Habit Coach"
+  AssistantMode.FOCUS_SPRINT -> "Focus Sprint"
+  AssistantMode.WEEKLY_REVIEW -> "Weekly Review"
+}
+
+private fun AssistantMode.composerPlaceholder(): String = when (this) {
+  AssistantMode.CHAT -> "Ask Nyx AI, or type / for commands..."
+  AssistantMode.PLAN_DAY -> "Add constraints for today (optional)..."
+  AssistantMode.BREAK_DOWN_PROJECT -> "Describe your project or milestone..."
+  AssistantMode.BRAIN_DUMP -> "Paste notes or voice transcript..."
+  AssistantMode.BACKLOG_AUDIT -> "Focus the audit on a list or tag (optional)..."
+  AssistantMode.HABIT_COACH -> "Tell Nyx AI which habit to focus on (optional)..."
+  AssistantMode.FOCUS_SPRINT -> "Sprint length or task hint, e.g. 45m report..."
+  AssistantMode.WEEKLY_REVIEW -> "Anything to highlight from this week (optional)..."
 }
 
 private fun formatSessionTimestamp(millis: Long): String {

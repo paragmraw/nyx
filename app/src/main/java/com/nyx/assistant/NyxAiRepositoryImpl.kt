@@ -1,0 +1,1732 @@
+package com.nyx.assistant
+
+import com.nyx.core.domain.engine.FilterEvaluator
+import com.nyx.core.domain.model.ActionExecutionStatus
+import com.nyx.core.domain.model.AppThemeMode
+import com.nyx.core.domain.model.AssistantActionType
+import com.nyx.core.domain.model.AssistantConnectionMode
+import com.nyx.core.domain.model.AssistantControlAction
+import com.nyx.core.domain.model.AssistantMemoryItem
+import com.nyx.core.domain.model.AssistantMessage
+import com.nyx.core.domain.model.AssistantMode
+import com.nyx.core.domain.model.AssistantProposal
+import com.nyx.core.domain.model.AssistantRole
+import com.nyx.core.domain.model.AssistantSession
+import com.nyx.core.domain.model.ProposalStatus
+import com.nyx.core.domain.model.ProposedTaskDraft
+import com.nyx.core.domain.model.SmartListType
+import com.nyx.core.domain.model.Tag
+import com.nyx.core.domain.model.TaskItem
+import com.nyx.core.domain.model.TaskPriority
+import com.nyx.core.domain.model.TaskStatus
+import com.nyx.core.domain.repository.AiProductivityAssistant
+import com.nyx.core.domain.repository.CountdownRepository
+import com.nyx.core.domain.repository.FocusRepository
+import com.nyx.core.domain.repository.HabitRepository
+import com.nyx.core.domain.repository.NyxAiRepository
+import com.nyx.core.domain.repository.PreferencesRepository
+import com.nyx.core.domain.repository.TaskRepository
+import com.nyx.core.network.CloudConfig
+import com.nyx.core.network.assistant.AssistantApi
+import com.nyx.core.network.assistant.AssistantControlActionDto
+import com.nyx.core.network.assistant.AssistantMemoryDto
+import com.nyx.core.network.assistant.AssistantMessageDto
+import com.nyx.core.network.assistant.AssistantProposalDto
+import com.nyx.core.network.assistant.AssistantSessionDetailDto
+import com.nyx.core.network.assistant.AssistantSessionSummaryDto
+import com.nyx.core.network.assistant.NyxAiResponseParser
+import com.nyx.core.network.assistant.ProposedTaskItemDto
+import com.nyx.core.network.assistant.SendMessageRequestDto
+import com.nyx.core.network.assistant.UpdateProposalRequestDto
+import com.nyx.core.network.assistant.UpsertMemoryRequestDto
+import com.nyx.core.network.assistant.WorkspaceContextSnapshotDto
+import com.nyx.core.network.auth.SessionStore
+import com.nyx.core.sync.SyncScheduler
+import com.nyx.feature.focus.FocusTimerController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class NyxAiRepositoryImpl(
+  private val assistantApi: AssistantApi,
+  private val sessionStore: SessionStore,
+  private val cloudConfig: CloudConfig,
+  private val taskRepository: TaskRepository,
+  private val habitRepository: HabitRepository,
+  private val focusRepository: FocusRepository,
+  private val requestImmediateSync: () -> Unit,
+  private val localAssistant: AiProductivityAssistant,
+  private val nowMillis: () -> Long = System::currentTimeMillis,
+  private val countdownRepository: CountdownRepository? = null,
+  private val preferencesRepository: PreferencesRepository? = null,
+  private val focusTimerController: FocusTimerController? = null
+) : NyxAiRepository {
+
+  @Inject
+  constructor(
+    assistantApi: AssistantApi,
+    sessionStore: SessionStore,
+    cloudConfig: CloudConfig,
+    taskRepository: TaskRepository,
+    habitRepository: HabitRepository,
+    focusRepository: FocusRepository,
+    countdownRepository: CountdownRepository,
+    preferencesRepository: PreferencesRepository,
+    focusTimerController: FocusTimerController,
+    syncScheduler: SyncScheduler,
+    localAssistant: AiProductivityAssistant
+  ) : this(
+    assistantApi = assistantApi,
+    sessionStore = sessionStore,
+    cloudConfig = cloudConfig,
+    taskRepository = taskRepository,
+    habitRepository = habitRepository,
+    focusRepository = focusRepository,
+    requestImmediateSync = syncScheduler::requestImmediate,
+    localAssistant = localAssistant,
+    nowMillis = System::currentTimeMillis,
+    countdownRepository = countdownRepository,
+    preferencesRepository = preferencesRepository,
+    focusTimerController = focusTimerController
+  )
+
+  private val mutex = Mutex()
+  private val localSessions = LinkedHashMap<String, AssistantSession>()
+  private val cloudSessions = LinkedHashMap<String, AssistantSession>()
+  private val localMemories = LinkedHashMap<String, AssistantMemoryItem>()
+  private val cloudMemories = LinkedHashMap<String, AssistantMemoryItem>()
+  private val _sessions = MutableStateFlow<List<AssistantSession>>(emptyList())
+  private val _memories = MutableStateFlow<List<AssistantMemoryItem>>(emptyList())
+
+  override val sessions: Flow<List<AssistantSession>> = _sessions.asStateFlow()
+
+  override val memories: Flow<List<AssistantMemoryItem>> = _memories.asStateFlow()
+
+  override val connectionMode: Flow<AssistantConnectionMode> = sessionStore.session.map { session ->
+    resolveConnectionMode(hasCloudSession = session != null)
+  }
+
+  private fun resolveConnectionMode(hasCloudSession: Boolean): AssistantConnectionMode =
+    if (hasCloudSession && cloudConfig.validationError() == null) {
+      AssistantConnectionMode.CLOUD_BACKEND
+    } else {
+      AssistantConnectionMode.OFFLINE_FALLBACK
+    }
+
+  private fun currentMode(): AssistantConnectionMode =
+    resolveConnectionMode(hasCloudSession = sessionStore.session.value != null)
+
+  override suspend fun refreshSessions(): Result<List<AssistantSession>> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val summaries = assistantApi.listSessions()
+        mutex.withLock {
+          val next = LinkedHashMap<String, AssistantSession>(summaries.size)
+          summaries.forEach { summaryDto ->
+            val existing = cloudSessions[summaryDto.id]
+            val mapped = summaryDto.toDomain()
+            next[summaryDto.id] = if (existing != null) {
+              mapped.copy(
+                messages = existing.messages,
+                proposals = existing.proposals
+              )
+            } else {
+              mapped
+            }
+          }
+          cloudSessions.clear()
+          cloudSessions.putAll(next)
+          val sorted = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+          _sessions.value = sorted
+          sorted
+        }
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        val sorted = localSessions.values.sortedByDescending { it.updatedAtMillis }
+        _sessions.value = sorted
+        sorted
+      }
+    }
+  }
+
+  override suspend fun createSession(title: String?): Result<AssistantSession> = runSafely {
+    val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SESSION_TITLE
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val created = assistantApi.createSession(title?.trim()?.takeIf { it.isNotEmpty() }).toDomain()
+        mutex.withLock {
+          cloudSessions[created.id] = created
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        created
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> {
+        val created = AssistantSession(
+          id = UUID.randomUUID().toString(),
+          title = cleanTitle,
+          updatedAtMillis = nowMillis(),
+          messages = emptyList(),
+          proposals = emptyList(),
+          pendingProposalCount = 0
+        )
+        mutex.withLock {
+          localSessions[created.id] = created
+          _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        created
+      }
+    }
+  }
+
+  override suspend fun loadSession(sessionId: String): Result<AssistantSession> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val loaded = assistantApi.getSession(sessionId).toDomain()
+        mutex.withLock {
+          cloudSessions[loaded.id] = loaded
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        loaded
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        localSessions[sessionId]
+          ?: throw NoSuchElementException("Assistant session not found.")
+      }
+    }
+  }
+
+  override suspend fun deleteSession(sessionId: String): Result<Unit> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        assistantApi.deleteSession(sessionId)
+        mutex.withLock {
+          cloudSessions.remove(sessionId)
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        localSessions.remove(sessionId)
+        _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+      }
+    }
+  }
+
+  override suspend fun sendMessage(
+    sessionId: String,
+    content: String,
+    mode: AssistantMode
+  ): Result<AssistantSession> = runSafely {
+    val cleanContent = content.trim()
+    require(cleanContent.isNotEmpty()) { "Message cannot be empty." }
+    val workspaceContext = buildWorkspaceContext()
+
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val response = assistantApi.sendMessage(
+          sessionId = sessionId,
+          request = SendMessageRequestDto(
+            content = cleanContent,
+            mode = mode.toApiValue(),
+            workspaceContext = workspaceContext
+          )
+        )
+        val userMsg = response.userMessage.toDomain()
+        val mappedActions = response.actions.mapNotNull { it.toDomainOrNull() }
+        val assistantMsg = response.assistantMessage.toDomain().copy(
+          actions = mappedActions,
+          toolsUsed = response.toolsUsed
+        )
+        val newProposal = response.proposal?.toDomain()
+        val updated = mutex.withLock {
+          val existing = cloudSessions[sessionId] ?: AssistantSession(
+            id = sessionId,
+            title = deriveSessionTitle(cleanContent),
+            updatedAtMillis = nowMillis()
+          )
+          val updatedMessages = (existing.messages + userMsg + assistantMsg).distinctBy { it.id }
+          val updatedProposals = if (newProposal != null) {
+            existing.proposals.filterNot { it.id == newProposal.id } + newProposal
+          } else {
+            existing.proposals
+          }
+          val nextSession = existing.copy(
+            title = if (existing.messages.isEmpty() && isDefaultTitle(existing.title)) {
+              deriveSessionTitle(cleanContent)
+            } else {
+              existing.title
+            },
+            updatedAtMillis = maxOf(assistantMsg.createdAtMillis, nowMillis()),
+            messages = updatedMessages,
+            proposals = updatedProposals,
+            pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+          )
+          cloudSessions[sessionId] = nextSession
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+          nextSession
+        }
+        updated
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> {
+        mutex.withLock {
+          if (!localSessions.containsKey(sessionId)) {
+            throw NoSuchElementException("Assistant session not found.")
+          }
+        }
+        val timestamp = nowMillis()
+        val offlineReply = buildOfflineResponse(
+          sessionId = sessionId,
+          content = cleanContent,
+          mode = mode,
+          timestamp = timestamp
+        )
+        appendLocalTurn(
+          sessionId = sessionId,
+          userContent = cleanContent,
+          offlineReply = offlineReply,
+          timestamp = timestamp
+        )
+      }
+    }
+  }
+
+  override suspend fun updateProposal(proposal: AssistantProposal): Result<AssistantProposal> = runSafely {
+    require(proposal.status == ProposalStatus.PENDING_REVIEW) {
+      "Only pending proposals can be edited."
+    }
+    val sanitizedItems = NyxAiResponseParser.sanitizeParentLinks(proposal.items)
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val updatedDto = assistantApi.updateProposal(
+          proposalId = proposal.id,
+          request = UpdateProposalRequestDto(
+            title = proposal.title,
+            summary = proposal.summary,
+            items = sanitizedItems.map { it.toDto() }
+          )
+        )
+        val updated = updatedDto.toDomain()
+        mutex.withLock {
+          replaceProposalInMap(cloudSessions, updated)
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        updated
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        val (session, currentProposal) = findProposalInMap(localSessions, proposal.id)
+          ?: throw NoSuchElementException("Proposal not found.")
+        if (currentProposal.status != ProposalStatus.PENDING_REVIEW) {
+          throw IllegalStateException("Only pending proposals can be edited.")
+        }
+        val updated = currentProposal.copy(
+          title = proposal.title.trim().ifBlank { currentProposal.title },
+          summary = proposal.summary.trim(),
+          items = sanitizedItems
+        )
+        val updatedProposals = session.proposals.map { if (it.id == updated.id) updated else it }
+        localSessions[session.id] = session.copy(
+          updatedAtMillis = nowMillis(),
+          proposals = updatedProposals,
+          pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+        )
+        _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+        updated
+      }
+    }
+  }
+
+  override suspend fun approveProposal(proposalId: String): Result<Int> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val cached = mutex.withLock { findProposalInMap(cloudSessions, proposalId)?.second }
+        if (cached != null && cached.status != ProposalStatus.PENDING_REVIEW) {
+          throw IllegalStateException("Proposal is already ${cached.status.name.lowercase(Locale.US)}.")
+        }
+        val response = assistantApi.approveProposal(proposalId)
+        val updatedProposal = response.proposal.toDomain()
+        mutex.withLock {
+          replaceProposalInMap(cloudSessions, updatedProposal)
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        requestImmediateSync()
+        response.committedTaskIds.size
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> {
+        val (session, proposal) = mutex.withLock {
+          findProposalInMap(localSessions, proposalId)
+            ?: throw NoSuchElementException("Proposal not found.")
+        }
+        if (proposal.status != ProposalStatus.PENDING_REVIEW) {
+          throw IllegalStateException("Proposal cannot be approved because its status is ${proposal.status}.")
+        }
+        val selectedItems = proposal.items
+          .filter { it.isSelected && it.title.trim().isNotEmpty() }
+        val orderedItems = orderParentsBeforeChildren(selectedItems)
+        val existingLists = taskRepository.observeLists().firstOrNull().orEmpty()
+        val listIdByName = existingLists.associate { it.name.trim().lowercase(Locale.US) to it.id }
+        val tempIdToTaskId = LinkedHashMap<String, String>(orderedItems.size)
+        val committedIds = mutableListOf<String>()
+        val createdAt = nowMillis()
+
+        orderedItems.forEachIndexed { index, draft ->
+          val realId = UUID.randomUUID().toString()
+          val resolvedParentId = draft.parentTempId?.let { tempIdToTaskId[it] }
+          val resolvedListId = draft.listName
+            ?.trim()
+            ?.lowercase(Locale.US)
+            ?.let { listIdByName[it] }
+          val tags = draft.tags.mapNotNull { raw ->
+            val clean = raw.trim()
+            if (clean.isEmpty()) {
+              null
+            } else {
+              Tag(
+                id = "tag-${clean.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-')}",
+                name = clean
+              )
+            }
+          }
+          taskRepository.upsertTask(
+            TaskItem(
+              id = realId,
+              listId = resolvedListId,
+              parentTaskId = resolvedParentId,
+              title = draft.title.trim(),
+              markdownBody = draft.notes,
+              priority = draft.priority,
+              status = TaskStatus.ACTIVE,
+              dueMillis = draft.dueMillis,
+              estimatedPomodoros = draft.estimatedPomodoros.coerceAtLeast(0),
+              sortOrder = index,
+              createdAtMillis = createdAt,
+              tags = tags
+            )
+          )
+          tempIdToTaskId[draft.tempId] = realId
+          committedIds.add(realId)
+        }
+
+        val committedProposal = proposal.copy(
+          status = ProposalStatus.COMMITTED,
+          committedTaskIds = committedIds
+        )
+        mutex.withLock {
+          val latestSession = localSessions[session.id] ?: session
+          val updatedProposals = latestSession.proposals.map {
+            if (it.id == committedProposal.id) committedProposal else it
+          }
+          localSessions[latestSession.id] = latestSession.copy(
+            updatedAtMillis = nowMillis(),
+            proposals = updatedProposals,
+            pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+          )
+          _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        committedIds.size
+      }
+    }
+  }
+
+  override suspend fun rejectProposal(proposalId: String): Result<AssistantProposal> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val rejected = assistantApi.rejectProposal(proposalId).toDomain()
+        mutex.withLock {
+          replaceProposalInMap(cloudSessions, rejected)
+          _sessions.value = cloudSessions.values.sortedByDescending { it.updatedAtMillis }
+        }
+        rejected
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        val (session, proposal) = findProposalInMap(localSessions, proposalId)
+          ?: throw NoSuchElementException("Proposal not found.")
+        if (proposal.status != ProposalStatus.PENDING_REVIEW) {
+          throw IllegalStateException("Proposal cannot be discarded because its status is ${proposal.status}.")
+        }
+        val rejected = proposal.copy(status = ProposalStatus.REJECTED)
+        val updatedProposals = session.proposals.map { if (it.id == rejected.id) rejected else it }
+        localSessions[session.id] = session.copy(
+          updatedAtMillis = nowMillis(),
+          proposals = updatedProposals,
+          pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+        )
+        _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+        rejected
+      }
+    }
+  }
+
+  override suspend fun refreshMemories(): Result<List<AssistantMemoryItem>> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val fetched = assistantApi.listMemories().map { it.toDomain() }
+        mutex.withLock {
+          cloudMemories.clear()
+          fetched.forEach { cloudMemories[it.id] = it }
+          val sorted = cloudMemories.values.sortedByDescending { it.updatedAtMillis }
+          _memories.value = sorted
+          sorted
+        }
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        val sorted = localMemories.values.sortedByDescending { it.updatedAtMillis }
+        _memories.value = sorted
+        sorted
+      }
+    }
+  }
+
+  override suspend fun saveMemory(
+    key: String,
+    content: String,
+    category: String
+  ): Result<AssistantMemoryItem> = runSafely {
+    val cleanKey = key.trim()
+    val cleanContent = content.trim()
+    val cleanCategory = category.trim().ifEmpty { "context" }
+    require(cleanKey.isNotEmpty()) { "Memory key cannot be empty." }
+    require(cleanContent.isNotEmpty()) { "Memory content cannot be empty." }
+
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        val saved = assistantApi.upsertMemory(
+          UpsertMemoryRequestDto(
+            key = cleanKey,
+            content = cleanContent,
+            category = cleanCategory
+          )
+        ).toDomain()
+        mutex.withLock {
+          cloudMemories.entries.removeAll { it.value.key.equals(saved.key, ignoreCase = true) && it.key != saved.id }
+          cloudMemories[saved.id] = saved
+          _memories.value = cloudMemories.values.sortedByDescending { it.updatedAtMillis }
+        }
+        saved
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        val existing = localMemories.values.firstOrNull { it.key.equals(cleanKey, ignoreCase = true) }
+        val saved = AssistantMemoryItem(
+          id = existing?.id ?: UUID.randomUUID().toString(),
+          key = cleanKey,
+          content = cleanContent,
+          category = cleanCategory,
+          updatedAtMillis = nowMillis()
+        )
+        localMemories[saved.id] = saved
+        _memories.value = localMemories.values.sortedByDescending { it.updatedAtMillis }
+        saved
+      }
+    }
+  }
+
+  override suspend fun deleteMemory(memoryId: String): Result<Unit> = runSafely {
+    when (currentMode()) {
+      AssistantConnectionMode.CLOUD_BACKEND -> {
+        assistantApi.deleteMemory(memoryId)
+        mutex.withLock {
+          cloudMemories.remove(memoryId)
+          _memories.value = cloudMemories.values.sortedByDescending { it.updatedAtMillis }
+        }
+      }
+
+      AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
+        localMemories.remove(memoryId)
+        _memories.value = localMemories.values.sortedByDescending { it.updatedAtMillis }
+      }
+    }
+  }
+
+  override suspend fun updateActionStatus(
+    sessionId: String,
+    messageId: String,
+    actionId: String,
+    status: ActionExecutionStatus,
+    resultMessage: String?
+  ) {
+    mutex.withLock {
+      val map = when {
+        cloudSessions.containsKey(sessionId) -> cloudSessions
+        localSessions.containsKey(sessionId) -> localSessions
+        else -> return@withLock
+      }
+      val session = map[sessionId] ?: return@withLock
+      val updatedMessages = session.messages.map { msg ->
+        if (msg.id != messageId) {
+          msg
+        } else {
+          msg.copy(
+            actions = msg.actions.map { action ->
+              if (action.id == actionId) {
+                action.copy(status = status, resultMessage = resultMessage ?: action.resultMessage)
+              } else {
+                action
+              }
+            }
+          )
+        }
+      }
+      map[sessionId] = session.copy(messages = updatedMessages)
+      _sessions.value = map.values.sortedByDescending { it.updatedAtMillis }
+    }
+  }
+
+  private suspend fun appendLocalTurn(
+    sessionId: String,
+    userContent: String,
+    offlineReply: OfflineReply,
+    timestamp: Long
+  ): AssistantSession = mutex.withLock {
+    val existing = localSessions[sessionId]
+      ?: throw NoSuchElementException("Assistant session not found.")
+    val userMessage = AssistantMessage(
+      id = UUID.randomUUID().toString(),
+      sessionId = sessionId,
+      role = AssistantRole.USER,
+      content = userContent,
+      createdAtMillis = timestamp
+    )
+    val assistantMessage = AssistantMessage(
+      id = UUID.randomUUID().toString(),
+      sessionId = sessionId,
+      role = AssistantRole.ASSISTANT,
+      content = offlineReply.text,
+      proposalId = offlineReply.proposal?.id,
+      actions = offlineReply.actions,
+      toolsUsed = offlineReply.toolsUsed,
+      createdAtMillis = timestamp + 1
+    )
+    val updatedProposals = if (offlineReply.proposal != null) {
+      existing.proposals + offlineReply.proposal
+    } else {
+      existing.proposals
+    }
+    val updatedSession = existing.copy(
+      title = if (existing.messages.isEmpty() && isDefaultTitle(existing.title)) {
+        deriveSessionTitle(userContent)
+      } else {
+        existing.title
+      },
+      updatedAtMillis = timestamp + 1,
+      messages = existing.messages + userMessage + assistantMessage,
+      proposals = updatedProposals,
+      pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+    )
+    localSessions[sessionId] = updatedSession
+    _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+    updatedSession
+  }
+
+  private data class OfflineReply(
+    val text: String,
+    val proposal: AssistantProposal? = null,
+    val actions: List<AssistantControlAction> = emptyList(),
+    val toolsUsed: List<String> = emptyList()
+  )
+
+  private suspend fun buildOfflineResponse(
+    sessionId: String,
+    content: String,
+    mode: AssistantMode,
+    timestamp: Long
+  ): OfflineReply {
+    if (content.startsWith("/")) {
+      handleSlashCommand(sessionId = sessionId, content = content, timestamp = timestamp)?.let {
+        return it
+      }
+    }
+
+    return when (mode) {
+      AssistantMode.BREAK_DOWN_PROJECT -> buildBreakdownReply(sessionId, content, timestamp)
+      AssistantMode.BRAIN_DUMP -> buildBrainDumpReply(sessionId, content, timestamp)
+      AssistantMode.PLAN_DAY -> buildPlanDayReply()
+      AssistantMode.BACKLOG_AUDIT -> buildBacklogAuditReply()
+      AssistantMode.HABIT_COACH -> buildHabitCoachReply()
+      AssistantMode.FOCUS_SPRINT -> buildFocusSprintReply(content)
+      AssistantMode.WEEKLY_REVIEW -> buildWeeklyReviewReply(sessionId, timestamp)
+      AssistantMode.CHAT -> buildChatIntentReply(sessionId, content, timestamp)
+    }
+  }
+
+  private suspend fun handleSlashCommand(
+    sessionId: String,
+    content: String,
+    timestamp: Long
+  ): OfflineReply? {
+    val parts = content.trim().split(Regex("\\s+"), limit = 2)
+    val cmd = parts[0].lowercase(Locale.US)
+    val arg = parts.getOrNull(1)?.trim().orEmpty()
+
+    return when (cmd) {
+      "/plan" -> buildPlanDayReply()
+      "/audit" -> buildBacklogAuditReply()
+      "/review" -> buildWeeklyReviewReply(sessionId, timestamp)
+      "/focus" -> {
+        val tokens = arg.split(Regex("\\s+"), limit = 2).filter { it.isNotEmpty() }
+        val maybeMinutes = tokens.firstOrNull()?.removeSuffix("m")?.removeSuffix("min")?.toIntOrNull()
+        val minutes = maybeMinutes?.coerceIn(1, 180) ?: 25
+        val titleHint = if (maybeMinutes != null) tokens.getOrNull(1).orEmpty() else arg
+        val allTasks = taskRepository.observeSmartList(SmartListType.ALL, nowMillis())
+          .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+        val matchedTask = if (titleHint.isNotBlank()) {
+          allTasks.firstOrNull { it.title.contains(titleHint, ignoreCase = true) }
+        } else {
+          pickTopPriorityTask(allTasks)
+        }
+        val taskTitle = matchedTask?.title ?: titleHint.takeIf { it.isNotBlank() }
+        val payload = buildMap {
+          put("durationMinutes", minutes.toString())
+          matchedTask?.id?.let { put("taskId", it) }
+          taskTitle?.let { put("taskTitle", it) }
+        }
+        val label = if (taskTitle != null) "Start ${minutes}m focus: $taskTitle" else "Start ${minutes}m focus"
+        OfflineReply(
+          text = "Ready to launch a ${minutes}-minute focus sprint${taskTitle?.let { " on \"$it\"" }.orEmpty()}. Tap below to start.",
+          actions = listOf(
+            newControlAction(
+              type = AssistantActionType.START_FOCUS,
+              label = label,
+              description = "Configure and start the Nyx focus timer.",
+              payload = payload
+            )
+          ),
+          toolsUsed = listOf("list_active_tasks", "queue_control_action")
+        )
+      }
+      "/habit" -> {
+        if (arg.isBlank()) {
+          buildHabitCoachReply()
+        } else {
+          OfflineReply(
+            text = "Staged a new habit \"$arg\". Tap below to add it to your tracker.",
+            actions = listOf(
+              newControlAction(
+                type = AssistantActionType.CREATE_HABIT,
+                label = "Create habit: $arg",
+                description = "Adds a daily habit to your Morning section.",
+                payload = mapOf("name" to arg, "section" to "MORNING")
+              )
+            ),
+            toolsUsed = listOf("queue_control_action")
+          )
+        }
+      }
+      "/checkin" -> {
+        val habits = habitRepository.observeActiveHabits().firstOrNull().orEmpty().filter { !it.isArchived }
+        val match = if (arg.isNotBlank()) {
+          habits.firstOrNull { it.name.contains(arg, ignoreCase = true) }
+        } else {
+          habits.firstOrNull()
+        }
+        if (match == null && arg.isBlank()) {
+          buildHabitCoachReply()
+        } else {
+          val targetName = match?.name ?: arg
+          val payload = buildMap {
+            match?.id?.let { put("habitId", it) }
+            put("name", targetName)
+          }
+          OfflineReply(
+            text = "Ready to check in \"$targetName\" for today.",
+            actions = listOf(
+              newControlAction(
+                type = AssistantActionType.CHECK_IN_HABIT,
+                label = "Check in: $targetName",
+                description = "Logs today's completion for this habit.",
+                payload = payload
+              )
+            ),
+            toolsUsed = listOf("list_habits", "queue_control_action")
+          )
+        }
+      }
+      "/countdown" -> {
+        if (arg.isBlank()) {
+          OfflineReply(
+            text = "Usage: `/countdown <title> <YYYY-MM-DD>` or `/countdown <title> <Nd>` (for example, `/countdown Launch 14d`).",
+            toolsUsed = listOf("queue_control_action")
+          )
+        } else {
+          val dateMatch = Regex("(\\d{4}-\\d{2}-\\d{2})$").find(arg)
+          val daysMatch = Regex("(\\d+)d$", RegexOption.IGNORE_CASE).find(arg)
+          val (title, payload) = when {
+            dateMatch != null -> {
+              val dateIso = dateMatch.groupValues[1]
+              val t = arg.removeSuffix(dateMatch.value).trim().ifBlank { "Countdown" }
+              t to mapOf("title" to t, "targetDateIso" to dateIso)
+            }
+            daysMatch != null -> {
+              val days = daysMatch.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 7
+              val t = arg.removeSuffix(daysMatch.value).trim().ifBlank { "Countdown" }
+              t to mapOf("title" to t, "daysFromNow" to days.toString())
+            }
+            else -> arg to mapOf("title" to arg, "daysFromNow" to "7")
+          }
+          OfflineReply(
+            text = "Staged countdown \"$title\". Tap below to create it.",
+            actions = listOf(
+              newControlAction(
+                type = AssistantActionType.CREATE_COUNTDOWN,
+                label = "Create countdown: $title",
+                description = payload["targetDateIso"]?.let { "Target date: $it" }
+                  ?: "In ${payload["daysFromNow"]} day(s)",
+                payload = payload
+              )
+            ),
+            toolsUsed = listOf("queue_control_action")
+          )
+        }
+      }
+      "/complete" -> {
+        val activeTasks = taskRepository.observeSmartList(SmartListType.ALL, nowMillis())
+          .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+        val match = if (arg.isNotBlank()) {
+          activeTasks.firstOrNull { it.title.contains(arg, ignoreCase = true) }
+        } else {
+          pickTopPriorityTask(activeTasks)
+        }
+        if (match == null) {
+          OfflineReply(
+            text = if (arg.isBlank()) "No active tasks found to complete." else "I couldn't find an active task matching \"$arg\".",
+            toolsUsed = listOf("list_active_tasks")
+          )
+        } else {
+          OfflineReply(
+            text = "Ready to complete \"${match.title}\".",
+            actions = listOf(
+              newControlAction(
+                type = AssistantActionType.COMPLETE_TASK,
+                label = "Complete: ${match.title}",
+                description = "Marks this task as completed.",
+                payload = mapOf("taskId" to match.id, "title" to match.title)
+              )
+            ),
+            toolsUsed = listOf("list_active_tasks", "queue_control_action")
+          )
+        }
+      }
+      "/open" -> {
+        val dest = arg.lowercase(Locale.US).ifBlank { "tasks" }
+        val label = dest.replaceFirstChar { it.uppercase(Locale.US) }
+        OfflineReply(
+          text = "Tap below to open $label.",
+          actions = listOf(
+            newControlAction(
+              type = AssistantActionType.NAVIGATE,
+              label = "Open $label",
+              description = "Jump straight to $label.",
+              payload = mapOf("destination" to dest)
+            )
+          ),
+          toolsUsed = listOf("queue_control_action")
+        )
+      }
+      "/theme" -> {
+        val normalized = when (arg.lowercase(Locale.US)) {
+          "dark", "night" -> AppThemeMode.DARK
+          "light", "day" -> AppThemeMode.LIGHT
+          "system", "auto", "default" -> AppThemeMode.SYSTEM
+          else -> null
+        }
+        if (normalized == null) {
+          OfflineReply(
+            text = "Usage: `/theme dark`, `/theme light`, or `/theme system`."
+          )
+        } else {
+          OfflineReply(
+            text = "Ready to switch Nyx to ${normalized.displayName} theme.",
+            actions = listOf(
+              newControlAction(
+                type = AssistantActionType.UPDATE_PREFERENCE,
+                label = "Use ${normalized.displayName} theme",
+                description = "Updates app appearance preference.",
+                payload = mapOf("themeMode" to normalized.name)
+              )
+            ),
+            toolsUsed = listOf("queue_control_action")
+          )
+        }
+      }
+      else -> null
+    }
+  }
+
+  private suspend fun buildBreakdownReply(
+    sessionId: String,
+    content: String,
+    timestamp: Long
+  ): OfflineReply {
+    val steps = localAssistant.breakDownProject(content).getOrThrow()
+    val items = buildList {
+      add(
+        ProposedTaskDraft(
+          tempId = "p1",
+          parentTempId = null,
+          title = content,
+          notes = "Created with the Nyx offline assistant.",
+          priority = TaskPriority.MEDIUM,
+          estimatedPomodoros = 1,
+          isSelected = true
+        )
+      )
+      steps.forEachIndexed { index, step ->
+        add(
+          ProposedTaskDraft(
+            tempId = "p${index + 2}",
+            parentTempId = "p1",
+            title = step,
+            priority = TaskPriority.NONE,
+            estimatedPomodoros = 1,
+            isSelected = true
+          )
+        )
+      }
+    }
+    val proposal = AssistantProposal(
+      id = UUID.randomUUID().toString(),
+      sessionId = sessionId,
+      title = "Project: ${content.take(48)}",
+      summary = "1 parent task and ${steps.size} nested milestone(s).",
+      status = ProposalStatus.PENDING_REVIEW,
+      items = items,
+      createdAtMillis = timestamp
+    )
+    return OfflineReply(
+      text = "I drafted a breakdown for \"$content\" with ${steps.size} milestones. " +
+        "Review, edit, or uncheck anything in the proposal below before adding it to Nyx.",
+      proposal = proposal,
+      toolsUsed = listOf("project_breakdown")
+    )
+  }
+
+  private suspend fun buildBrainDumpReply(
+    sessionId: String,
+    content: String,
+    timestamp: Long
+  ): OfflineReply {
+    val extracted = localAssistant.extractTasksFromTranscript(content).getOrThrow()
+    val items = extracted.mapIndexed { index, task ->
+      ProposedTaskDraft(
+        tempId = "p${index + 1}",
+        parentTempId = null,
+        title = task.title,
+        notes = task.markdownBody,
+        priority = task.priority,
+        dueMillis = task.dueMillis,
+        estimatedPomodoros = task.estimatedPomodoros.coerceAtLeast(0),
+        tags = task.tags.map { it.name },
+        isSelected = true
+      )
+    }
+    val proposal = if (items.isNotEmpty()) {
+      AssistantProposal(
+        id = UUID.randomUUID().toString(),
+        sessionId = sessionId,
+        title = "Extracted Tasks",
+        summary = "${items.size} task(s) parsed from your brain dump.",
+        status = ProposalStatus.PENDING_REVIEW,
+        items = items,
+        createdAtMillis = timestamp
+      )
+    } else {
+      null
+    }
+    val reply = if (items.isNotEmpty()) {
+      "I extracted ${items.size} task(s) from your notes. Nothing is saved yet — approve the proposal below to add the ones you want."
+    } else {
+      "I couldn't find clear tasks in that note. Try separating items with commas, new lines, or action verbs."
+    }
+    return OfflineReply(
+      text = reply,
+      proposal = proposal,
+      toolsUsed = listOf("extract_tasks")
+    )
+  }
+
+  private suspend fun buildPlanDayReply(): OfflineReply {
+    val now = nowMillis()
+    val todayTasks = taskRepository.observeSmartList(SmartListType.TODAY, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val habits = habitRepository.observeActiveHabits().firstOrNull().orEmpty().filter { !it.isArchived }
+    val weekStart = FilterEvaluator.startOfDay(now) - 6 * DAY_MILLIS
+    val focusMinutes = focusRepository.observeFocusSessions(weekStart, now).firstOrNull().orEmpty()
+      .sumOf { it.actualDurationSeconds } / 60
+    val schedule = localAssistant.recommendDailySchedule(todayTasks, habits, focusMinutes).getOrThrow()
+
+    val actions = mutableListOf<AssistantControlAction>()
+    val topTask = pickTopPriorityTask(todayTasks)
+    if (topTask != null) {
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.START_FOCUS,
+          label = "Start 25m focus: ${topTask.title.take(28)}",
+          description = "Begin deep work on your highest-priority task.",
+          payload = mapOf("durationMinutes" to "25", "taskId" to topTask.id, "taskTitle" to topTask.title)
+        )
+      )
+    }
+    val todayEpochDay = now / DAY_MILLIS
+    val completedHabitIds = habitRepository.observeLogsForDateRange(todayEpochDay, todayEpochDay)
+      .firstOrNull().orEmpty().filter { it.isCompleted }.map { it.habitId }.toSet()
+    val nextHabit = habits.firstOrNull { it.id !in completedHabitIds }
+    if (nextHabit != null) {
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.CHECK_IN_HABIT,
+          label = "Check in: ${nextHabit.name.take(28)}",
+          description = "Keep your ${nextHabit.currentStreak}-day streak moving.",
+          payload = mapOf("habitId" to nextHabit.id, "name" to nextHabit.name)
+        )
+      )
+    }
+
+    val reply = buildString {
+      append(schedule.trimEnd())
+      append("\n\n")
+      append("Tip: Sign in to Nyx Cloud for live Nyx AI planning with memory and tools.")
+    }
+    return OfflineReply(
+      text = reply,
+      actions = actions,
+      toolsUsed = listOf("list_active_tasks", "list_habits", "focus_summary", "queue_control_action")
+    )
+  }
+
+  private suspend fun buildBacklogAuditReply(): OfflineReply {
+    val now = nowMillis()
+    val startOfToday = FilterEvaluator.startOfDay(now)
+    val todayIso = formatUtcDate(startOfToday)
+    val activeTasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val overdue = activeTasks.filter { it.dueMillis != null && it.dueMillis!! < startOfToday }
+    val stale = activeTasks.filter {
+      it.dueMillis == null && (now - it.createdAtMillis) > 7 * DAY_MILLIS
+    }
+
+    val actions = mutableListOf<AssistantControlAction>()
+    overdue.take(3).forEach { task ->
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.UPDATE_TASK,
+          label = "Reschedule to today: ${task.title.take(24)}",
+          description = "Was due ${task.dueMillis?.let(::formatUtcDate) ?: "earlier"}.",
+          payload = mapOf("taskId" to task.id, "dueDateIso" to todayIso)
+        )
+      )
+    }
+    stale.take(2).forEach { task ->
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.DELETE_TASK,
+          label = "Trash stale: ${task.title.take(26)}",
+          description = "No due date, older than 7 days.",
+          payload = mapOf("taskId" to task.id, "title" to task.title),
+          requiresConfirmation = true
+        )
+      )
+    }
+    if (actions.isEmpty() && activeTasks.isNotEmpty()) {
+      pickTopPriorityTask(activeTasks)?.let { top ->
+        actions.add(
+          newControlAction(
+            type = AssistantActionType.COMPLETE_TASK,
+            label = "Complete: ${top.title.take(28)}",
+            description = "Backlog looks clean — knock out your top task.",
+            payload = mapOf("taskId" to top.id, "title" to top.title)
+          )
+        )
+      }
+    }
+
+    val text = when {
+      activeTasks.isEmpty() -> "Your backlog is completely clear. Zero overdue or stale tasks found."
+      overdue.isEmpty() && stale.isEmpty() ->
+        "Backlog audit complete: ${activeTasks.size} active task(s), 0 overdue, 0 stale. Great hygiene!"
+      else -> buildString {
+        append("Backlog audit found **${activeTasks.size}** active task(s): ")
+        append("**${overdue.size}** overdue and **${stale.size}** stale (no due date, 7+ days old).")
+        if (overdue.isNotEmpty()) {
+          append("\n\nOverdue:")
+          overdue.take(5).forEach { append("\n• ${it.title}") }
+        }
+        if (stale.isNotEmpty()) {
+          append("\n\nStale:")
+          stale.take(5).forEach { append("\n• ${it.title}") }
+        }
+        append("\n\nUse the action cards below to reschedule or prune items.")
+      }
+    }
+    return OfflineReply(
+      text = text,
+      actions = actions,
+      toolsUsed = listOf("list_active_tasks", "queue_control_action")
+    )
+  }
+
+  private suspend fun buildHabitCoachReply(): OfflineReply {
+    val now = nowMillis()
+    val todayEpochDay = now / DAY_MILLIS
+    val habits = habitRepository.observeActiveHabits().firstOrNull().orEmpty().filter { !it.isArchived }
+    val completedIds = habitRepository.observeLogsForDateRange(todayEpochDay, todayEpochDay)
+      .firstOrNull().orEmpty().filter { it.isCompleted }.map { it.habitId }.toSet()
+    val pending = habits.filter { it.id !in completedIds }
+    val completedCount = habits.size - pending.size
+
+    val actions = mutableListOf<AssistantControlAction>()
+    if (habits.isEmpty()) {
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.CREATE_HABIT,
+          label = "Create habit: Daily Focus",
+          description = "Start a simple morning habit to build momentum.",
+          payload = mapOf("name" to "Daily Focus", "section" to "MORNING")
+        )
+      )
+      return OfflineReply(
+        text = "You don't have any active habits yet. Start small — try creating a single daily anchor habit below.",
+        actions = actions,
+        toolsUsed = listOf("list_habits", "list_habit_logs", "queue_control_action")
+      )
+    }
+
+    pending.take(4).forEach { habit ->
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.CHECK_IN_HABIT,
+          label = "Check in: ${habit.name.take(28)}",
+          description = "Current streak: ${habit.currentStreak} day(s).",
+          payload = mapOf("habitId" to habit.id, "name" to habit.name)
+        )
+      )
+    }
+    val topHabit = habits.maxByOrNull { it.currentStreak }
+    val text = buildString {
+      append("Habit check-in: **$completedCount/${habits.size}** completed today.")
+      if (topHabit != null && topHabit.currentStreak > 0) {
+        append(" Top streak: **${topHabit.name}** (${topHabit.currentStreak} days).")
+      }
+      if (pending.isNotEmpty()) {
+        append("\n\nPending today:")
+        pending.take(5).forEach { append("\n• ${it.name} (${it.currentStreak}d streak)") }
+        append("\n\nTap a card below to log it instantly.")
+      } else {
+        append("\n\nAll active habits are complete for today — nice consistency!")
+      }
+    }
+    return OfflineReply(
+      text = text,
+      actions = actions,
+      toolsUsed = listOf("list_habits", "list_habit_logs", "queue_control_action")
+    )
+  }
+
+  private suspend fun buildFocusSprintReply(content: String): OfflineReply {
+    val now = nowMillis()
+    val activeTasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val live = focusTimerController?.state?.value
+    val requestedMinutes = Regex("\\b(\\d{1,3})\\s*(?:m|min|mins|minutes?)\\b", RegexOption.IGNORE_CASE)
+      .find(content)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 180) ?: 25
+    val topTask = pickTopPriorityTask(activeTasks)
+
+    val actions = mutableListOf<AssistantControlAction>()
+    val text = if (live != null && live.isRunning) {
+      if (live.isPaused) {
+        actions.add(
+          newControlAction(
+            type = AssistantActionType.RESUME_FOCUS,
+            label = "Resume focus timer",
+            description = "${live.remainingSeconds / 60}m remaining."
+          )
+        )
+      } else {
+        actions.add(
+          newControlAction(
+            type = AssistantActionType.PAUSE_FOCUS,
+            label = "Pause focus timer",
+            description = "${live.remainingSeconds / 60}m remaining."
+          )
+        )
+      }
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.STOP_FOCUS,
+          label = "Stop & save session",
+          description = "Saves elapsed focus minutes."
+        )
+      )
+      val statusWord = if (live.isPaused) "paused" else "running"
+      "A focus session is currently **$statusWord** (${live.remainingSeconds / 60}m left" +
+        (if (live.linkedTaskTitle.isNotBlank()) " on \"${live.linkedTaskTitle}\"" else "") +
+        "). Use the controls below."
+    } else {
+      val payload = buildMap {
+        put("durationMinutes", requestedMinutes.toString())
+        topTask?.id?.let { put("taskId", it) }
+        topTask?.title?.let { put("taskTitle", it) }
+      }
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.START_FOCUS,
+          label = if (topTask != null) {
+            "Start ${requestedMinutes}m: ${topTask.title.take(24)}"
+          } else {
+            "Start ${requestedMinutes}m deep focus"
+          },
+          description = "Launches a Pomodoro sprint.",
+          payload = payload
+        )
+      )
+      if (topTask != null) {
+        "Best next sprint: **${topTask.title}** (${topTask.priority.displayName} priority) for **${requestedMinutes} minutes**. Tap below to launch."
+      } else {
+        "No active tasks queued — start an open **${requestedMinutes}-minute** focus sprint below."
+      }
+    }
+    return OfflineReply(
+      text = text,
+      actions = actions,
+      toolsUsed = listOf("list_active_tasks", "live_focus", "queue_control_action")
+    )
+  }
+
+  private suspend fun buildWeeklyReviewReply(
+    sessionId: String,
+    timestamp: Long
+  ): OfflineReply {
+    val now = nowMillis()
+    val weekStart = FilterEvaluator.startOfDay(now) - 6 * DAY_MILLIS
+    val activeTasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val completedWeek = taskRepository.observeSmartList(SmartListType.COMPLETED, now)
+      .firstOrNull().orEmpty().filter {
+        it.status == TaskStatus.COMPLETED && (it.completedAtMillis ?: 0L) >= weekStart
+      }
+    val habits = habitRepository.observeActiveHabits().firstOrNull().orEmpty().filter { !it.isArchived }
+    val focusMinutes = focusRepository.observeFocusSessions(weekStart, now).firstOrNull().orEmpty()
+      .sumOf { it.actualDurationSeconds } / 60
+    val countdowns = countdownRepository?.observeCountdowns()?.firstOrNull().orEmpty()
+
+    val topPriorities = activeTasks
+      .sortedWith(compareByDescending<TaskItem> { it.priority.weight }.thenBy { it.dueMillis ?: Long.MAX_VALUE })
+      .take(3)
+    val proposal = if (topPriorities.isNotEmpty()) {
+      AssistantProposal(
+        id = UUID.randomUUID().toString(),
+        sessionId = sessionId,
+        title = "Next Week Focus Priorities",
+        summary = "Top ${topPriorities.size} active task(s) carried into next week.",
+        status = ProposalStatus.PENDING_REVIEW,
+        items = topPriorities.mapIndexed { idx, t ->
+          ProposedTaskDraft(
+            tempId = "w${idx + 1}",
+            title = "Advance: ${t.title}",
+            priority = if (t.priority == TaskPriority.NONE) TaskPriority.HIGH else t.priority,
+            estimatedPomodoros = maxOf(1, t.estimatedPomodoros),
+            isSelected = true
+          )
+        },
+        createdAtMillis = timestamp
+      )
+    } else {
+      null
+    }
+
+    val text = buildString {
+      append("**Weekly Review**")
+      append("\n• Completed tasks (7d): **${completedWeek.size}**")
+      append("\n• Active backlog: **${activeTasks.size}**")
+      append("\n• Focus time (7d): **${focusMinutes}m**")
+      append("\n• Active habits: **${habits.size}**")
+      if (countdowns.isNotEmpty()) {
+        val next = countdowns.minByOrNull { it.targetEpochMillis }
+        if (next != null) {
+          val daysLeft = ((next.targetEpochMillis - now) / DAY_MILLIS).toInt()
+          append("\n• Next countdown: **${next.title}** (${daysLeft}d)")
+        }
+      }
+      if (proposal != null) {
+        append("\n\nI staged a review proposal for your top next-week priorities below.")
+      }
+    }
+    return OfflineReply(
+      text = text,
+      proposal = proposal,
+      actions = listOf(
+        newControlAction(
+          type = AssistantActionType.NAVIGATE,
+          label = "Open Analytics",
+          description = "Inspect charts for tasks, focus, and habits.",
+          payload = mapOf("destination" to "analytics")
+        )
+      ),
+      toolsUsed = listOf("list_active_tasks", "list_habits", "focus_summary", "list_countdowns")
+    )
+  }
+
+  private suspend fun buildChatIntentReply(
+    sessionId: String,
+    content: String,
+    timestamp: Long
+  ): OfflineReply {
+    val lower = content.lowercase(Locale.US)
+    return when {
+      lower.contains("start focus") || lower.contains("focus timer") ||
+        lower.contains("pomodoro") || lower.contains("deep work") ->
+        buildFocusSprintReply(content)
+      lower.contains("audit backlog") || lower.contains("backlog") ||
+        lower.contains("overdue") || lower.contains("prune") || lower.contains("clean up tasks") ->
+        buildBacklogAuditReply()
+      lower.contains("weekly review") || lower.contains("week review") || lower.contains("week summary") ->
+        buildWeeklyReviewReply(sessionId, timestamp)
+      lower.contains("check in") || lower.contains("habits") || lower.contains("streak") ->
+        buildHabitCoachReply()
+      lower.contains("plan my day") || lower.contains("plan today") || lower.contains("what should i do") ->
+        buildPlanDayReply()
+      lower.contains("dark mode") -> OfflineReply(
+        text = "Ready to switch Nyx to Dark mode.",
+        actions = listOf(
+          newControlAction(
+            type = AssistantActionType.UPDATE_PREFERENCE,
+            label = "Switch to Dark theme",
+            description = "Updates app theme preference.",
+            payload = mapOf("themeMode" to AppThemeMode.DARK.name)
+          )
+        ),
+        toolsUsed = listOf("queue_control_action")
+      )
+      lower.contains("light mode") -> OfflineReply(
+        text = "Ready to switch Nyx to Light mode.",
+        actions = listOf(
+          newControlAction(
+            type = AssistantActionType.UPDATE_PREFERENCE,
+            label = "Switch to Light theme",
+            description = "Updates app theme preference.",
+            payload = mapOf("themeMode" to AppThemeMode.LIGHT.name)
+          )
+        ),
+        toolsUsed = listOf("queue_control_action")
+      )
+      lower.contains("system theme") -> OfflineReply(
+        text = "Ready to match your system theme.",
+        actions = listOf(
+          newControlAction(
+            type = AssistantActionType.UPDATE_PREFERENCE,
+            label = "Switch to System theme",
+            description = "Follows Android theme setting.",
+            payload = mapOf("themeMode" to AppThemeMode.SYSTEM.name)
+          )
+        ),
+        toolsUsed = listOf("queue_control_action")
+      )
+      lower.contains("open calendar") -> navReply("calendar", "Calendar")
+      lower.contains("open matrix") -> navReply("matrix", "Matrix")
+      lower.contains("open habits") -> navReply("habits", "Habits")
+      lower.contains("open focus") -> navReply("focus", "Focus")
+      lower.contains("open countdown") -> navReply("countdown", "Countdowns")
+      lower.contains("open analytics") -> navReply("analytics", "Analytics")
+      lower.contains("open settings") -> navReply("settings", "Settings")
+      lower.contains("open widgets") -> navReply("widgets", "Widgets")
+      lower.contains("open search") -> navReply("search", "Search")
+      lower.contains("open tasks") -> navReply("tasks", "Tasks")
+      else -> OfflineReply(
+        text = "I'm running in offline mode with live access to your local workspace. " +
+          "Try skills like **Plan Day**, **Backlog Audit**, **Habit Coach**, **Focus Sprint**, or **Weekly Review** — " +
+          "or type slash commands like `/focus 25`, `/habit Read`, `/checkin`, `/countdown`, `/complete`, `/audit`, `/review`, `/theme dark`, or `/open matrix`."
+      )
+    }
+  }
+
+  private fun navReply(destination: String, label: String): OfflineReply = OfflineReply(
+    text = "Tap below to open $label.",
+    actions = listOf(
+      newControlAction(
+        type = AssistantActionType.NAVIGATE,
+        label = "Open $label",
+        description = "Navigate directly to $label.",
+        payload = mapOf("destination" to destination)
+      )
+    ),
+    toolsUsed = listOf("queue_control_action")
+  )
+
+  private fun pickTopPriorityTask(tasks: List<TaskItem>): TaskItem? =
+    tasks.sortedWith(
+      compareByDescending<TaskItem> { it.priority.weight }
+        .thenBy { it.dueMillis ?: Long.MAX_VALUE }
+    ).firstOrNull()
+
+  private fun newControlAction(
+    type: AssistantActionType,
+    label: String,
+    description: String = "",
+    payload: Map<String, String> = emptyMap(),
+    requiresConfirmation: Boolean = false
+  ): AssistantControlAction = AssistantControlAction(
+    id = UUID.randomUUID().toString(),
+    type = type,
+    label = label,
+    description = description,
+    payload = payload,
+    requiresConfirmation = requiresConfirmation || type in DESTRUCTIVE_ACTION_TYPES
+  )
+
+  private suspend fun buildWorkspaceContext(): WorkspaceContextSnapshotDto {
+    val now = nowMillis()
+    val activeTasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull()
+      .orEmpty()
+      .filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+      .take(MAX_CONTEXT_TASKS)
+      .map { task ->
+        buildJsonObject {
+          put("id", task.id)
+          put("title", task.title)
+          put("priority", task.priority.name)
+          task.dueMillis?.let { put("dueDateIso", formatUtcDate(it)) }
+          task.listId?.let { put("listId", it) }
+          task.parentTaskId?.let { put("parentTaskId", it) }
+          if (task.estimatedPomodoros > 0) {
+            put("estimatedPomodoros", task.estimatedPomodoros)
+          }
+          if (task.tags.isNotEmpty()) {
+            put("tags", buildJsonArray { task.tags.forEach { add(it.name) } })
+          }
+        }
+      }
+    val lists = taskRepository.observeLists()
+      .firstOrNull()
+      .orEmpty()
+      .map { list ->
+        buildJsonObject {
+          put("id", list.id)
+          put("name", list.name)
+          put("kind", list.kind.name)
+        }
+      }
+    val habits = habitRepository.observeActiveHabits()
+      .firstOrNull()
+      .orEmpty()
+      .filter { !it.isArchived }
+      .map { habit ->
+        buildJsonObject {
+          put("id", habit.id)
+          put("name", habit.name)
+          put("section", habit.section.name)
+          put("streak", habit.currentStreak)
+        }
+      }
+    val weekStart = FilterEvaluator.startOfDay(now) - 6 * DAY_MILLIS
+    val focusMinutes = focusRepository.observeFocusSessions(weekStart, now)
+      .firstOrNull()
+      .orEmpty()
+      .sumOf { it.actualDurationSeconds } / 60
+
+    val countdowns = countdownRepository?.observeCountdowns()
+      ?.firstOrNull()
+      .orEmpty()
+      .take(MAX_CONTEXT_COUNTDOWNS)
+      .map { item ->
+        buildJsonObject {
+          put("id", item.id)
+          put("title", item.title)
+          put("targetDateIso", formatUtcDate(item.targetEpochMillis))
+          put("daysRemaining", ((item.targetEpochMillis - now) / DAY_MILLIS).toInt())
+          put("isPinned", item.isPinned)
+          put("mode", item.mode.name)
+        }
+      }
+    val liveFocus = focusTimerController?.state?.value?.let { st ->
+      buildJsonObject {
+        put("isRunning", st.isRunning)
+        put("isPaused", st.isPaused)
+        put("mode", st.mode.name)
+        put("remainingSeconds", st.remainingSeconds)
+        put("plannedSeconds", st.plannedSeconds)
+        put("elapsedSeconds", st.elapsedSeconds)
+        put("linkedTaskTitle", st.linkedTaskTitle)
+        put("soundscape", st.soundscape.name)
+      }
+    }
+    val preferences = preferencesRepository?.preferences?.firstOrNull()?.let { prefs ->
+      buildJsonObject {
+        put("themeMode", prefs.themeMode.name)
+        put("accentPalette", prefs.accentPalette.name)
+        put("useDynamicColor", prefs.useDynamicColor)
+        put("translucentSurfaces", prefs.translucentSurfaces)
+        put("biometricLockEnabled", prefs.biometricLockEnabled)
+        prefs.morningBriefingMinutes?.let { put("morningBriefingMinutes", it) }
+        prefs.eveningBriefingMinutes?.let { put("eveningBriefingMinutes", it) }
+        put("quickAddNotificationEnabled", prefs.quickAddNotificationEnabled)
+      }
+    }
+
+    return WorkspaceContextSnapshotDto(
+      activeTasks = activeTasks,
+      lists = lists,
+      habits = habits,
+      recentFocusMinutes = focusMinutes,
+      countdowns = countdowns,
+      liveFocus = liveFocus,
+      preferences = preferences
+    )
+  }
+
+  private fun findProposalInMap(
+    map: Map<String, AssistantSession>,
+    proposalId: String
+  ): Pair<AssistantSession, AssistantProposal>? {
+    map.values.forEach { session ->
+      val found = session.proposals.firstOrNull { it.id == proposalId }
+      if (found != null) return session to found
+    }
+    return null
+  }
+
+  private fun replaceProposalInMap(
+    map: MutableMap<String, AssistantSession>,
+    updated: AssistantProposal
+  ) {
+    val existing = map[updated.sessionId] ?: map.values.firstOrNull { s ->
+      s.proposals.any { it.id == updated.id }
+    } ?: return
+    val nextProposals = if (existing.proposals.any { it.id == updated.id }) {
+      existing.proposals.map { if (it.id == updated.id) updated else it }
+    } else {
+      existing.proposals + updated
+    }
+    map[existing.id] = existing.copy(
+      updatedAtMillis = nowMillis(),
+      proposals = nextProposals,
+      pendingProposalCount = nextProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+    )
+  }
+
+  private suspend fun <T> runSafely(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+  } catch (cancelled: CancellationException) {
+    throw cancelled
+  } catch (error: Throwable) {
+    Result.failure(error)
+  }
+
+  internal companion object {
+    const val DEFAULT_SESSION_TITLE = "New planning session"
+    const val MAX_CONTEXT_TASKS = 30
+    const val MAX_CONTEXT_COUNTDOWNS = 20
+    const val DAY_MILLIS = 86_400_000L
+
+    private val DESTRUCTIVE_ACTION_TYPES = setOf(
+      AssistantActionType.DELETE_TASK,
+      AssistantActionType.ARCHIVE_HABIT,
+      AssistantActionType.DELETE_COUNTDOWN
+    )
+
+    fun orderParentsBeforeChildren(items: List<ProposedTaskDraft>): List<ProposedTaskDraft> {
+      val byId = items.associateBy { it.tempId }
+      val visited = HashSet<String>(items.size)
+      val visiting = HashSet<String>()
+      val ordered = ArrayList<ProposedTaskDraft>(items.size)
+
+      fun visit(item: ProposedTaskDraft) {
+        if (item.tempId in visited || item.tempId in visiting) return
+        visiting.add(item.tempId)
+        val parentId = item.parentTempId
+        if (parentId != null && parentId != item.tempId) {
+          val parent = byId[parentId]
+          if (parent != null) visit(parent)
+        }
+        visiting.remove(item.tempId)
+        if (visited.add(item.tempId)) {
+          ordered.add(item)
+        }
+      }
+
+      items.forEach(::visit)
+      return ordered
+    }
+
+    private fun isDefaultTitle(title: String): Boolean {
+      val normalized = title.trim().lowercase(Locale.US)
+      return normalized.isEmpty() ||
+        normalized == DEFAULT_SESSION_TITLE.lowercase(Locale.US) ||
+        normalized == "new chat" ||
+        normalized == "new session"
+    }
+
+    private fun deriveSessionTitle(content: String): String {
+      val collapsed = content.replace(Regex("\\s+"), " ").trim()
+      if (collapsed.length <= 42) return collapsed
+      return collapsed.take(39).trimEnd() + "..."
+    }
+
+    private fun AssistantMode.toApiValue(): String = when (this) {
+      AssistantMode.CHAT -> "chat"
+      AssistantMode.PLAN_DAY -> "plan_day"
+      AssistantMode.BREAK_DOWN_PROJECT -> "break_down_project"
+      AssistantMode.BRAIN_DUMP -> "brain_dump"
+      AssistantMode.BACKLOG_AUDIT -> "backlog_audit"
+      AssistantMode.HABIT_COACH -> "habit_coach"
+      AssistantMode.FOCUS_SPRINT -> "focus_sprint"
+      AssistantMode.WEEKLY_REVIEW -> "weekly_review"
+    }
+
+    private fun AssistantControlActionDto.toDomainOrNull(): AssistantControlAction? {
+      val parsedType = AssistantActionType.entries.firstOrNull {
+        it.name.equals(type.trim(), ignoreCase = true)
+      } ?: return null
+      return AssistantControlAction(
+        id = id.ifBlank { UUID.randomUUID().toString() },
+        type = parsedType,
+        label = label.ifBlank { parsedType.name },
+        description = description,
+        payload = payload,
+        requiresConfirmation = requiresConfirmation || parsedType in DESTRUCTIVE_ACTION_TYPES,
+        status = ActionExecutionStatus.PENDING,
+        resultMessage = null
+      )
+    }
+
+    private fun AssistantMemoryDto.toDomain(): AssistantMemoryItem = AssistantMemoryItem(
+      id = id,
+      key = key,
+      content = content,
+      category = category.ifBlank { "context" },
+      updatedAtMillis = parseIsoTimestampMillis(updatedAt)
+        ?: parseIsoTimestampMillis(createdAt)
+        ?: System.currentTimeMillis()
+    )
+
+    private fun ProposedTaskItemDto.toDomain(): ProposedTaskDraft = ProposedTaskDraft(
+      tempId = tempId,
+      parentTempId = parentTempId,
+      title = title,
+      notes = notes,
+      priority = NyxAiResponseParser.normalizePriority(priority),
+      dueMillis = dueMillis,
+      estimatedPomodoros = estimatedPomodoros.coerceAtLeast(0),
+      listName = listName,
+      tags = tags,
+      isSelected = selected
+    )
+
+    private fun ProposedTaskDraft.toDto(): ProposedTaskItemDto = ProposedTaskItemDto(
+      tempId = tempId,
+      parentTempId = parentTempId,
+      title = title,
+      notes = notes,
+      priority = priority.name,
+      dueMillis = dueMillis,
+      estimatedPomodoros = estimatedPomodoros.coerceAtLeast(0),
+      listName = listName,
+      tags = tags,
+      selected = isSelected
+    )
+
+    private fun AssistantProposalDto.toDomain(): AssistantProposal = AssistantProposal(
+      id = id,
+      sessionId = sessionId,
+      title = title,
+      summary = summary,
+      status = parseProposalStatus(status),
+      items = NyxAiResponseParser.sanitizeParentLinks(items.map { it.toDomain() }),
+      committedTaskIds = committedEntityIds,
+      createdAtMillis = parseIsoTimestampMillis(createdAt) ?: System.currentTimeMillis()
+    )
+
+    private fun AssistantMessageDto.toDomain(): AssistantMessage = AssistantMessage(
+      id = id,
+      sessionId = sessionId,
+      role = if (role.equals("user", ignoreCase = true)) AssistantRole.USER else AssistantRole.ASSISTANT,
+      content = content,
+      proposalId = proposalId,
+      createdAtMillis = parseIsoTimestampMillis(createdAt) ?: System.currentTimeMillis()
+    )
+
+    private fun AssistantSessionSummaryDto.toDomain(): AssistantSession = AssistantSession(
+      id = id,
+      title = title.ifBlank { DEFAULT_SESSION_TITLE },
+      updatedAtMillis = parseIsoTimestampMillis(updatedAt)
+        ?: parseIsoTimestampMillis(createdAt)
+        ?: System.currentTimeMillis(),
+      pendingProposalCount = pendingProposalCount
+    )
+
+    private fun AssistantSessionDetailDto.toDomain(): AssistantSession {
+      val mappedProposals = proposals.map { it.toDomain() }
+      return AssistantSession(
+        id = id,
+        title = title.ifBlank { DEFAULT_SESSION_TITLE },
+        updatedAtMillis = parseIsoTimestampMillis(updatedAt)
+          ?: parseIsoTimestampMillis(createdAt)
+          ?: System.currentTimeMillis(),
+        messages = messages.map { it.toDomain() },
+        proposals = mappedProposals,
+        pendingProposalCount = mappedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
+      )
+    }
+
+    private fun parseProposalStatus(raw: String): ProposalStatus = when (raw.trim().lowercase(Locale.US)) {
+      "committed" -> ProposalStatus.COMMITTED
+      "rejected" -> ProposalStatus.REJECTED
+      else -> ProposalStatus.PENDING_REVIEW
+    }
+
+    fun formatUtcDate(millis: Long): String {
+      val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+      }
+      return formatter.format(Date(millis))
+    }
+
+    fun parseIsoTimestampMillis(raw: String?): Long? {
+      val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+      val utc = TimeZone.getTimeZone("UTC")
+      val patterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+        "yyyy-MM-dd'T'HH:mm:ssZ",
+        "yyyy-MM-dd HH:mm:ss"
+      )
+      // Normalize trailing +00:00 / -05:00 colon offsets and >3 fractional digits for minSdk 24 SimpleDateFormat.
+      val normalized = value
+        .replace(Regex("(\\.\\d{3})\\d+"), "$1")
+        .replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
+      for (pattern in patterns) {
+        val formatter = SimpleDateFormat(pattern, Locale.US).apply {
+          isLenient = false
+          timeZone = utc
+        }
+        val parsed = runCatching { formatter.parse(normalized)?.time }.getOrNull()
+        if (parsed != null) return parsed
+      }
+      return null
+    }
+  }
+}

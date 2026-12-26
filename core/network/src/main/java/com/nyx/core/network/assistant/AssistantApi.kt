@@ -10,4 +10,7 @@ interface AssistantApi {
   suspend fun updateProposal(proposalId: String, request: UpdateProposalRequestDto): AssistantProposalDto
   suspend fun approveProposal(proposalId: String): ApproveProposalResponseDto
   suspend fun rejectProposal(proposalId: String): AssistantProposalDto
+  suspend fun listMemories(): List<AssistantMemoryDto>
+  suspend fun upsertMemory(request: UpsertMemoryRequestDto): AssistantMemoryDto
+  suspend fun deleteMemory(memoryId: String)
 }

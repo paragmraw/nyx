@@ -1,7 +1,7 @@
 package com.nyx.di
 
-import com.nyx.assistant.HermesAssistantRepositoryImpl
-import com.nyx.core.domain.repository.HermesAssistantRepository
+import com.nyx.assistant.NyxAiRepositoryImpl
+import com.nyx.core.domain.repository.NyxAiRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -13,7 +13,7 @@ import javax.inject.Singleton
 abstract class AssistantModule {
   @Binds
   @Singleton
-  abstract fun bindHermesAssistantRepository(
-    impl: HermesAssistantRepositoryImpl
-  ): HermesAssistantRepository
+  abstract fun bindNyxAiRepository(
+    impl: NyxAiRepositoryImpl
+  ): NyxAiRepository
 }

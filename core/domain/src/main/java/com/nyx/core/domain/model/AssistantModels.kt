@@ -7,8 +7,60 @@ enum class AssistantMode {
   CHAT,
   PLAN_DAY,
   BREAK_DOWN_PROJECT,
-  BRAIN_DUMP
+  BRAIN_DUMP,
+  BACKLOG_AUDIT,
+  HABIT_COACH,
+  FOCUS_SPRINT,
+  WEEKLY_REVIEW
 }
+
+@Serializable
+enum class AssistantActionType {
+  COMPLETE_TASK,
+  UPDATE_TASK,
+  DELETE_TASK,
+  CREATE_LIST,
+  START_FOCUS,
+  PAUSE_FOCUS,
+  RESUME_FOCUS,
+  STOP_FOCUS,
+  CREATE_HABIT,
+  CHECK_IN_HABIT,
+  ARCHIVE_HABIT,
+  CREATE_COUNTDOWN,
+  DELETE_COUNTDOWN,
+  UPDATE_PREFERENCE,
+  NAVIGATE
+}
+
+@Serializable
+enum class ActionExecutionStatus {
+  PENDING,
+  EXECUTED,
+  DISMISSED,
+  FAILED
+}
+
+@Serializable
+data class AssistantControlAction(
+  val id: String,
+  val type: AssistantActionType,
+  val label: String,
+  val description: String = "",
+  val payload: Map<String, String> = emptyMap(),
+  val requiresConfirmation: Boolean = false,
+  val status: ActionExecutionStatus = ActionExecutionStatus.PENDING,
+  val resultMessage: String? = null
+)
+
+@Serializable
+data class AssistantMemoryItem(
+  val id: String,
+  val key: String,
+  val content: String,
+  val category: String = "context",
+  val updatedAtMillis: Long = System.currentTimeMillis()
+)
 
 @Serializable
 enum class ProposalStatus {
@@ -62,6 +114,8 @@ data class AssistantMessage(
   val role: AssistantRole,
   val content: String,
   val proposalId: String? = null,
+  val actions: List<AssistantControlAction> = emptyList(),
+  val toolsUsed: List<String> = emptyList(),
   val createdAtMillis: Long = System.currentTimeMillis()
 )
 

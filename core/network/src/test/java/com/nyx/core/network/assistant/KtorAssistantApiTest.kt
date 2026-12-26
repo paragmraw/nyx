@@ -59,7 +59,18 @@ class KtorAssistantApiTest {
           SendMessageResponseDto(
             userMessage = AssistantMessageDto("m1", "sess-1", "user", "Plan my sprint"),
             assistantMessage = AssistantMessageDto("m2", "sess-1", "assistant", "Done", "prop-1"),
-            proposal = AssistantProposalDto("prop-1", "sess-1", "Sprint plan")
+            proposal = AssistantProposalDto("prop-1", "sess-1", "Sprint plan"),
+            actions = listOf(
+              AssistantControlActionDto(
+                id = "act-1",
+                type = "START_FOCUS",
+                label = "Start 25m focus",
+                description = "Kick off sprint planning",
+                payload = mapOf("durationMinutes" to "25"),
+                requiresConfirmation = false
+              )
+            ),
+            toolsUsed = listOf("list_active_tasks", "queue_control_action")
           )
         )
       )
@@ -71,6 +82,74 @@ class KtorAssistantApiTest {
 
     assertEquals("m2", response.assistantMessage.id)
     assertEquals("prop-1", response.proposal?.id)
+    assertEquals(1, response.actions.size)
+    assertEquals("START_FOCUS", response.actions.single().type)
+    assertEquals(mapOf("durationMinutes" to "25"), response.actions.single().payload)
+    assertEquals(listOf("list_active_tasks", "queue_control_action"), response.toolsUsed)
+  }
+
+  @Test
+  fun `memory CRUD calls expected endpoints`() = runTest {
+    val calls = mutableListOf<String>()
+    val engine = MockEngine { request ->
+      calls.add("${request.method.value} ${request.url.encodedPath}")
+      when {
+        request.method == HttpMethod.Get && request.url.encodedPath == "/v1/assistant/memories" ->
+          jsonResponse(
+            json.encodeToString(
+              listOf(
+                AssistantMemoryDto(
+                  id = "mem-1",
+                  key = "work_hours",
+                  content = "9am-5pm",
+                  category = "preference"
+                )
+              )
+            )
+          )
+        request.method == HttpMethod.Post && request.url.encodedPath == "/v1/assistant/memories" -> {
+          val req = json.decodeFromString<UpsertMemoryRequestDto>((request.body as TextContent).text)
+          assertEquals("peak_focus", req.key)
+          assertEquals("Mornings", req.content)
+          assertEquals("habit", req.category)
+          jsonResponse(
+            json.encodeToString(
+              AssistantMemoryDto(
+                id = "mem-2",
+                key = req.key,
+                content = req.content,
+                category = req.category
+              )
+            ),
+            HttpStatusCode.Created
+          )
+        }
+        request.method == HttpMethod.Delete && request.url.encodedPath == "/v1/assistant/memories/mem-2" ->
+          respond("", HttpStatusCode.NoContent)
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+
+    val assistantApi = api(engine)
+    val memories = assistantApi.listMemories()
+    assertEquals(1, memories.size)
+    assertEquals("work_hours", memories.single().key)
+
+    val saved = assistantApi.upsertMemory(
+      UpsertMemoryRequestDto(key = "peak_focus", content = "Mornings", category = "habit")
+    )
+    assertEquals("mem-2", saved.id)
+    assertEquals("peak_focus", saved.key)
+
+    assistantApi.deleteMemory("mem-2")
+    assertEquals(
+      listOf(
+        "GET /v1/assistant/memories",
+        "POST /v1/assistant/memories",
+        "DELETE /v1/assistant/memories/mem-2"
+      ),
+      calls
+    )
   }
 
   @Test
