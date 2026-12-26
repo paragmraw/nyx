@@ -24,6 +24,7 @@ android {
 }
 
 dependencies {
+  api(project(":core:domain"))
   api(libs.kotlinx.serialization.json)
 
   implementation(libs.androidx.core.ktx)

@@ -2,6 +2,10 @@ package com.nyx.core.network.di
 
 import com.nyx.core.network.api.CloudApi
 import com.nyx.core.network.api.KtorCloudApi
+import com.nyx.core.network.assistant.AssistantApi
+import com.nyx.core.network.assistant.EncryptedOllamaCredentialsStore
+import com.nyx.core.network.assistant.KtorAssistantApi
+import com.nyx.core.network.assistant.OllamaCredentialsStore
 import com.nyx.core.network.auth.EncryptedSessionStore
 import com.nyx.core.network.auth.SessionStore
 import dagger.Binds
@@ -48,4 +52,8 @@ object NetworkModule {
 abstract class NetworkBindingsModule {
   @Binds @Singleton abstract fun bindCloudApi(impl: KtorCloudApi): CloudApi
   @Binds @Singleton abstract fun bindSessionStore(impl: EncryptedSessionStore): SessionStore
+  @Binds @Singleton abstract fun bindAssistantApi(impl: KtorAssistantApi): AssistantApi
+  @Binds @Singleton abstract fun bindOllamaCredentialsStore(
+    impl: EncryptedOllamaCredentialsStore
+  ): OllamaCredentialsStore
 }
