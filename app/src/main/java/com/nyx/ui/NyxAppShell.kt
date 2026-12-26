@@ -104,6 +104,8 @@ fun NyxAppShell(
   val authState by viewModel.authState.collectAsStateWithLifecycle()
   val recoveryCode by viewModel.recoveryCode.collectAsStateWithLifecycle()
   val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+  val ollamaSettings by viewModel.ollamaSettings.collectAsStateWithLifecycle()
+  val ollamaStatus by viewModel.ollamaStatus.collectAsStateWithLifecycle()
   val navController = rememberNavController()
   // Wired so TopAppBar can actually collapse on scroll. The bar's `scrolledContainerColor` was
   // dead configuration before this existed: with no scroll connection the bar never entered its
@@ -380,7 +382,11 @@ fun NyxAppShell(
             }
             composable<WidgetsRoute> { WidgetsFeatureRoute() }
             composable<AnalyticsRoute> { AnalyticsScreen() }
-            composable<AssistantRoute> { AssistantScreen() }
+            composable<AssistantRoute> {
+              AssistantScreen(
+                onOpenSettings = { navigateTo(SettingsRoute) }
+              )
+            }
             composable<SettingsRoute> {
               SettingsScreen(
                 preferences = preferences,
@@ -406,7 +412,11 @@ fun NyxAppShell(
                 onExportJson = viewModel::exportBackupJson,
                 onExportCsv = viewModel::exportBackupCsv,
                 onExportICal = viewModel::exportBackupICal,
-                onImportJson = viewModel::importBackupJson
+                onImportJson = viewModel::importBackupJson,
+                ollamaSettings = ollamaSettings,
+                ollamaStatus = ollamaStatus,
+                onSaveOllamaSettings = viewModel::saveOllamaSettings,
+                onClearOllamaApiKey = viewModel::clearOllamaApiKey
               )
             }
           }
