@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Widgets
@@ -137,7 +138,8 @@ fun SettingsScreen(
   onExportCsv: ((String) -> Unit) -> Unit,
   onExportICal: ((String) -> Unit) -> Unit,
   onImportJson: (String) -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  onOpenCalendar: () -> Unit = {}
 ) {
   val context = LocalContext.current
   var pendingExportPayload by remember { mutableStateOf<String?>(null) }
@@ -666,6 +668,22 @@ fun SettingsScreen(
           )
         }
       }
+    }
+
+    // Connected Calendars (Google & Outlook)
+    item {
+      NyxSectionHeader(
+        title = "Calendars (Google & Outlook)",
+        subtitle = "Unified sync, cross-provider deduplication and private ICS feeds"
+      )
+      Spacer(Modifier.height(10.dp))
+      SettingsNavCard(
+        icon = Icons.Outlined.CalendarMonth,
+        title = "Manage Connected Calendars",
+        subtitle = "Sync Google Calendar & Outlook, inspect merged duplicates, or add .ics links",
+        testTag = "settings_calendars_card",
+        onClick = onOpenCalendar
+      )
     }
 
     // Backup, Export & Import

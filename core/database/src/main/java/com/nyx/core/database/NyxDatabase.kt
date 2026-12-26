@@ -11,6 +11,7 @@ import com.nyx.core.database.dao.FocusDao
 import com.nyx.core.database.dao.HabitDao
 import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.dao.WidgetConfigDao
+import com.nyx.core.database.entity.CalendarDedupOverrideEntity
 import com.nyx.core.database.entity.ChecklistItemEntity
 import com.nyx.core.database.entity.CountdownEntity
 import com.nyx.core.database.entity.CustomFilterEntity
@@ -57,9 +58,10 @@ import com.nyx.core.database.entity.WidgetConfigEntity
     CountdownEntity::class,
     ExternalCalendarAccountEntity::class,
     ExternalCalendarEventEntity::class,
+    CalendarDedupOverrideEntity::class,
     WidgetConfigEntity::class
   ],
-  version = 1,
+  version = 2,
   exportSchema = false
 )
 @TypeConverters(NyxTypeConverters::class)

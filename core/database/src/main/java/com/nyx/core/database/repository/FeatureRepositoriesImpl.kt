@@ -9,8 +9,6 @@ import com.nyx.core.database.dao.WidgetConfigDao
 import com.nyx.core.database.entity.CountdownEntity
 import com.nyx.core.database.entity.CustomFilterEntity
 import com.nyx.core.database.entity.EisenhowerMatrixViewEntity
-import com.nyx.core.database.entity.ExternalCalendarAccountEntity
-import com.nyx.core.database.entity.ExternalCalendarEventEntity
 import com.nyx.core.database.entity.FocusSessionEntity
 import com.nyx.core.database.entity.HabitEntity
 import com.nyx.core.database.entity.HabitLogEntity
@@ -18,6 +16,9 @@ import com.nyx.core.database.entity.MatrixQuadrantConfigEntity
 import com.nyx.core.database.entity.SyncColumns
 import com.nyx.core.database.mapper.toDomain
 import com.nyx.core.database.mapper.toEntity
+import com.nyx.core.domain.engine.CalendarDeduplicationEngine
+import com.nyx.core.domain.model.CalendarDedupOverride
+import com.nyx.core.domain.model.CalendarDeduplicationResult
 import com.nyx.core.domain.model.CalendarViewMode
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.CustomFilter
@@ -37,6 +38,7 @@ import com.nyx.core.domain.repository.HabitRepository
 import com.nyx.core.domain.repository.WidgetConfigRepository
 import com.nyx.core.domain.repository.WidgetRefreshNotifier
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -270,29 +272,67 @@ class CalendarRepositoryImpl @Inject constructor(
   override fun observeExternalEvents(startMillis: Long, endMillis: Long): Flow<List<ExternalCalendarEvent>> =
     calendarDao.observeEventsInRange(startMillis, endMillis).map { list -> list.map { it.toDomain() } }
 
-  override suspend fun upsertAccount(account: ExternalCalendarAccount) {
-    calendarDao.upsertAccount(
-      ExternalCalendarAccountEntity(
-        id = account.id, providerType = account.providerType, displayName = account.displayName,
-        accountIdentifier = account.accountIdentifier, subscriptionUrl = account.subscriptionUrl,
-        colorHex = account.colorHex, isTwoWaySync = account.isTwoWaySync,
-        isEnabled = account.isEnabled, lastSyncedMillis = account.lastSyncedMillis
+  override fun observeMergedEvents(startMillis: Long, endMillis: Long): Flow<CalendarDeduplicationResult> =
+    combine(
+      calendarDao.observeEventsInRange(startMillis, endMillis),
+      calendarDao.observeAccounts(),
+      calendarDao.observeDedupOverrides()
+    ) { eventEntities, accountEntities, overrideEntities ->
+      val events = eventEntities.map { it.toDomain() }
+      val accountsById = accountEntities.associate { it.id to it.toDomain() }
+      val overrides = overrideEntities.map { it.eventKeyA to it.eventKeyB }.toSet()
+      CalendarDeduplicationEngine.deduplicate(
+        events = events,
+        accountsById = accountsById,
+        overrides = overrides
       )
-    )
+    }
+
+  override fun observeDedupOverrides(): Flow<List<CalendarDedupOverride>> =
+    calendarDao.observeDedupOverrides().map { list -> list.map { it.toDomain() } }
+
+  override suspend fun upsertAccount(account: ExternalCalendarAccount) {
+    calendarDao.upsertAccount(account.toEntity())
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun deleteAccount(accountId: String) {
+    calendarDao.deleteAccount(accountId)
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun setAccountEnabled(accountId: String, enabled: Boolean) {
+    calendarDao.setAccountEnabled(accountId, enabled)
     widgetRefreshNotifier.notifyDataChanged("CALENDAR")
   }
 
   override suspend fun upsertEvents(events: List<ExternalCalendarEvent>) {
-    calendarDao.upsertEvents(
-      events.map { e ->
-        ExternalCalendarEventEntity(
-          id = e.id, accountId = e.accountId, externalEventId = e.externalEventId,
-          title = e.title, description = e.description, location = e.location,
-          startMillis = e.startMillis, endMillis = e.endMillis, isAllDay = e.isAllDay,
-          colorHex = e.colorHex, isReadOnly = e.isReadOnly
-        )
-      }
-    )
+    calendarDao.upsertEvents(events.map { it.toEntity() })
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun replaceEventsForAccount(accountId: String, events: List<ExternalCalendarEvent>) {
+    calendarDao.replaceEventsForAccount(accountId, events.map { it.toEntity() })
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun deleteEvent(eventId: String) {
+    calendarDao.deleteEvent(eventId)
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun linkEventToTask(eventId: String, taskId: String) {
+    calendarDao.linkEventToTask(eventId, taskId)
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun addDedupOverride(override: CalendarDedupOverride) {
+    calendarDao.upsertDedupOverride(override.toEntity())
+    widgetRefreshNotifier.notifyDataChanged("CALENDAR")
+  }
+
+  override suspend fun removeDedupOverride(overrideId: String) {
+    calendarDao.deleteDedupOverride(overrideId)
     widgetRefreshNotifier.notifyDataChanged("CALENDAR")
   }
 

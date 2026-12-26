@@ -19,8 +19,12 @@ SKILLS: dict[str, NyxAiSkill] = {
         name="general_planning",
         description="Strategic coaching, prioritization, and Q&A.",
         rubric=(
-            "Inspect workspace context with tools (including list_countdowns and "
-            "list_user_memories) when helpful before answering. "
+            "Inspect workspace context with tools (including list_countdowns, "
+            "list_calendar_events, find_free_time_slots, get_calendar_conflicts_and_duplicates, "
+            "and list_user_memories) when helpful before answering. "
+            "Treat calendar events as first-class non-task commitments (never duplicate ordinary "
+            "meetings or appointments as tasks); use PROMOTE_EVENT_TO_TASK only for actionable "
+            "calendar items, and respect cancelled duplicates and conflicts. "
             "Recall and save durable user preferences, recurring goals, or workflow rules "
             "using save_user_memory. Stage a task proposal via stage_task_proposal only when "
             "the user asks for new tasks or a plan. Queue direct client controls via "
@@ -29,15 +33,19 @@ SKILLS: dict[str, NyxAiSkill] = {
     ),
     "daily_timeblock": NyxAiSkill(
         name="daily_timeblock",
-        description="Build a realistic, energy-aware daily schedule with Pomodoro budgets.",
+        description="Build a realistic, energy-aware daily schedule around calendar commitments.",
         rubric=(
-            "1. Call list_active_tasks and list_habits_and_focus to inspect current commitments "
-            "and recent focus capacity.\n"
-            "2. Select 1-3 highest-leverage tasks (HIGH priority) plus manageable medium/maintenance "
-            "items that fit realistic daily focus capacity.\n"
-            "3. Call stage_task_proposal with crisp tasks, Pomodoro estimates (25m each), and "
-            "notes suggesting time-of-day blocks.\n"
-            "4. Summarize trade-offs and what you intentionally deferred in your final reply."
+            "1. Call list_active_tasks, list_habits_and_focus, list_calendar_events, "
+            "find_free_time_slots, and get_calendar_conflicts_and_duplicates to inspect tasks, "
+            "deduplicated calendar commitments, conflicts, and open time windows.\n"
+            "2. Treat calendar events as fixed non-task commitments; flag any real conflicts and "
+            "ignore cancelled duplicate mirrors. Only suggest PROMOTE_EVENT_TO_TASK for "
+            "actionable calendar candidates (isActionableCandidate=true).\n"
+            "3. Select 1-3 highest-leverage tasks (HIGH priority) plus manageable medium/maintenance "
+            "items that fit realistic free windows returned by find_free_time_slots.\n"
+            "4. Call stage_task_proposal with crisp tasks, Pomodoro estimates (25m each), and "
+            "notes suggesting specific free windows, and/or queue TIME_BLOCK_TASK actions.\n"
+            "5. Summarize trade-offs, calendar conflicts, and what you intentionally deferred."
         ),
     ),
     "project_wbs": NyxAiSkill(
@@ -89,25 +97,31 @@ SKILLS: dict[str, NyxAiSkill] = {
     ),
     "focus_sprint": NyxAiSkill(
         name="focus_sprint",
-        description="Select the highest-leverage task and stage a ready-to-start focus sprint.",
+        description="Select the highest-leverage task and stage a focus sprint in a free window.",
         rubric=(
-            "1. Call list_active_tasks and list_habits_and_focus to pick the single best "
-            "next task based on priority, due date, and recent focus load.\n"
-            "2. Respect user preferences and live focus state if present.\n"
-            "3. Call queue_control_action with START_FOCUS including durationMinutes, "
-            "taskId/taskTitle, and optional soundscape.\n"
+            "1. Call list_active_tasks, list_habits_and_focus, and find_free_time_slots to pick "
+            "the single best next task based on priority, due date, recent focus load, and "
+            "available calendar-free time.\n"
+            "2. Never schedule a sprint over a busy, non-declined calendar commitment; respect "
+            "user preferences and live focus state if present.\n"
+            "3. Call queue_control_action with START_FOCUS including durationMinutes (fitted to "
+            "the open slot), taskId/taskTitle, and optional soundscape.\n"
             "4. Briefly explain why this task wins right now and what to defer until after the sprint."
         ),
     ),
     "weekly_review": NyxAiSkill(
         name="weekly_review",
-        description="Synthesize tasks, habits, focus minutes, and countdowns into next-week priorities.",
+        description="Synthesize tasks, calendar load, habits, focus minutes, and countdowns.",
         rubric=(
-            "1. Call list_active_tasks, list_habits_and_focus, list_countdowns, and "
+            "1. Call list_active_tasks, list_habits_and_focus, list_countdowns, "
+            "list_calendar_events, get_calendar_conflicts_and_duplicates, and "
             "list_user_memories to build a complete picture.\n"
-            "2. Summarize wins, bottlenecks, habit consistency, focus capacity, and upcoming "
+            "2. Treat calendar commitments as non-task load; note duplicates cancelled across "
+            "providers, flag unresolved conflicts, and surface actionable calendar items for "
+            "optional PROMOTE_EVENT_TO_TASK.\n"
+            "3. Summarize wins, bottlenecks, habit consistency, focus capacity, and upcoming "
             "countdown deadlines.\n"
-            "3. Stage next-week priorities via stage_task_proposal (and optional control actions "
+            "4. Stage next-week priorities via stage_task_proposal (and optional control actions "
             "via queue_control_action) for user review."
         ),
     ),

@@ -1,6 +1,7 @@
 package com.nyx.assistant
 
 import com.nyx.core.domain.engine.FilterEvaluator
+import com.nyx.core.domain.engine.FreeSlotCalculator
 import com.nyx.core.domain.model.ActionExecutionStatus
 import com.nyx.core.domain.model.AppThemeMode
 import com.nyx.core.domain.model.AssistantActionType
@@ -12,6 +13,9 @@ import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantRole
 import com.nyx.core.domain.model.AssistantSession
+import com.nyx.core.domain.model.CalendarProviderType
+import com.nyx.core.domain.model.CalendarResponseStatus
+import com.nyx.core.domain.model.MergedCalendarEvent
 import com.nyx.core.domain.model.ProposalStatus
 import com.nyx.core.domain.model.ProposedTaskDraft
 import com.nyx.core.domain.model.SmartListType
@@ -20,6 +24,7 @@ import com.nyx.core.domain.model.TaskItem
 import com.nyx.core.domain.model.TaskPriority
 import com.nyx.core.domain.model.TaskStatus
 import com.nyx.core.domain.repository.AiProductivityAssistant
+import com.nyx.core.domain.repository.CalendarRepository
 import com.nyx.core.domain.repository.CountdownRepository
 import com.nyx.core.domain.repository.FocusRepository
 import com.nyx.core.domain.repository.HabitRepository
@@ -51,6 +56,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -76,7 +82,8 @@ class NyxAiRepositoryImpl(
   private val nowMillis: () -> Long = System::currentTimeMillis,
   private val countdownRepository: CountdownRepository? = null,
   private val preferencesRepository: PreferencesRepository? = null,
-  private val focusTimerController: FocusTimerController? = null
+  private val focusTimerController: FocusTimerController? = null,
+  private val calendarRepository: CalendarRepository? = null
 ) : NyxAiRepository {
 
   @Inject
@@ -90,6 +97,7 @@ class NyxAiRepositoryImpl(
     countdownRepository: CountdownRepository,
     preferencesRepository: PreferencesRepository,
     focusTimerController: FocusTimerController,
+    calendarRepository: CalendarRepository,
     syncScheduler: SyncScheduler,
     localAssistant: AiProductivityAssistant
   ) : this(
@@ -104,7 +112,8 @@ class NyxAiRepositoryImpl(
     nowMillis = System::currentTimeMillis,
     countdownRepository = countdownRepository,
     preferencesRepository = preferencesRepository,
-    focusTimerController = focusTimerController
+    focusTimerController = focusTimerController,
+    calendarRepository = calendarRepository
   )
 
   private val mutex = Mutex()
@@ -686,6 +695,20 @@ class NyxAiRepositoryImpl(
       "/plan" -> buildPlanDayReply()
       "/audit" -> buildBacklogAuditReply()
       "/review" -> buildWeeklyReviewReply(sessionId, timestamp)
+      "/calendar", "/agenda" -> buildCalendarScheduleReply()
+      "/free" -> buildFreeSlotsReply()
+      "/conflicts" -> buildConflictsReply()
+      "/sync-calendars" -> OfflineReply(
+        text = "Ready to sync your connected Google & Outlook calendars and re-run deduplication.",
+        actions = listOf(
+          newControlAction(
+            type = AssistantActionType.SYNC_CALENDARS,
+            label = "Sync Google & Outlook calendars",
+            description = "Refresh events across connected accounts and merge duplicates."
+          )
+        ),
+        toolsUsed = listOf("queue_control_action")
+      )
       "/focus" -> {
         val tokens = arg.split(Regex("\\s+"), limit = 2).filter { it.isNotEmpty() }
         val maybeMinutes = tokens.firstOrNull()?.removeSuffix("m")?.removeSuffix("min")?.toIntOrNull()
@@ -1007,13 +1030,39 @@ class NyxAiRepositoryImpl(
 
     val reply = buildString {
       append(schedule.trimEnd())
+      calendarRepository?.let { calRepo ->
+        val dayStart = FilterEvaluator.startOfDay(now)
+        val dayEnd = FilterEvaluator.endOfDay(dayStart)
+        val dedup = calRepo.observeMergedEvents(dayStart, dayEnd).firstOrNull()
+        val events = dedup?.mergedEvents
+          ?.filter { it.primary.responseStatus != CalendarResponseStatus.DECLINED }
+          .orEmpty()
+        if (events.isNotEmpty() || (dedup?.suppressedCount ?: 0) > 0) {
+          val conflicts = FreeSlotCalculator.detectConflicts(events)
+          val freeSlots = FreeSlotCalculator.findFreeSlots(dayStart, events, todayTasks)
+          append("\n\n**Calendar commitments today (${events.size})**")
+          if ((dedup?.suppressedCount ?: 0) > 0) {
+            append(" — ${dedup?.suppressedCount} duplicate(s) merged")
+          }
+          events.take(6).forEach { merged ->
+            append("\n• ${formatEventLine(merged)}")
+          }
+          if (conflicts.isNotEmpty()) {
+            append("\n\n⚠️ **${conflicts.size} schedule overlap(s)** detected today — run `/conflicts` for details.")
+          }
+          if (freeSlots.isNotEmpty()) {
+            append("\n\n**Open focus windows:** ")
+            append(freeSlots.take(3).joinToString(", ") { "${formatLocalTime(it.startMillis)}–${formatLocalTime(it.endMillis)} (${it.durationMinutes}m)" })
+          }
+        }
+      }
       append("\n\n")
       append("Tip: Sign in to Nyx Cloud for live Nyx AI planning with memory and tools.")
     }
     return OfflineReply(
       text = reply,
       actions = actions,
-      toolsUsed = listOf("list_active_tasks", "list_habits", "focus_summary", "queue_control_action")
+      toolsUsed = listOf("list_active_tasks", "list_habits", "list_calendar_events", "focus_summary", "queue_control_action")
     )
   }
 
@@ -1208,10 +1257,29 @@ class NyxAiRepositoryImpl(
         "No active tasks queued — start an open **${requestedMinutes}-minute** focus sprint below."
       }
     }
+    val calendarNote = calendarRepository?.let { calRepo ->
+      val dayStart = FilterEvaluator.startOfDay(now)
+      val dayEnd = FilterEvaluator.endOfDay(dayStart)
+      val events = calRepo.observeMergedEvents(dayStart, dayEnd).firstOrNull()?.mergedEvents
+        ?.filter { it.primary.responseStatus != CalendarResponseStatus.DECLINED }
+        .orEmpty()
+      val freeSlots = FreeSlotCalculator.findFreeSlots(dayStart, events, activeTasks)
+      val upcomingSlot = freeSlots.firstOrNull { it.endMillis > now && it.durationMinutes >= requestedMinutes }
+        ?: freeSlots.firstOrNull()
+      val conflicts = FreeSlotCalculator.detectConflicts(events)
+      buildString {
+        if (upcomingSlot != null) {
+          append("\n\nOpen window: **${formatLocalTime(upcomingSlot.startMillis)}–${formatLocalTime(upcomingSlot.endMillis)}** (${upcomingSlot.durationMinutes}m free).")
+        }
+        if (conflicts.isNotEmpty()) {
+          append(" Note: ${conflicts.size} calendar overlap(s) today.")
+        }
+      }.takeIf { it.isNotBlank() }
+    }.orEmpty()
     return OfflineReply(
-      text = text,
+      text = text + calendarNote,
       actions = actions,
-      toolsUsed = listOf("list_active_tasks", "live_focus", "queue_control_action")
+      toolsUsed = listOf("list_active_tasks", "list_calendar_events", "live_focus", "queue_control_action")
     )
   }
 
@@ -1308,6 +1376,33 @@ class NyxAiRepositoryImpl(
         buildHabitCoachReply()
       lower.contains("plan my day") || lower.contains("plan today") || lower.contains("what should i do") ->
         buildPlanDayReply()
+      lower.contains("when am i free") || lower.contains("free time") || lower.contains("free slot") ||
+        lower.contains("open window") || lower.contains("open slot") ->
+        buildFreeSlotsReply()
+      lower.contains("conflict") || lower.contains("double booked") || lower.contains("double-booked") ||
+        lower.contains("overlap") || lower.contains("duplicate") ->
+        buildConflictsReply()
+      lower.contains("sync google") || lower.contains("sync outlook") ||
+        lower.contains("sync calendar") || lower.contains("sync my calendar") -> OfflineReply(
+        text = "Ready to sync your connected Google & Outlook calendars and merge duplicates.",
+        actions = listOf(
+          newControlAction(
+            type = AssistantActionType.SYNC_CALENDARS,
+            label = "Sync Google & Outlook calendars",
+            description = "Refresh events across connected accounts."
+          )
+        ),
+        toolsUsed = listOf("queue_control_action")
+      )
+      (lower.contains("promote") || lower.contains("convert")) && lower.contains("event") ->
+        buildPromoteEventIntentReply(content)
+      (lower.contains("add event") || lower.contains("schedule meeting") ||
+        lower.contains("schedule event") || lower.contains("create calendar event") ||
+        lower.contains("add meeting") || lower.contains("new meeting")) ->
+        buildCreateEventIntentReply(content)
+      lower.contains("my calendar") || lower.contains("my schedule") || lower.contains("meetings today") ||
+        lower.contains("events today") || lower.contains("agenda") || lower.contains("calendar today") ->
+        buildCalendarScheduleReply()
       lower.contains("dark mode") -> OfflineReply(
         text = "Ready to switch Nyx to Dark mode.",
         actions = listOf(
@@ -1357,10 +1452,265 @@ class NyxAiRepositoryImpl(
       else -> OfflineReply(
         text = "I'm running in offline mode with live access to your local workspace. " +
           "Try skills like **Plan Day**, **Backlog Audit**, **Habit Coach**, **Focus Sprint**, or **Weekly Review** — " +
-          "or type slash commands like `/focus 25`, `/habit Read`, `/checkin`, `/countdown`, `/complete`, `/audit`, `/review`, `/theme dark`, or `/open matrix`."
+          "or type slash commands like `/calendar`, `/free`, `/conflicts`, `/sync-calendars`, `/focus 25`, `/habit Read`, `/checkin`, `/countdown`, `/complete`, `/audit`, `/review`, `/theme dark`, or `/open matrix`."
       )
     }
   }
+
+  private suspend fun buildCalendarScheduleReply(): OfflineReply {
+    val repo = calendarRepository ?: return OfflineReply(
+      text = "Calendar access isn't connected in this session yet. Tap below to open Calendar.",
+      actions = listOf(
+        newControlAction(
+          type = AssistantActionType.NAVIGATE,
+          label = "Open Calendar",
+          payload = mapOf("destination" to "calendar")
+        )
+      )
+    )
+    val now = nowMillis()
+    val todayStart = FilterEvaluator.startOfDay(now)
+    val todayEnd = FilterEvaluator.endOfDay(todayStart)
+    val tomorrowStart = todayStart + DAY_MILLIS
+    val tomorrowEnd = FilterEvaluator.endOfDay(tomorrowStart)
+
+    val dedup = repo.observeMergedEvents(todayStart, tomorrowEnd).firstOrNull()
+    val allEvents = dedup?.mergedEvents
+      ?.filter { it.primary.responseStatus != CalendarResponseStatus.DECLINED }
+      .orEmpty()
+    val todayEvents = allEvents.filter { it.primary.startMillis <= todayEnd && it.primary.endMillis >= todayStart }
+    val tomorrowEvents = allEvents.filter { it.primary.startMillis <= tomorrowEnd && it.primary.endMillis >= tomorrowStart }
+
+    val tasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val todayTasks = tasks.filter { (it.startMillis ?: it.dueMillis) in todayStart..todayEnd }
+    val tomorrowTasks = tasks.filter { (it.startMillis ?: it.dueMillis) in tomorrowStart..tomorrowEnd }
+
+    val suppressed = dedup?.suppressedCount ?: 0
+    val text = buildString {
+      append("**Unified Calendar (Google & Outlook)**")
+      if (suppressed > 0) append(" • $suppressed duplicate(s) merged")
+      append("\n\n**Today** (${todayEvents.size} event(s), ${todayTasks.size} task(s))")
+      if (todayEvents.isEmpty() && todayTasks.isEmpty()) {
+        append("\n• Completely open today.")
+      } else {
+        todayEvents.forEach { append("\n• [Event] ${formatEventLine(it)}") }
+        todayTasks.forEach { append("\n• [Task] ${it.title}") }
+      }
+      append("\n\n**Tomorrow** (${tomorrowEvents.size} event(s), ${tomorrowTasks.size} task(s))")
+      if (tomorrowEvents.isEmpty() && tomorrowTasks.isEmpty()) {
+        append("\n• Open tomorrow.")
+      } else {
+        tomorrowEvents.take(6).forEach { append("\n• [Event] ${formatEventLine(it)}") }
+        tomorrowTasks.take(6).forEach { append("\n• [Task] ${it.title}") }
+      }
+    }
+
+    val actions = mutableListOf<AssistantControlAction>()
+    todayEvents.firstOrNull { it.primary.isActionableCandidate && it.primary.linkedTaskId == null }?.let { evt ->
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.PROMOTE_EVENT_TO_TASK,
+          label = "Promote to task: ${evt.primary.title.take(24)}",
+          description = "Creates a linked task from this actionable calendar event.",
+          payload = mapOf("eventId" to evt.primary.id, "title" to evt.primary.title)
+        )
+      )
+    }
+    actions.add(
+      newControlAction(
+        type = AssistantActionType.SYNC_CALENDARS,
+        label = "Sync calendars",
+        description = "Refresh Google & Outlook events and re-run deduplication."
+      )
+    )
+    return OfflineReply(
+      text = text,
+      actions = actions,
+      toolsUsed = listOf("list_calendar_events", "list_active_tasks", "queue_control_action")
+    )
+  }
+
+  private suspend fun buildFreeSlotsReply(): OfflineReply {
+    val repo = calendarRepository ?: return OfflineReply(
+      text = "Calendar access isn't available right now to calculate free windows."
+    )
+    val now = nowMillis()
+    val dayStart = FilterEvaluator.startOfDay(now)
+    val dayEnd = FilterEvaluator.endOfDay(dayStart)
+    val events = repo.observeMergedEvents(dayStart, dayEnd).firstOrNull()?.mergedEvents
+      ?.filter { it.primary.responseStatus != CalendarResponseStatus.DECLINED }
+      .orEmpty()
+    val tasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val freeSlots = FreeSlotCalculator.findFreeSlots(dayStart, events, tasks)
+    val totalFreeMinutes = freeSlots.sumOf { it.durationMinutes }
+
+    val text = if (freeSlots.isEmpty()) {
+      "No open focus windows (30m+) remain between 08:00 and 20:00 today."
+    } else {
+      buildString {
+        append("**Free Time Today** (${totalFreeMinutes}m total across ${freeSlots.size} window(s))")
+        freeSlots.forEach { slot ->
+          append("\n• ${formatLocalTime(slot.startMillis)}–${formatLocalTime(slot.endMillis)} (${slot.durationMinutes}m)")
+        }
+      }
+    }
+
+    val actions = mutableListOf<AssistantControlAction>()
+    val topTask = pickTopPriorityTask(tasks)
+    val bestSlot = freeSlots.maxByOrNull { it.durationMinutes }
+    if (topTask != null && bestSlot != null) {
+      val dur = minOf(60, bestSlot.durationMinutes).coerceAtLeast(30)
+      actions.add(
+        newControlAction(
+          type = AssistantActionType.TIME_BLOCK_TASK,
+          label = "Block ${dur}m for: ${topTask.title.take(22)}",
+          description = "${formatLocalTime(bestSlot.startMillis)}–${formatLocalTime(bestSlot.startMillis + dur * 60_000L)}",
+          payload = mapOf(
+            "taskId" to topTask.id,
+            "title" to topTask.title,
+            "startMillis" to bestSlot.startMillis.toString(),
+            "durationMinutes" to dur.toString()
+          )
+        )
+      )
+    }
+    return OfflineReply(
+      text = text,
+      actions = actions,
+      toolsUsed = listOf("list_calendar_events", "list_active_tasks", "find_free_slots", "queue_control_action")
+    )
+  }
+
+  private suspend fun buildConflictsReply(): OfflineReply {
+    val repo = calendarRepository ?: return OfflineReply(
+      text = "Calendar access isn't available right now to inspect conflicts."
+    )
+    val now = nowMillis()
+    val dayStart = FilterEvaluator.startOfDay(now)
+    val dayEnd = FilterEvaluator.endOfDay(dayStart)
+    val dedup = repo.observeMergedEvents(dayStart, dayEnd).firstOrNull()
+    val events = dedup?.mergedEvents
+      ?.filter { it.primary.responseStatus != CalendarResponseStatus.DECLINED }
+      .orEmpty()
+    val conflicts = FreeSlotCalculator.detectConflicts(events)
+    val dupGroups = dedup?.duplicateGroups.orEmpty()
+
+    val text = buildString {
+      append("**Schedule Conflicts & Deduplication**")
+      if (conflicts.isEmpty()) {
+        append("\n\nNo overlapping busy conflicts today.")
+      } else {
+        append("\n\n**${conflicts.size} overlapping conflict(s) today:**")
+        conflicts.forEach { c ->
+          append(
+            "\n• ${c.eventA.primary.title} ↔ ${c.eventB.primary.title} " +
+              "(${formatLocalTime(c.overlapStartMillis)}–${formatLocalTime(c.overlapEndMillis)})"
+          )
+        }
+      }
+      if (dupGroups.isEmpty()) {
+        append("\n\nNo duplicate events merged across calendars today.")
+      } else {
+        append("\n\n**${dedup?.suppressedCount ?: dupGroups.size} merged duplicate(s):**")
+        dupGroups.forEach { g ->
+          val reason = g.matchReason?.displayName ?: "Matched"
+          append("\n• Kept \"${g.primary.title}\" (${g.duplicates.size} merged — $reason)")
+        }
+      }
+    }
+
+    return OfflineReply(
+      text = text,
+      actions = listOf(
+        newControlAction(
+          type = AssistantActionType.NAVIGATE,
+          label = "Review in Calendar",
+          description = "Open Calendar to inspect conflicts or keep duplicates separate.",
+          payload = mapOf("destination" to "calendar")
+        )
+      ),
+      toolsUsed = listOf("list_calendar_events", "detect_conflicts")
+    )
+  }
+
+  private suspend fun buildPromoteEventIntentReply(content: String): OfflineReply {
+    val repo = calendarRepository ?: return OfflineReply(
+      text = "Calendar access isn't available to promote events right now."
+    )
+    val now = nowMillis()
+    val events = repo.observeExternalEvents(FilterEvaluator.startOfDay(now), FilterEvaluator.endOfDay(now) + 7 * DAY_MILLIS)
+      .firstOrNull().orEmpty()
+    val candidate = events.firstOrNull { evt ->
+      content.contains(evt.title, ignoreCase = true)
+    } ?: events.firstOrNull { it.isActionableCandidate && it.linkedTaskId == null }
+      ?: events.firstOrNull { it.linkedTaskId == null }
+
+    if (candidate == null) {
+      return OfflineReply(
+        text = "I couldn't find an unlinked upcoming calendar event to promote to a task.",
+        toolsUsed = listOf("list_calendar_events")
+      )
+    }
+    return OfflineReply(
+      text = "Ready to promote \"${candidate.title}\" to an active Nyx task (linked back to the event).",
+      actions = listOf(
+        newControlAction(
+          type = AssistantActionType.PROMOTE_EVENT_TO_TASK,
+          label = "Promote: ${candidate.title.take(26)}",
+          description = "Creates a linked task with event time, location, and link.",
+          payload = mapOf("eventId" to candidate.id, "title" to candidate.title)
+        )
+      ),
+      toolsUsed = listOf("list_calendar_events", "queue_control_action")
+    )
+  }
+
+  private fun buildCreateEventIntentReply(content: String): OfflineReply {
+    val cleanedTitle = content
+      .replace(Regex("^(?:please\\s+)?(?:add|schedule|create)\\s+(?:a\\s+)?(?:calendar\\s+)?(?:event|meeting)\\s*(?:for|called|named|:)?\\s*", RegexOption.IGNORE_CASE), "")
+      .trim()
+      .ifBlank { "New event" }
+    return OfflineReply(
+      text = "Staged a calendar event \"$cleanedTitle\" (10:00, 60m). Tap below to add it to your calendar.",
+      actions = listOf(
+        newControlAction(
+          type = AssistantActionType.CREATE_CALENDAR_EVENT,
+          label = "Add event: ${cleanedTitle.take(26)}",
+          description = "Adds a non-task event to your Nyx Events calendar.",
+          payload = mapOf(
+            "title" to cleanedTitle,
+            "startHour" to "10",
+            "durationMinutes" to "60"
+          )
+        )
+      ),
+      toolsUsed = listOf("queue_control_action")
+    )
+  }
+
+  private fun formatEventLine(merged: MergedCalendarEvent): String {
+    val ev = merged.primary
+    val timeText = if (ev.isAllDay) "All day" else "${formatLocalTime(ev.startMillis)}–${formatLocalTime(ev.endMillis)}"
+    val providers = merged.sources
+      .map { shortProviderLabel(it.providerType) }
+      .distinct()
+      .joinToString("+")
+    val sourceSuffix = if (providers.isNotBlank()) " [$providers]" else ""
+    return "$timeText — ${ev.title} (${ev.category.displayName})$sourceSuffix"
+  }
+
+  private fun shortProviderLabel(provider: CalendarProviderType): String = when (provider) {
+    CalendarProviderType.GOOGLE_CALENDAR -> "Google"
+    CalendarProviderType.OUTLOOK -> "Outlook"
+    CalendarProviderType.ICAL_SUBSCRIPTION -> "ICS"
+    CalendarProviderType.CALDAV -> "CalDAV"
+    CalendarProviderType.LOCAL_ANDROID_PROVIDER -> "Device"
+  }
+
+  private fun formatLocalTime(millis: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
 
   private fun navReply(destination: String, label: String): OfflineReply = OfflineReply(
     text = "Tap below to open $label.",
@@ -1395,6 +1745,98 @@ class NyxAiRepositoryImpl(
     payload = payload,
     requiresConfirmation = requiresConfirmation || type in DESTRUCTIVE_ACTION_TYPES
   )
+
+  data class CalendarWorkspaceContextBundle(
+    val calendarEvents: List<JsonObject>,
+    val calendarAccounts: List<JsonObject>,
+    val calendarSummary: JsonObject
+  )
+
+  /**
+   * Builds deduplicated calendar context (-2d to +14d, up to 50 events), connected accounts,
+   * and today's conflict/free-slot summary ready to wire into [WorkspaceContextSnapshotDto].
+   */
+  suspend fun buildCalendarWorkspaceContext(now: Long = nowMillis()): CalendarWorkspaceContextBundle {
+    val repo = calendarRepository ?: return CalendarWorkspaceContextBundle(
+      calendarEvents = emptyList(),
+      calendarAccounts = emptyList(),
+      calendarSummary = buildJsonObject {
+        put("totalRawEvents", 0)
+        put("deduplicatedEvents", 0)
+        put("duplicatesCancelled", 0)
+        put("conflictsToday", 0)
+        put("freeMinutesToday", 0)
+      }
+    )
+
+    val windowStart = FilterEvaluator.startOfDay(now) - 2 * DAY_MILLIS
+    val windowEnd = FilterEvaluator.endOfDay(now) + 14 * DAY_MILLIS
+    val dedup = repo.observeMergedEvents(windowStart, windowEnd).firstOrNull()
+    val mergedEvents = dedup?.mergedEvents
+      ?.filter { it.primary.responseStatus != CalendarResponseStatus.DECLINED }
+      .orEmpty()
+    val limitedEvents = mergedEvents.take(MAX_CONTEXT_CALENDAR_EVENTS)
+
+    val accounts = repo.observeExternalAccounts().firstOrNull().orEmpty()
+    val eventObjects = limitedEvents.map { merged ->
+      val ev = merged.primary
+      buildJsonObject {
+        put("id", ev.id)
+        put("title", ev.title)
+        put("startMillis", ev.startMillis)
+        put("endMillis", ev.endMillis)
+        put("startDateIso", formatUtcDate(ev.startMillis))
+        put("isAllDay", ev.isAllDay)
+        put("category", ev.category.name)
+        put("availability", ev.availability.name)
+        put("responseStatus", ev.responseStatus.name)
+        if (merged.effectiveLocation.isNotBlank()) put("location", merged.effectiveLocation)
+        merged.effectiveConferenceUrl?.let { put("conferenceUrl", it) }
+        ev.linkedTaskId?.let { put("linkedTaskId", it) }
+        if (merged.sources.isNotEmpty()) {
+          put("sources", buildJsonArray { merged.sources.forEach { add(shortProviderLabel(it.providerType)) } })
+        }
+        if (merged.duplicates.isNotEmpty()) {
+          put("mergedDuplicateCount", merged.duplicates.size)
+        }
+      }
+    }
+
+    val accountObjects = accounts.map { acc ->
+      buildJsonObject {
+        put("id", acc.id)
+        put("providerType", acc.providerType.name)
+        put("displayName", acc.displayName)
+        acc.accountEmail?.let { put("accountEmail", it) }
+        put("isEnabled", acc.isEnabled)
+        acc.lastSyncedMillis?.let { put("lastSyncedMillis", it) }
+      }
+    }
+
+    val todayStart = FilterEvaluator.startOfDay(now)
+    val todayEnd = FilterEvaluator.endOfDay(todayStart)
+    val todayEvents = mergedEvents.filter { it.primary.startMillis <= todayEnd && it.primary.endMillis >= todayStart }
+    val activeTasks = taskRepository.observeSmartList(SmartListType.ALL, now)
+      .firstOrNull().orEmpty().filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+    val conflictsToday = FreeSlotCalculator.detectConflicts(todayEvents).size
+    val freeMinutesToday = FreeSlotCalculator.findFreeSlots(todayStart, todayEvents, activeTasks)
+      .sumOf { it.durationMinutes }
+    val totalSuppressed = dedup?.suppressedCount ?: 0
+
+    val summary = buildJsonObject {
+      put("totalRawEvents", mergedEvents.size + totalSuppressed)
+      put("deduplicatedEvents", mergedEvents.size)
+      put("duplicatesCancelled", totalSuppressed)
+      put("conflictsToday", conflictsToday)
+      put("freeMinutesToday", freeMinutesToday)
+    }
+
+    return CalendarWorkspaceContextBundle(
+      calendarEvents = eventObjects,
+      calendarAccounts = accountObjects,
+      calendarSummary = summary
+    )
+  }
 
   private suspend fun buildWorkspaceContext(): WorkspaceContextSnapshotDto {
     val now = nowMillis()
@@ -1486,6 +1928,7 @@ class NyxAiRepositoryImpl(
       }
     }
 
+    val calendarCtx = buildCalendarWorkspaceContext(now)
     return WorkspaceContextSnapshotDto(
       activeTasks = activeTasks,
       lists = lists,
@@ -1493,7 +1936,10 @@ class NyxAiRepositoryImpl(
       recentFocusMinutes = focusMinutes,
       countdowns = countdowns,
       liveFocus = liveFocus,
-      preferences = preferences
+      preferences = preferences,
+      calendarEvents = calendarCtx.calendarEvents,
+      calendarAccounts = calendarCtx.calendarAccounts,
+      calendarSummary = calendarCtx.calendarSummary
     )
   }
 
@@ -1539,6 +1985,7 @@ class NyxAiRepositoryImpl(
     const val DEFAULT_SESSION_TITLE = "New planning session"
     const val MAX_CONTEXT_TASKS = 30
     const val MAX_CONTEXT_COUNTDOWNS = 20
+    const val MAX_CONTEXT_CALENDAR_EVENTS = 50
     const val DAY_MILLIS = 86_400_000L
 
     private val DESTRUCTIVE_ACTION_TYPES = setOf(

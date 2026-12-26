@@ -1,5 +1,6 @@
 package com.nyx.core.database.mapper
 
+import com.nyx.core.database.entity.CalendarDedupOverrideEntity
 import com.nyx.core.database.entity.ChecklistItemEntity
 import com.nyx.core.database.entity.CountdownEntity
 import com.nyx.core.database.entity.CustomFilterEntity
@@ -22,6 +23,7 @@ import com.nyx.core.database.entity.TaskSectionEntity
 import com.nyx.core.database.entity.TaskTemplateEntity
 import com.nyx.core.database.entity.TaskWithRelations
 import com.nyx.core.database.entity.WidgetConfigEntity
+import com.nyx.core.domain.model.CalendarDedupOverride
 import com.nyx.core.domain.model.ChecklistItem
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.CustomFilter
@@ -210,16 +212,101 @@ fun CountdownEntity.toDomain() = CountdownItem(
 )
 
 fun ExternalCalendarAccountEntity.toDomain() = ExternalCalendarAccount(
-  id = id, providerType = providerType, displayName = displayName,
-  accountIdentifier = accountIdentifier, subscriptionUrl = subscriptionUrl,
-  colorHex = colorHex, isTwoWaySync = isTwoWaySync, isEnabled = isEnabled,
-  lastSyncedMillis = lastSyncedMillis
+  id = id,
+  providerType = providerType,
+  displayName = displayName,
+  accountIdentifier = accountIdentifier,
+  subscriptionUrl = subscriptionUrl,
+  colorHex = colorHex,
+  isTwoWaySync = isTwoWaySync,
+  isEnabled = isEnabled,
+  lastSyncedMillis = lastSyncedMillis,
+  externalCalendarId = externalCalendarId,
+  accountEmail = accountEmail,
+  isPrimary = isPrimary,
+  syncStatusMessage = syncStatusMessage
+)
+
+fun ExternalCalendarAccount.toEntity() = ExternalCalendarAccountEntity(
+  id = id,
+  providerType = providerType,
+  displayName = displayName,
+  accountIdentifier = accountIdentifier,
+  subscriptionUrl = subscriptionUrl,
+  colorHex = colorHex,
+  isTwoWaySync = isTwoWaySync,
+  isEnabled = isEnabled,
+  lastSyncedMillis = lastSyncedMillis,
+  externalCalendarId = externalCalendarId,
+  accountEmail = accountEmail,
+  isPrimary = isPrimary,
+  syncStatusMessage = syncStatusMessage
 )
 
 fun ExternalCalendarEventEntity.toDomain() = ExternalCalendarEvent(
-  id = id, accountId = accountId, externalEventId = externalEventId, title = title,
-  description = description, location = location, startMillis = startMillis,
-  endMillis = endMillis, isAllDay = isAllDay, colorHex = colorHex, isReadOnly = isReadOnly
+  id = id,
+  accountId = accountId,
+  externalEventId = externalEventId,
+  title = title,
+  description = description,
+  location = location,
+  startMillis = startMillis,
+  endMillis = endMillis,
+  isAllDay = isAllDay,
+  colorHex = colorHex,
+  isReadOnly = isReadOnly,
+  iCalUid = iCalUid,
+  organizerEmail = organizerEmail,
+  attendeeCount = attendeeCount,
+  conferenceUrl = conferenceUrl,
+  category = category,
+  responseStatus = responseStatus,
+  availability = availability,
+  isActionableCandidate = isActionableCandidate,
+  linkedTaskId = linkedTaskId,
+  dedupGroupId = dedupGroupId,
+  isDuplicateSuppressed = isDuplicateSuppressed,
+  updatedAtMillis = updatedAtMillis
+)
+
+fun ExternalCalendarEvent.toEntity() = ExternalCalendarEventEntity(
+  id = id,
+  accountId = accountId,
+  externalEventId = externalEventId,
+  title = title,
+  description = description,
+  location = location,
+  startMillis = startMillis,
+  endMillis = endMillis,
+  isAllDay = isAllDay,
+  colorHex = colorHex,
+  isReadOnly = isReadOnly,
+  iCalUid = iCalUid,
+  organizerEmail = organizerEmail,
+  attendeeCount = attendeeCount,
+  conferenceUrl = conferenceUrl,
+  category = category,
+  responseStatus = responseStatus,
+  availability = availability,
+  isActionableCandidate = isActionableCandidate,
+  linkedTaskId = linkedTaskId,
+  dedupGroupId = dedupGroupId,
+  isDuplicateSuppressed = isDuplicateSuppressed,
+  updatedAtMillis = updatedAtMillis
+)
+
+fun CalendarDedupOverrideEntity.toDomain() = CalendarDedupOverride(
+  id = id,
+  eventKeyA = eventKeyA,
+  eventKeyB = eventKeyB,
+  createdAtMillis = createdAtMillis
+)
+
+fun CalendarDedupOverride.toEntity() = CalendarDedupOverrideEntity(
+  id = id,
+  eventKeyA = eventKeyA,
+  eventKeyB = eventKeyB,
+  createdAtMillis = createdAtMillis
 )
 
 fun WidgetConfigEntity.toDomain() = WidgetConfig(

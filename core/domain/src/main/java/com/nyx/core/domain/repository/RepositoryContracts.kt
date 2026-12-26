@@ -6,6 +6,8 @@ import com.nyx.core.domain.model.AssistantMemoryItem
 import com.nyx.core.domain.model.AssistantMode
 import com.nyx.core.domain.model.AssistantProposal
 import com.nyx.core.domain.model.AssistantSession
+import com.nyx.core.domain.model.CalendarDedupOverride
+import com.nyx.core.domain.model.CalendarDeduplicationResult
 import com.nyx.core.domain.model.CalendarViewMode
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.CustomFilter
@@ -85,8 +87,17 @@ interface CountdownRepository {
 interface CalendarRepository {
   fun observeExternalAccounts(): Flow<List<ExternalCalendarAccount>>
   fun observeExternalEvents(startMillis: Long, endMillis: Long): Flow<List<ExternalCalendarEvent>>
+  fun observeMergedEvents(startMillis: Long, endMillis: Long): Flow<CalendarDeduplicationResult>
+  fun observeDedupOverrides(): Flow<List<CalendarDedupOverride>>
   suspend fun upsertAccount(account: ExternalCalendarAccount)
+  suspend fun deleteAccount(accountId: String)
+  suspend fun setAccountEnabled(accountId: String, enabled: Boolean)
   suspend fun upsertEvents(events: List<ExternalCalendarEvent>)
+  suspend fun replaceEventsForAccount(accountId: String, events: List<ExternalCalendarEvent>)
+  suspend fun deleteEvent(eventId: String)
+  suspend fun linkEventToTask(eventId: String, taskId: String)
+  suspend fun addDedupOverride(override: CalendarDedupOverride)
+  suspend fun removeDedupOverride(overrideId: String)
   suspend fun syncExternalCalendars(viewMode: CalendarViewMode)
 }
 

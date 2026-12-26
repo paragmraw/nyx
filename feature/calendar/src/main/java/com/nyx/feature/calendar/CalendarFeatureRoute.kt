@@ -1,9 +1,7 @@
 package com.nyx.feature.calendar
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.provider.CalendarContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,9 +15,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -35,10 +32,15 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DragIndicator
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,9 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.components.PriorityBadge
@@ -76,34 +77,27 @@ import com.nyx.core.designsystem.theme.NyxMonoFont
 import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.designsystem.theme.pillShape
 import com.nyx.core.domain.engine.FilterEvaluator
-import com.nyx.core.domain.model.CalendarProviderType
 import com.nyx.core.domain.model.CalendarViewMode
-import com.nyx.core.domain.model.CountdownItem
-import com.nyx.core.domain.model.ExternalCalendarAccount
-import com.nyx.core.domain.model.ExternalCalendarEvent
 import com.nyx.core.domain.model.Habit
-import com.nyx.core.domain.model.SmartListType
+import com.nyx.core.domain.model.MergedCalendarEvent
 import com.nyx.core.domain.model.TaskItem
-import com.nyx.core.domain.repository.CalendarRepository
-import com.nyx.core.domain.repository.CountdownRepository
-import com.nyx.core.domain.repository.HabitRepository
-import com.nyx.core.domain.repository.TaskRepository
-import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
-import javax.inject.Inject
 
+private sealed interface AgendaEntry {
+  val sortMillis: Long
+  val key: String
+
+  data class TaskEntry(val task: TaskItem, override val sortMillis: Long) : AgendaEntry {
+    override val key: String = "task_${task.id}"
+  }
+
+  data class EventEntry(val merged: MergedCalendarEvent, override val sortMillis: Long) : AgendaEntry {
+    override val key: String = "event_${merged.primary.id}"
+  }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -113,11 +107,25 @@ fun CalendarFeatureRoute(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+
   var showArrangeDrawer by remember { mutableStateOf(false) }
+  var showSourcesSheet by remember { mutableStateOf(false) }
+  var showAddIcsDialog by remember { mutableStateOf(false) }
+  var showDedupSheet by remember { mutableStateOf(false) }
+  var showCreateEventDialog by remember { mutableStateOf(false) }
+  var selectedEvent by remember { mutableStateOf<MergedCalendarEvent?>(null) }
   var taskToTimeBlock by remember { mutableStateOf<TaskItem?>(null) }
 
   val calendarPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) viewModel.syncFromAndroidCalendarProvider(context)
+  }
+
+  fun requestSync() {
+    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+      viewModel.syncFromAndroidCalendarProvider(context)
+    } else {
+      calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+    }
   }
 
   val headerFmt = remember { SimpleDateFormat("MMMM yyyy", Locale.getDefault()) }
@@ -130,11 +138,18 @@ fun CalendarFeatureRoute(
     val d = t.startMillis ?: t.dueMillis
     d != null && d in selectedDayStart..selectedDayEnd
   }
-  val dayEvents = state.externalEvents.filter { it.startMillis <= selectedDayEnd && it.endMillis >= selectedDayStart }
+  val dayEvents = state.mergedEvents.filter {
+    it.primary.startMillis <= selectedDayEnd && it.primary.endMillis >= selectedDayStart
+  }
+  val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
+
+  // Keep open detail sheet in sync when linkedTaskId or dedup changes
+  val activeSelectedEvent = selectedEvent?.let { current ->
+    state.mergedEvents.firstOrNull { it.primary.id == current.primary.id } ?: current
+  }
 
   Column(modifier = modifier.fillMaxSize()) {
-    // FlowRow rather than a horizontal scroller so all six modes stay readable instead of the
-    // last one being clipped mid-word.
+    // View mode selector
     FlowRow(
       modifier = Modifier
         .fillMaxWidth()
@@ -152,11 +167,11 @@ fun CalendarFeatureRoute(
       }
     }
 
-    // Period Navigator + Arrange Tasks + Sync Device Calendar
+    // Period navigator row
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 4.dp),
+        .padding(horizontal = 12.dp, vertical = 2.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -173,63 +188,128 @@ fun CalendarFeatureRoute(
           Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next")
         }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AssistChip(
-          onClick = { showArrangeDrawer = true },
-          label = { Text("Arrange (${state.unscheduledTasks.size})") },
-          leadingIcon = { Icon(Icons.Outlined.DragIndicator, null, Modifier.size(16.dp)) },
-          modifier = Modifier.testTag("calendar_arrange_button")
-        )
+      Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(
-          onClick = {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
-              viewModel.syncFromAndroidCalendarProvider(context)
-            } else {
-              calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
-            }
-          },
+          onClick = { showCreateEventDialog = true },
+          modifier = Modifier.testTag("calendar_add_event_button")
+        ) {
+          Icon(Icons.Rounded.Add, contentDescription = "Add event")
+        }
+        IconButton(
+          onClick = { requestSync() },
+          enabled = !state.isSyncing,
           modifier = Modifier.testTag("calendar_sync_button")
         ) {
-          Icon(Icons.Outlined.Sync, contentDescription = "Sync device calendar")
+          if (state.isSyncing) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+          } else {
+            Icon(Icons.Outlined.Sync, contentDescription = "Sync device calendar")
+          }
         }
       }
     }
 
-    state.syncBanner?.let { banner ->
-      Text(
-        text = banner,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+    // Compact, non-overlapping action bar
+    FlowRow(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 2.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      AssistChip(
+        onClick = { showSourcesSheet = true },
+        label = { Text("Sources (${state.accounts.size})") },
+        leadingIcon = { Icon(Icons.Outlined.Event, null, Modifier.size(16.dp)) },
+        modifier = Modifier.testTag("calendar_sources_button")
+      )
+      if (state.duplicatesCancelledCount > 0) {
+        AssistChip(
+          onClick = { showDedupSheet = true },
+          label = { Text("${state.duplicatesCancelledCount} merged") },
+          leadingIcon = { Icon(Icons.Outlined.Layers, null, Modifier.size(16.dp)) },
+          modifier = Modifier.testTag("calendar_dedup_badge")
+        )
+      }
+      AssistChip(
+        onClick = { showArrangeDrawer = true },
+        label = { Text("Arrange (${state.unscheduledTasks.size})") },
+        leadingIcon = { Icon(Icons.Outlined.DragIndicator, null, Modifier.size(16.dp)) },
+        modifier = Modifier.testTag("calendar_arrange_button")
       )
     }
+
+    state.syncBanner?.let { banner ->
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(NyxRadius.chip),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+      ) {
+        Row(
+          modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Text(
+            text = banner,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.weight(1f)
+          )
+          IconButton(
+            onClick = viewModel::dismissSyncBanner,
+            modifier = Modifier.size(28.dp)
+          ) {
+            Icon(
+              Icons.Rounded.Close,
+              contentDescription = "Dismiss banner",
+              tint = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.size(14.dp)
+            )
+          }
+        }
+      }
+    }
+
+    ConflictAlertBanner(conflicts = state.conflictsForSelectedDay)
 
     when (state.viewMode) {
       CalendarViewMode.MONTHLY -> {
         MonthlyCalendarSection(
           selectedDayStart = selectedDayStart,
           tasks = state.tasks,
-          events = state.externalEvents,
+          events = state.mergedEvents,
           onSelectDay = viewModel::selectDate
         )
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        FreeSlotsBar(slots = state.freeSlotsForSelectedDay, timeFmt = timeFmt)
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
         DayAgendaFeed(
           dayTasks = dayTasks,
           dayEvents = dayEvents,
           habits = state.habits,
           timeFmt = timeFmt,
-          onAdjustDuration = viewModel::adjustTaskDuration
+          onAdjustDuration = viewModel::adjustTaskDuration,
+          onEventClick = { selectedEvent = it }
         )
       }
 
       CalendarViewMode.WEEKLY -> {
-        WeeklyStripSection(selectedDayStart = selectedDayStart, tasks = state.tasks, onSelectDay = viewModel::selectDate)
+        WeeklyStripSection(
+          selectedDayStart = selectedDayStart,
+          tasks = state.tasks,
+          events = state.mergedEvents,
+          onSelectDay = viewModel::selectDate
+        )
+        FreeSlotsBar(slots = state.freeSlotsForSelectedDay, timeFmt = timeFmt)
         DayAgendaFeed(
           dayTasks = dayTasks,
           dayEvents = dayEvents,
           habits = state.habits,
           timeFmt = timeFmt,
-          onAdjustDuration = viewModel::adjustTaskDuration
+          onAdjustDuration = viewModel::adjustTaskDuration,
+          onEventClick = { selectedEvent = it }
         )
       }
 
@@ -237,8 +317,9 @@ fun CalendarFeatureRoute(
         MultiDayColumnsView(
           startDayMillis = selectedDayStart,
           tasks = state.tasks,
-          events = state.externalEvents,
-          onSelectDay = viewModel::selectDate
+          events = state.mergedEvents,
+          onSelectDay = viewModel::selectDate,
+          onEventClick = { selectedEvent = it }
         )
       }
 
@@ -247,42 +328,81 @@ fun CalendarFeatureRoute(
           dayStartMillis = selectedDayStart,
           dayTasks = dayTasks,
           dayEvents = dayEvents,
-          onAdjustDuration = viewModel::adjustTaskDuration
+          freeSlots = state.freeSlotsForSelectedDay,
+          timeFmt = timeFmt,
+          onAdjustDuration = viewModel::adjustTaskDuration,
+          onEventClick = { selectedEvent = it }
         )
       }
 
       CalendarViewMode.AGENDA -> {
+        val entries = remember(state.tasks, state.mergedEvents) {
+          val taskEntries = state.tasks
+            .mapNotNull { t ->
+              val ts = t.startMillis ?: t.dueMillis ?: return@mapNotNull null
+              AgendaEntry.TaskEntry(t, ts)
+            }
+          val eventEntries = state.mergedEvents.map { e ->
+            AgendaEntry.EventEntry(e, e.primary.startMillis)
+          }
+          (taskEntries + eventEntries).sortedBy { it.sortMillis }
+        }
         LazyColumn(
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier.fillMaxSize().testTag("calendar_agenda_list"),
           contentPadding = PaddingValues(16.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          val upcoming = state.tasks.filter { it.dueMillis != null }.sortedBy { it.dueMillis }
-          if (upcoming.isEmpty() && state.externalEvents.isEmpty()) {
+          if (entries.isEmpty()) {
             item {
               NyxEmptyState(
                 icon = Icons.Outlined.CalendarMonth,
                 title = "No upcoming agenda items",
-                subtitle = "Schedule tasks or tap Arrange to time-block your day."
+                subtitle = "Schedule tasks, tap + to add an event, or connect Google & Outlook calendars."
               )
             }
           }
-          items(upcoming, key = { it.id }) { task ->
-            NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(task.title, style = MaterialTheme.typography.titleSmall)
+          items(entries, key = { it.key }) { entry ->
+            when (entry) {
+              is AgendaEntry.TaskEntry -> {
+                val task = entry.task
+                NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(task.title, style = MaterialTheme.typography.titleSmall)
+                      Text(
+                        text = buildString {
+                          append(dayTitleFmt.format(Date(entry.sortMillis)))
+                          if (!task.isAllDay) {
+                            append(" • ${timeFmt.format(Date(entry.sortMillis))}")
+                          }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                      )
+                    }
+                    PriorityBadge(priority = task.priority)
+                  }
+                }
+              }
+
+              is AgendaEntry.EventEntry -> {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                   Text(
-                    text = dayTitleFmt.format(Date(task.dueMillis!!)),
+                    text = dayTitleFmt.format(Date(entry.sortMillis)),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                  )
+                  CalendarEventCard(
+                    merged = entry.merged,
+                    timeFmt = timeFmt,
+                    onClick = { selectedEvent = entry.merged }
                   )
                 }
-                PriorityBadge(priority = task.priority)
               }
             }
           }
@@ -290,17 +410,90 @@ fun CalendarFeatureRoute(
       }
 
       CalendarViewMode.YEARLY -> {
-        YearlyOverviewGrid(selectedDateMillis = selectedDayStart, tasks = state.tasks, onSelectMonth = { monthIndex ->
-          val cal = Calendar.getInstance().apply {
-            timeInMillis = selectedDayStart
-            set(Calendar.MONTH, monthIndex)
-            set(Calendar.DAY_OF_MONTH, 1)
+        YearlyOverviewGrid(
+          selectedDateMillis = selectedDayStart,
+          tasks = state.tasks,
+          events = state.mergedEvents,
+          onSelectMonth = { monthIndex ->
+            val cal = Calendar.getInstance().apply {
+              timeInMillis = selectedDayStart
+              set(Calendar.MONTH, monthIndex)
+              set(Calendar.DAY_OF_MONTH, 1)
+            }
+            viewModel.selectDate(cal.timeInMillis)
+            viewModel.setViewMode(CalendarViewMode.MONTHLY)
           }
-          viewModel.selectDate(cal.timeInMillis)
-          viewModel.setViewMode(CalendarViewMode.MONTHLY)
-        })
+        )
       }
     }
+  }
+
+  // Event Detail Bottom Sheet
+  activeSelectedEvent?.let { evt ->
+    EventDetailSheet(
+      merged = evt,
+      timeFmt = timeFmt,
+      dateFmt = dayTitleFmt,
+      onDismiss = { selectedEvent = null },
+      onPromoteToTask = viewModel::promoteEventToTask,
+      onKeepSeparate = viewModel::keepDuplicatesSeparate
+    )
+  }
+
+  // Calendar Sources Bottom Sheet
+  if (showSourcesSheet) {
+    CalendarSourcesSheet(
+      accounts = state.accounts,
+      hideDeclinedEvents = state.hideDeclinedEvents,
+      isSyncing = state.isSyncing,
+      onToggleHideDeclined = viewModel::toggleHideDeclined,
+      onToggleAccountEnabled = viewModel::toggleAccountEnabled,
+      onDeleteAccount = viewModel::deleteAccount,
+      onSyncDevice = { requestSync() },
+      onAddIcsClick = { showAddIcsDialog = true },
+      onDismiss = { showSourcesSheet = false }
+    )
+  }
+
+  if (showAddIcsDialog) {
+    AddIcsAccountDialog(
+      onDismiss = { showAddIcsDialog = false },
+      onSave = { name, provider, url, color ->
+        viewModel.addIcsCalendarAccount(name, provider, url, color)
+      }
+    )
+  }
+
+  // Duplicates Cancelled Inspector Sheet
+  if (showDedupSheet) {
+    DeduplicationInspectorSheet(
+      duplicateGroups = state.duplicateGroups,
+      accountsById = accountsById,
+      timeFmt = timeFmt,
+      dateFmt = dayTitleFmt,
+      onKeepSeparate = viewModel::keepDuplicatesSeparate,
+      onDismiss = { showDedupSheet = false }
+    )
+  }
+
+  // Create Calendar Event Dialog
+  if (showCreateEventDialog) {
+    CreateCalendarEventDialog(
+      selectedDayLabel = dayTitleFmt.format(Date(selectedDayStart)),
+      onDismiss = { showCreateEventDialog = false },
+      onSave = { title, startHour, durationMinutes, isAllDay, category, location, notes ->
+        viewModel.createManualCalendarEvent(
+          title = title,
+          dayStartMillis = selectedDayStart,
+          startHour = startHour,
+          durationMinutes = durationMinutes,
+          isAllDay = isAllDay,
+          category = category,
+          location = location,
+          notes = notes
+        )
+      }
+    )
   }
 
   // "Arrange Tasks" Time-Blocking Drawer
@@ -327,7 +520,7 @@ fun CalendarFeatureRoute(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Text(task.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                Text("Schedule â†’", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text("Schedule →", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
               }
             }
           }
@@ -375,7 +568,7 @@ fun CalendarFeatureRoute(
 private fun MonthlyCalendarSection(
   selectedDayStart: Long,
   tasks: List<TaskItem>,
-  events: List<ExternalCalendarEvent>,
+  events: List<MergedCalendarEvent>,
   onSelectDay: (Long) -> Unit
 ) {
   val cal = remember(selectedDayStart) {
@@ -424,8 +617,8 @@ private fun MonthlyCalendarSection(
             if (dom in 1..daysInMonth) {
               val dayStart = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, dom) }.timeInMillis
               val dayEnd = FilterEvaluator.endOfDay(dayStart)
-              val hasItems = tasks.any { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd } ||
-                events.any { it.startMillis <= dayEnd && it.endMillis >= dayStart }
+              val hasTasks = tasks.any { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd }
+              val hasEvents = events.any { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayStart }
               val isSelected = dom == selectedDom
               Box(
                 modifier = Modifier
@@ -442,13 +635,25 @@ private fun MonthlyCalendarSection(
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = NyxMonoFont),
                     color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                   )
-                  if (hasItems) {
-                    Box(
-                      modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
-                    )
+                  if (hasTasks || hasEvents) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                      if (hasTasks) {
+                        Box(
+                          modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+                        )
+                      }
+                      if (hasEvents) {
+                        Box(
+                          modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary)
+                        )
+                      }
+                    }
                   }
                 }
               }
@@ -466,6 +671,7 @@ private fun MonthlyCalendarSection(
 private fun WeeklyStripSection(
   selectedDayStart: Long,
   tasks: List<TaskItem>,
+  events: List<MergedCalendarEvent>,
   onSelectDay: (Long) -> Unit
 ) {
   val dayFmt = remember { SimpleDateFormat("EEE\nd", Locale.getDefault()) }
@@ -482,7 +688,8 @@ private fun WeeklyStripSection(
     (0..6).forEach { offset ->
       val dayMs = startOfWeek + offset * 86_400_000L
       val dayEnd = FilterEvaluator.endOfDay(dayMs)
-      val count = tasks.count { (it.startMillis ?: it.dueMillis) in dayMs..dayEnd }
+      val count = tasks.count { (it.startMillis ?: it.dueMillis) in dayMs..dayEnd } +
+        events.count { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayMs }
       val selected = dayMs == selectedDayStart
       NyxSurfaceCard(
         modifier = Modifier.weight(1f),
@@ -514,8 +721,9 @@ private fun WeeklyStripSection(
 private fun MultiDayColumnsView(
   startDayMillis: Long,
   tasks: List<TaskItem>,
-  events: List<ExternalCalendarEvent>,
-  onSelectDay: (Long) -> Unit
+  events: List<MergedCalendarEvent>,
+  onSelectDay: (Long) -> Unit,
+  onEventClick: (MergedCalendarEvent) -> Unit
 ) {
   val fmt = remember { SimpleDateFormat("EEE d", Locale.getDefault()) }
   Row(
@@ -526,7 +734,7 @@ private fun MultiDayColumnsView(
       val dayStart = startDayMillis + offset * 86_400_000L
       val dayEnd = FilterEvaluator.endOfDay(dayStart)
       val colTasks = tasks.filter { (it.startMillis ?: it.dueMillis) in dayStart..dayEnd }
-      val colEvents = events.filter { it.startMillis <= dayEnd && it.endMillis >= dayStart }
+      val colEvents = events.filter { it.primary.startMillis <= dayEnd && it.primary.endMillis >= dayStart }
       NyxSurfaceCard(
         modifier = Modifier.weight(1f),
         contentPadding = PaddingValues(10.dp),
@@ -535,11 +743,29 @@ private fun MultiDayColumnsView(
         Text(fmt.format(Date(dayStart)), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(8.dp))
         colTasks.forEach { t ->
-          Text("â€¢ ${t.title}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+          Text("• ${t.title}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
           Spacer(Modifier.height(4.dp))
         }
         colEvents.forEach { e ->
-          Text("â—¦ ${e.title}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = 2)
+          val stripe = parseCalendarColor(
+            e.sources.firstOrNull()?.colorHex ?: e.primary.colorHex,
+            MaterialTheme.colorScheme.secondary
+          )
+          Surface(
+            onClick = { onEventClick(e) },
+            shape = RoundedCornerShape(6.dp),
+            color = stripe.copy(alpha = 0.14f),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Text(
+              text = "◦ ${e.primary.title}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+          }
           Spacer(Modifier.height(4.dp))
         }
         if (colTasks.isEmpty() && colEvents.isEmpty()) {
@@ -554,20 +780,64 @@ private fun MultiDayColumnsView(
 private fun DailyHourlyTimelineView(
   dayStartMillis: Long,
   dayTasks: List<TaskItem>,
-  dayEvents: List<ExternalCalendarEvent>,
-  onAdjustDuration: (TaskItem, Int) -> Unit
+  dayEvents: List<MergedCalendarEvent>,
+  freeSlots: List<com.nyx.core.domain.model.FreeTimeSlot>,
+  timeFmt: SimpleDateFormat,
+  onAdjustDuration: (TaskItem, Int) -> Unit,
+  onEventClick: (MergedCalendarEvent) -> Unit
 ) {
   val currentHour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+  val allDayTasks = dayTasks.filter { it.isAllDay }
+  val allDayEvents = dayEvents.filter { it.primary.isAllDay }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
+    if (freeSlots.isNotEmpty()) {
+      item(key = "daily_free_slots") {
+        FreeSlotsBar(slots = freeSlots, timeFmt = timeFmt, modifier = Modifier.padding(horizontal = 0.dp))
+      }
+    }
+    if (allDayTasks.isNotEmpty() || allDayEvents.isNotEmpty()) {
+      item(key = "daily_all_day_strip") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "All day",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          allDayEvents.forEach { evt ->
+            CalendarEventCard(
+              merged = evt,
+              timeFmt = timeFmt,
+              compact = true,
+              onClick = { onEventClick(evt) }
+            )
+          }
+          allDayTasks.forEach { task ->
+            NyxSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(task.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                PriorityBadge(priority = task.priority)
+              }
+            }
+          }
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+      }
+    }
+
     items((6..22).toList()) { hour ->
       val slotStart = dayStartMillis + hour * 3_600_000L
       val slotEnd = slotStart + 3_599_999L
       val slotTasks = dayTasks.filter { !it.isAllDay && (it.startMillis ?: it.dueMillis) in slotStart..slotEnd }
-      val slotEvents = dayEvents.filter { !it.isAllDay && it.startMillis in slotStart..slotEnd }
+      val slotEvents = dayEvents.filter { !it.primary.isAllDay && it.primary.startMillis in slotStart..slotEnd }
 
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Text(
@@ -601,15 +871,12 @@ private fun DailyHourlyTimelineView(
             }
           }
           slotEvents.forEach { evt ->
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(NyxRadius.chip))
-                .background(MaterialTheme.colorScheme.secondaryContainer)
-                .padding(10.dp)
-            ) {
-              Text(evt.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
+            CalendarEventCard(
+              merged = evt,
+              timeFmt = timeFmt,
+              compact = true,
+              onClick = { onEventClick(evt) }
+            )
           }
         }
       }
@@ -620,10 +887,11 @@ private fun DailyHourlyTimelineView(
 @Composable
 private fun DayAgendaFeed(
   dayTasks: List<TaskItem>,
-  dayEvents: List<ExternalCalendarEvent>,
+  dayEvents: List<MergedCalendarEvent>,
   habits: List<Habit>,
   timeFmt: SimpleDateFormat,
-  onAdjustDuration: (TaskItem, Int) -> Unit
+  onAdjustDuration: (TaskItem, Int) -> Unit,
+  onEventClick: (MergedCalendarEvent) -> Unit
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -635,11 +903,18 @@ private fun DayAgendaFeed(
         NyxEmptyState(
           icon = Icons.Outlined.CalendarMonth,
           title = "Open day",
-          subtitle = "Tap Arrange to drag tasks onto hourly slots or sync your device calendars."
+          subtitle = "Tap Arrange to drag tasks onto hourly slots or sync your Google & Outlook calendars."
         )
       }
     }
-    items(dayTasks, key = { it.id }) { task ->
+    items(dayEvents, key = { "evt_${it.primary.id}" }) { event ->
+      CalendarEventCard(
+        merged = event,
+        timeFmt = timeFmt,
+        onClick = { onEventClick(event) }
+      )
+    }
+    items(dayTasks, key = { "task_${it.id}" }) { task ->
       NyxSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -658,12 +933,6 @@ private fun DayAgendaFeed(
         }
       }
     }
-    items(dayEvents, key = { it.id }) { event ->
-      NyxSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
-        Text(event.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
-        Text("External Calendar Event", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      }
-    }
   }
 }
 
@@ -671,6 +940,7 @@ private fun DayAgendaFeed(
 private fun YearlyOverviewGrid(
   selectedDateMillis: Long,
   tasks: List<TaskItem>,
+  events: List<MergedCalendarEvent>,
   onSelectMonth: (Int) -> Unit
 ) {
   val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -684,9 +954,13 @@ private fun YearlyOverviewGrid(
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         rowMonths.forEach { mName ->
           val mIdx = monthNames.indexOf(mName)
-          val count = tasks.count { t ->
+          val taskCount = tasks.count { t ->
             val d = t.dueMillis ?: return@count false
             val c = Calendar.getInstance().apply { timeInMillis = d }
+            c.get(Calendar.YEAR) == targetYear && c.get(Calendar.MONTH) == mIdx
+          }
+          val eventCount = events.count { e ->
+            val c = Calendar.getInstance().apply { timeInMillis = e.primary.startMillis }
             c.get(Calendar.YEAR) == targetYear && c.get(Calendar.MONTH) == mIdx
           }
           NyxSurfaceCard(
@@ -696,9 +970,9 @@ private fun YearlyOverviewGrid(
             Text(mName, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-              text = "$count tasks",
+              text = if (eventCount > 0) "$taskCount tasks • $eventCount evt" else "$taskCount tasks",
               style = MaterialTheme.typography.labelSmall.copy(fontFamily = NyxMonoFont),
-              color = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+              color = if (taskCount + eventCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
         }

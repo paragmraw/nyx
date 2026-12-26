@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     ollama_api_key: SecretStr | None = None
     ollama_timeout_seconds: float = Field(default=90.0, ge=5.0, le=300.0)
 
+    # External Calendar OAuth (optional)
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: SecretStr | None = None
+    microsoft_oauth_client_id: str = ""
+    microsoft_oauth_client_secret: SecretStr | None = None
+    calendar_oauth_redirect_base_url: str = ""
+
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -84,6 +91,9 @@ class Settings(BaseSettings):
         "assetlinks_package_name",
         "ollama_base_url",
         "ollama_model",
+        "google_oauth_client_id",
+        "microsoft_oauth_client_id",
+        "calendar_oauth_redirect_base_url",
         mode="before",
     )
     @classmethod
@@ -115,9 +125,14 @@ class Settings(BaseSettings):
                 tokens.append(cleaned)
         return ",".join(tokens)
 
-    @field_validator("ollama_api_key", mode="before")
+    @field_validator(
+        "ollama_api_key",
+        "google_oauth_client_secret",
+        "microsoft_oauth_client_secret",
+        mode="before",
+    )
     @classmethod
-    def normalize_ollama_api_key(cls, value: object) -> object:
+    def normalize_optional_secret(cls, value: object) -> object:
         if isinstance(value, str):
             stripped = value.strip()
             return stripped if stripped else None

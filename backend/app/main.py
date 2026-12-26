@@ -14,7 +14,7 @@ from app.middleware import (
     body_limit_exception_handler,
 )
 from app.realtime import ConnectionHub, RealtimeRouter
-from app.routers import assistant, auth, sync, well_known, ws
+from app.routers import assistant, auth, calendars, sync, well_known, ws
 from app.schemas import HealthResponse
 from app.services.ollama_client import OllamaClient
 
@@ -60,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(well_known.router)
     app.include_router(auth.router)
     app.include_router(sync.router)
+    app.include_router(calendars.router)
     app.include_router(assistant.router)
     app.include_router(ws.router)
 

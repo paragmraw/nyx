@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -43,8 +44,10 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.ToggleOn
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -287,6 +290,11 @@ private fun AssistantControlAction.visual(): ActionVisual {
     AssistantActionType.DELETE_COUNTDOWN -> Icons.Rounded.DeleteOutline to scheme.primary
     AssistantActionType.UPDATE_PREFERENCE -> Icons.Rounded.Palette to scheme.secondary
     AssistantActionType.NAVIGATE -> Icons.AutoMirrored.Rounded.ArrowForward to scheme.primary
+    AssistantActionType.SYNC_CALENDARS -> Icons.Rounded.Sync to scheme.secondary
+    AssistantActionType.PROMOTE_EVENT_TO_TASK -> Icons.Rounded.AddTask to scheme.primary
+    AssistantActionType.CREATE_CALENDAR_EVENT -> Icons.Rounded.Event to scheme.secondary
+    AssistantActionType.TIME_BLOCK_TASK -> Icons.Rounded.Schedule to scheme.primary
+    AssistantActionType.TOGGLE_CALENDAR_ACCOUNT -> Icons.Rounded.ToggleOn to scheme.tertiary
   }
   return ActionVisual(
     icon = if (destructive && !destructiveType) Icons.Rounded.Warning else icon,
@@ -510,6 +518,9 @@ internal fun toolDisplayLabel(tool: String): String = when (tool.trim().lowercas
   "list_habits" -> "Habits"
   "list_countdowns" -> "Countdowns"
   "list_focus_sessions", "list_focus" -> "Focus"
+  "list_calendar_events" -> "Calendar"
+  "find_free_slots" -> "Free time"
+  "detect_conflicts" -> "Conflicts"
   "list_user_memories" -> "Memory"
   "save_user_memory", "save_memory" -> "Memory"
   "queue_control_action" -> "Action"

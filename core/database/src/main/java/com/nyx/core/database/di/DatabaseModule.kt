@@ -3,6 +3,7 @@ package com.nyx.core.database.di
 import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.nyx.core.database.NyxDatabase
 import com.nyx.core.database.dao.CalendarDao
@@ -39,6 +40,46 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+  val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL("ALTER TABLE `external_calendar_accounts` ADD COLUMN `externalCalendarId` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_accounts` ADD COLUMN `accountEmail` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_accounts` ADD COLUMN `isPrimary` INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("ALTER TABLE `external_calendar_accounts` ADD COLUMN `syncStatusMessage` TEXT")
+
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `iCalUid` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `organizerEmail` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `attendeeCount` INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `conferenceUrl` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'PERSONAL_EVENT'")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `responseStatus` TEXT NOT NULL DEFAULT 'NONE'")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `availability` TEXT NOT NULL DEFAULT 'BUSY'")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `isActionableCandidate` INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `linkedTaskId` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `dedupGroupId` TEXT")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `isDuplicateSuppressed` INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("ALTER TABLE `external_calendar_events` ADD COLUMN `updatedAtMillis` INTEGER NOT NULL DEFAULT 0")
+
+      db.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `calendar_dedup_overrides` (
+          `id` TEXT NOT NULL,
+          `eventKeyA` TEXT NOT NULL,
+          `eventKeyB` TEXT NOT NULL,
+          `createdAtMillis` INTEGER NOT NULL,
+          PRIMARY KEY(`id`)
+        )
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS `index_calendar_dedup_overrides_eventKeyA_eventKeyB`
+        ON `calendar_dedup_overrides` (`eventKeyA`, `eventKeyB`)
+        """.trimIndent()
+      )
+    }
+  }
+
   @Provides
   @Singleton
   fun provideNyxDatabase(
@@ -50,6 +91,7 @@ object DatabaseModule {
       NyxDatabase::class.java,
       NyxDatabase.DATABASE_NAME
     )
+      .addMigrations(MIGRATION_1_2)
       .addCallback(object : RoomDatabase.Callback() {
         override fun onCreate(db: SupportSQLiteDatabase) {
           super.onCreate(db)
@@ -60,7 +102,6 @@ object DatabaseModule {
           }
         }
       })
-      .fallbackToDestructiveMigration(dropAllTables = false)
       .build()
   }
 

@@ -3,7 +3,10 @@ package com.nyx.core.database.converter
 import androidx.room.TypeConverter
 import com.nyx.core.domain.model.AmbientSoundscape
 import com.nyx.core.domain.model.AttachmentType
+import com.nyx.core.domain.model.CalendarAvailability
+import com.nyx.core.domain.model.CalendarEventCategory
 import com.nyx.core.domain.model.CalendarProviderType
+import com.nyx.core.domain.model.CalendarResponseStatus
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.CountdownMode
 import com.nyx.core.domain.model.FilterRuleSet
@@ -91,7 +94,20 @@ class NyxTypeConverters {
   @TypeConverter fun toCountdownUnit(value: String): CountdownDisplayUnit = CountdownDisplayUnit.valueOf(value)
 
   @TypeConverter fun fromCalendarProvider(value: CalendarProviderType): String = value.name
-  @TypeConverter fun toCalendarProvider(value: String): CalendarProviderType = CalendarProviderType.valueOf(value)
+  @TypeConverter fun toCalendarProvider(value: String): CalendarProviderType =
+    runCatching { CalendarProviderType.valueOf(value) }.getOrDefault(CalendarProviderType.LOCAL_ANDROID_PROVIDER)
+
+  @TypeConverter fun fromCalendarEventCategory(value: CalendarEventCategory): String = value.name
+  @TypeConverter fun toCalendarEventCategory(value: String): CalendarEventCategory =
+    runCatching { CalendarEventCategory.valueOf(value) }.getOrDefault(CalendarEventCategory.PERSONAL_EVENT)
+
+  @TypeConverter fun fromCalendarResponseStatus(value: CalendarResponseStatus): String = value.name
+  @TypeConverter fun toCalendarResponseStatus(value: String): CalendarResponseStatus =
+    runCatching { CalendarResponseStatus.valueOf(value) }.getOrDefault(CalendarResponseStatus.NONE)
+
+  @TypeConverter fun fromCalendarAvailability(value: CalendarAvailability): String = value.name
+  @TypeConverter fun toCalendarAvailability(value: String): CalendarAvailability =
+    runCatching { CalendarAvailability.valueOf(value) }.getOrDefault(CalendarAvailability.BUSY)
 
   @TypeConverter fun fromWidgetType(value: WidgetType): String = value.name
   @TypeConverter fun toWidgetType(value: String): WidgetType = WidgetType.valueOf(value)

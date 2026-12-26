@@ -261,3 +261,70 @@ class AssistantMemory(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )
+
+
+class ExternalCalendarAccountModel(Base):
+    __tablename__ = "external_calendar_accounts"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True, default=uuid_string)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    provider_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    account_identifier: Mapped[str] = mapped_column(String(255), nullable=False)
+    account_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    subscription_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    color_hex: Mapped[str] = mapped_column(String(16), nullable=False, default="#6366F1")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class ExternalCalendarEventModel(Base):
+    __tablename__ = "external_calendar_events"
+    __table_args__ = (
+        Index(
+            "ix_external_calendar_events_user_time",
+            "user_id",
+            "start_millis",
+            "end_millis",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True, default=uuid_string)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("external_calendar_accounts.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    external_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    ical_uid: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    location: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    conference_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    organizer_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    attendee_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    start_millis: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    end_millis: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_all_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="PERSONAL_EVENT")
+    response_status: Mapped[str] = mapped_column(String(32), nullable=False, default="NONE")
+    availability: Mapped[str] = mapped_column(String(32), nullable=False, default="BUSY")
+    is_actionable_candidate: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    linked_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    color_hex: Mapped[str] = mapped_column(String(16), nullable=False, default="#6366F1")
+    is_read_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at_millis: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)

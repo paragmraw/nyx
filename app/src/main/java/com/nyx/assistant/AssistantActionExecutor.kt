@@ -1,14 +1,23 @@
 package com.nyx.assistant
 
 import android.content.Context
+import com.nyx.core.domain.engine.CalendarEventClassifier
+import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.AccentPalette
 import com.nyx.core.domain.model.AmbientSoundscape
 import com.nyx.core.domain.model.AppThemeMode
 import com.nyx.core.domain.model.AssistantActionType
 import com.nyx.core.domain.model.AssistantControlAction
+import com.nyx.core.domain.model.CalendarAvailability
+import com.nyx.core.domain.model.CalendarEventCategory
+import com.nyx.core.domain.model.CalendarProviderType
+import com.nyx.core.domain.model.CalendarResponseStatus
+import com.nyx.core.domain.model.CalendarViewMode
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.CountdownMode
+import com.nyx.core.domain.model.ExternalCalendarAccount
+import com.nyx.core.domain.model.ExternalCalendarEvent
 import com.nyx.core.domain.model.FocusMode
 import com.nyx.core.domain.model.Habit
 import com.nyx.core.domain.model.HabitLog
@@ -20,15 +29,18 @@ import com.nyx.core.domain.model.TaskItem
 import com.nyx.core.domain.model.TaskList
 import com.nyx.core.domain.model.TaskPriority
 import com.nyx.core.domain.model.TaskStatus
+import com.nyx.core.domain.repository.CalendarRepository
 import com.nyx.core.domain.repository.CountdownRepository
 import com.nyx.core.domain.repository.HabitRepository
 import com.nyx.core.domain.repository.PreferencesRepository
 import com.nyx.core.domain.repository.TaskRepository
 import com.nyx.core.network.assistant.NyxAiResponseParser
+import com.nyx.core.sync.calendar.DeviceCalendarSyncService
 import com.nyx.feature.focus.FocusTimerController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.firstOrNull
+import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
@@ -68,7 +80,9 @@ class AssistantActionExecutor(
   private val focusPauseRunner: (() -> Unit)? = null,
   private val focusResumeRunner: (() -> Unit)? = null,
   private val focusStopRunner: ((Boolean) -> Unit)? = null,
-  private val nowMillis: () -> Long = System::currentTimeMillis
+  private val nowMillis: () -> Long = System::currentTimeMillis,
+  private val calendarRepository: CalendarRepository? = null,
+  private val calendarSyncRunner: (suspend () -> Int)? = null
 ) {
 
   @Inject
@@ -78,6 +92,8 @@ class AssistantActionExecutor(
     focusTimerController: FocusTimerController,
     countdownRepository: CountdownRepository,
     preferencesRepository: PreferencesRepository,
+    calendarRepository: CalendarRepository,
+    deviceCalendarSyncService: DeviceCalendarSyncService,
     @ApplicationContext context: Context
   ) : this(
     taskRepository = taskRepository,
@@ -90,7 +106,11 @@ class AssistantActionExecutor(
     focusPauseRunner = null,
     focusResumeRunner = null,
     focusStopRunner = null,
-    nowMillis = System::currentTimeMillis
+    nowMillis = System::currentTimeMillis,
+    calendarRepository = calendarRepository,
+    calendarSyncRunner = {
+      deviceCalendarSyncService.syncAll(pushToCloud = true).eventsImported
+    }
   )
 
   suspend fun execute(action: AssistantControlAction): ActionExecutionOutcome = try {
@@ -111,6 +131,11 @@ class AssistantActionExecutor(
       AssistantActionType.DELETE_COUNTDOWN -> handleDeleteCountdown(payload)
       AssistantActionType.UPDATE_PREFERENCE -> handleUpdatePreference(payload)
       AssistantActionType.NAVIGATE -> handleNavigate(payload)
+      AssistantActionType.SYNC_CALENDARS -> handleSyncCalendars()
+      AssistantActionType.PROMOTE_EVENT_TO_TASK -> handlePromoteEventToTask(payload)
+      AssistantActionType.CREATE_CALENDAR_EVENT -> handleCreateCalendarEvent(payload)
+      AssistantActionType.TIME_BLOCK_TASK -> handleTimeBlockTask(payload)
+      AssistantActionType.TOGGLE_CALENDAR_ACCOUNT -> handleToggleCalendarAccount(payload)
     }
   } catch (cancelled: CancellationException) {
     throw cancelled
@@ -536,6 +561,240 @@ class AssistantActionExecutor(
     )
   }
 
+  private suspend fun handleSyncCalendars(): ActionExecutionOutcome {
+    val runner = calendarSyncRunner
+    if (runner != null) {
+      val count = runner()
+      return ActionExecutionOutcome.Success("Synced $count calendar event(s)")
+    }
+    val repo = calendarRepository
+      ?: return ActionExecutionOutcome.Failure("Calendar sync is unavailable.")
+    repo.syncExternalCalendars(CalendarViewMode.MONTHLY)
+    val result = repo.observeMergedEvents(0L, Long.MAX_VALUE).firstOrNull()
+    val mergedCount = result?.mergedEvents?.size ?: 0
+    val suppressedCount = result?.suppressedCount ?: 0
+    val msg = if (suppressedCount > 0) {
+      "Calendars synced: $mergedCount events ($suppressedCount duplicates merged)"
+    } else {
+      "Calendars synced: $mergedCount events"
+    }
+    return ActionExecutionOutcome.Success(msg)
+  }
+
+  private suspend fun handlePromoteEventToTask(payload: Map<String, String>): ActionExecutionOutcome {
+    val repo = calendarRepository
+      ?: return ActionExecutionOutcome.Failure("Calendar repository is unavailable.")
+    val event = resolveCalendarEvent(
+      eventId = payload.firstNonBlank("eventId", "id"),
+      title = payload.firstNonBlank("title", "eventTitle")
+    ) ?: return ActionExecutionOutcome.Failure("Could not find a matching calendar event to promote.")
+
+    if (event.linkedTaskId != null) {
+      return ActionExecutionOutcome.Success("\"${event.title}\" is already linked to a task")
+    }
+
+    val taskId = UUID.randomUUID().toString()
+    val notesParts = buildList {
+      if (event.location.isNotBlank()) add("Location: ${event.location}")
+      event.conferenceUrl?.takeIf { it.isNotBlank() }?.let { add("Meeting link: $it") }
+      if (event.description.isNotBlank()) add(event.description.trim())
+    }
+    val duration = if (event.isAllDay) null else {
+      ((event.endMillis - event.startMillis) / 60_000L).toInt().coerceAtLeast(15)
+    }
+    val task = TaskItem(
+      id = taskId,
+      title = event.title,
+      markdownBody = notesParts.joinToString("\n\n"),
+      status = TaskStatus.ACTIVE,
+      startMillis = event.startMillis,
+      dueMillis = event.endMillis,
+      durationMinutes = duration,
+      isAllDay = event.isAllDay,
+      createdAtMillis = nowMillis()
+    )
+    taskRepository.upsertTask(task)
+    repo.linkEventToTask(event.id, taskId)
+    return ActionExecutionOutcome.Success("Promoted \"${event.title}\" to a task")
+  }
+
+  private suspend fun handleCreateCalendarEvent(payload: Map<String, String>): ActionExecutionOutcome {
+    val repo = calendarRepository
+      ?: return ActionExecutionOutcome.Failure("Calendar repository is unavailable.")
+    val title = payload.firstNonBlank("title", "name")?.trim()
+      ?: return ActionExecutionOutcome.Failure("Event title is required.")
+
+    val accountId = LOCAL_EVENTS_ACCOUNT_ID
+    val existingAccounts = repo.observeExternalAccounts().firstOrNull().orEmpty()
+    if (existingAccounts.none { it.id == accountId }) {
+      repo.upsertAccount(
+        ExternalCalendarAccount(
+          id = accountId,
+          providerType = CalendarProviderType.LOCAL_ANDROID_PROVIDER,
+          displayName = "Nyx Events",
+          accountIdentifier = accountId,
+          colorHex = "#F59E0B",
+          isTwoWaySync = false,
+          isEnabled = true,
+          lastSyncedMillis = nowMillis()
+        )
+      )
+    }
+
+    val isAllDay = payload.firstNonBlank("isAllDay")?.toBooleanStrictOrNull() ?: false
+    val durationMinutes = (payload.firstNonBlank("durationMinutes", "minutes")?.toIntOrNull() ?: 60)
+      .coerceIn(15, 720)
+    val explicitStart = payload.firstNonBlank("startMillis")?.toLongOrNull()
+    val explicitEnd = payload.firstNonBlank("endMillis")?.toLongOrNull()
+    val baseDayMillis = payload.firstNonBlank("dateIso", "date")
+      ?.let { NyxAiResponseParser.parseIsoDateToUtcMillis(it) }
+      ?: FilterEvaluator.startOfDay(nowMillis())
+    val startHour = (payload.firstNonBlank("startHour", "hour")?.toIntOrNull() ?: 10).coerceIn(0, 23)
+
+    val startMillis: Long
+    val endMillis: Long
+    when {
+      explicitStart != null -> {
+        startMillis = explicitStart
+        endMillis = explicitEnd?.takeIf { it > explicitStart }
+          ?: if (isAllDay) FilterEvaluator.endOfDay(explicitStart) else explicitStart + durationMinutes * 60_000L
+      }
+      isAllDay -> {
+        startMillis = FilterEvaluator.startOfDay(baseDayMillis)
+        endMillis = FilterEvaluator.endOfDay(baseDayMillis)
+      }
+      else -> {
+        val cal = Calendar.getInstance().apply {
+          timeInMillis = FilterEvaluator.startOfDay(baseDayMillis)
+          set(Calendar.HOUR_OF_DAY, startHour)
+          set(Calendar.MINUTE, 0)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }
+        startMillis = cal.timeInMillis
+        endMillis = explicitEnd?.takeIf { it > startMillis } ?: (startMillis + durationMinutes * 60_000L)
+      }
+    }
+
+    val location = payload.firstNonBlank("location").orEmpty()
+    val description = payload.firstNonBlank("description", "notes").orEmpty()
+    val classified = CalendarEventClassifier.classify(
+      title = title,
+      description = description,
+      location = location,
+      isAllDay = isAllDay
+    )
+    val category = payload.firstNonBlank("category")?.let { parseEnum<CalendarEventCategory>(it) }
+      ?: classified.category
+    val eventId = "local_evt_${UUID.randomUUID()}"
+    repo.upsertEvents(
+      listOf(
+        ExternalCalendarEvent(
+          id = eventId,
+          accountId = accountId,
+          externalEventId = eventId,
+          title = title,
+          description = description,
+          location = location,
+          startMillis = startMillis,
+          endMillis = endMillis,
+          isAllDay = isAllDay,
+          colorHex = "#F59E0B",
+          isReadOnly = false,
+          conferenceUrl = classified.conferenceUrl,
+          category = category,
+          responseStatus = CalendarResponseStatus.ACCEPTED,
+          availability = CalendarAvailability.BUSY,
+          isActionableCandidate = category == CalendarEventCategory.REMINDER_OR_DEADLINE ||
+            classified.isActionableCandidate,
+          updatedAtMillis = nowMillis()
+        )
+      )
+    )
+    return ActionExecutionOutcome.Success("Added event \"$title\"")
+  }
+
+  private suspend fun handleTimeBlockTask(payload: Map<String, String>): ActionExecutionOutcome {
+    val task = resolveTask(
+      taskId = payload.firstNonBlank("taskId", "id"),
+      title = payload.firstNonBlank("title", "taskTitle")
+    ) ?: return ActionExecutionOutcome.Failure("Could not find a matching task to time-block.")
+
+    val durationMinutes = (payload.firstNonBlank("durationMinutes", "minutes")?.toIntOrNull()
+      ?: task.durationMinutes
+      ?: 60).coerceIn(15, 480)
+    val explicitStart = payload.firstNonBlank("startMillis")?.toLongOrNull()
+    val explicitEnd = payload.firstNonBlank("endMillis")?.toLongOrNull()
+    val startMillis = if (explicitStart != null) {
+      explicitStart
+    } else {
+      val baseDay = payload.firstNonBlank("dateIso", "date")
+        ?.let { NyxAiResponseParser.parseIsoDateToUtcMillis(it) }
+        ?: FilterEvaluator.startOfDay(nowMillis())
+      val startHour = (payload.firstNonBlank("startHour", "hour")?.toIntOrNull() ?: 9).coerceIn(0, 23)
+      Calendar.getInstance().apply {
+        timeInMillis = FilterEvaluator.startOfDay(baseDay)
+        set(Calendar.HOUR_OF_DAY, startHour)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+      }.timeInMillis
+    }
+    val endMillis = explicitEnd?.takeIf { it > startMillis } ?: (startMillis + durationMinutes * 60_000L)
+
+    taskRepository.upsertTask(
+      task.copy(
+        startMillis = startMillis,
+        dueMillis = endMillis,
+        durationMinutes = durationMinutes,
+        isAllDay = false
+      )
+    )
+    return ActionExecutionOutcome.Success("Time-blocked \"${task.title}\" (${durationMinutes}m)")
+  }
+
+  private suspend fun handleToggleCalendarAccount(payload: Map<String, String>): ActionExecutionOutcome {
+    val repo = calendarRepository
+      ?: return ActionExecutionOutcome.Failure("Calendar repository is unavailable.")
+    val accounts = repo.observeExternalAccounts().firstOrNull().orEmpty()
+    val accountId = payload.firstNonBlank("accountId", "id")
+    val displayName = payload.firstNonBlank("displayName", "name")
+    val email = payload.firstNonBlank("accountEmail", "email")
+
+    val account = when {
+      accountId != null -> accounts.firstOrNull { it.id == accountId }
+      email != null -> accounts.firstOrNull {
+        it.accountEmail?.equals(email, ignoreCase = true) == true ||
+          it.accountIdentifier.equals(email, ignoreCase = true)
+      }
+      displayName != null -> {
+        val needle = displayName.lowercase(Locale.US)
+        accounts.firstOrNull { it.displayName.trim().lowercase(Locale.US) == needle }
+          ?: accounts.firstOrNull { it.displayName.trim().lowercase(Locale.US).contains(needle) }
+      }
+      else -> null
+    } ?: return ActionExecutionOutcome.Failure("Could not find a matching calendar account.")
+
+    val enabled = payload.firstNonBlank("enabled")?.toBooleanStrictOrNull() ?: !account.isEnabled
+    repo.setAccountEnabled(account.id, enabled)
+    val stateLabel = if (enabled) "Enabled" else "Disabled"
+    return ActionExecutionOutcome.Success("$stateLabel calendar \"${account.displayName}\"")
+  }
+
+  private suspend fun resolveCalendarEvent(eventId: String?, title: String?): ExternalCalendarEvent? {
+    val repo = calendarRepository ?: return null
+    val events = repo.observeExternalEvents(0L, Long.MAX_VALUE).firstOrNull().orEmpty()
+    if (!eventId.isNullOrBlank()) {
+      events.firstOrNull { it.id == eventId }?.let { return it }
+    }
+    if (!title.isNullOrBlank()) {
+      val needle = title.trim().lowercase(Locale.US)
+      events.firstOrNull { it.title.trim().lowercase(Locale.US) == needle }?.let { return it }
+      events.firstOrNull { it.title.trim().lowercase(Locale.US).contains(needle) }?.let { return it }
+    }
+    return null
+  }
+
   private suspend fun resolveTask(taskId: String?, title: String?): TaskItem? {
     val allTasks = taskRepository.observeSmartList(SmartListType.ALL, nowMillis()).firstOrNull().orEmpty()
     if (!taskId.isNullOrBlank()) {
@@ -613,5 +872,6 @@ class AssistantActionExecutor(
 
   companion object {
     private const val DAY_MILLIS = 86_400_000L
+    const val LOCAL_EVENTS_ACCOUNT_ID = "nyx_local_events"
   }
 }

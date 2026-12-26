@@ -13,12 +13,26 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AssistantMemory, AssistantProposal, SyncEntity, User, utc_now, uuid_string
+from app.models import (
+    AssistantMemory,
+    AssistantProposal,
+    ExternalCalendarAccountModel,
+    ExternalCalendarEventModel,
+    SyncEntity,
+    User,
+    utc_now,
+    uuid_string,
+)
 from app.schemas import (
     AssistantControlAction,
     AssistantMode,
     ProposedTaskItem,
     WorkspaceContextSnapshot,
+)
+from app.services.calendar_dedup import (
+    deduplicate_events,
+    detect_conflicts,
+    find_free_slots,
 )
 from app.services.nyx_ai_skills import select_skill
 from app.services.ollama_client import OllamaClient
@@ -48,6 +62,11 @@ _VALID_ACTION_TYPES = frozenset(
         "DELETE_COUNTDOWN",
         "UPDATE_PREFERENCE",
         "NAVIGATE",
+        "SYNC_CALENDARS",
+        "PROMOTE_EVENT_TO_TASK",
+        "CREATE_CALENDAR_EVENT",
+        "TIME_BLOCK_TASK",
+        "TOGGLE_CALENDAR_ACCOUNT",
     }
 )
 _DESTRUCTIVE_ACTION_TYPES = frozenset(
@@ -68,14 +87,17 @@ _MAX_AGENT_STEPS = 5
 
 MODE_INSTRUCTIONS: dict[AssistantMode, str] = {
     "chat": (
-        "Answer clearly and strategically. Propose concrete tasks only when the user "
-        "asks for a plan, tasks, or actionable next steps; otherwise set proposal to null. "
-        "Queue control actions only when the user requests direct Nyx actions."
+        "Answer clearly and strategically. Treat calendar events as first-class non-task "
+        "commitments; only suggest PROMOTE_EVENT_TO_TASK for actionable calendar items. "
+        "Propose concrete tasks only when the user asks for a plan, tasks, or actionable next "
+        "steps; otherwise set proposal to null. Queue control actions only when the user "
+        "requests direct Nyx actions."
     ),
     "plan_day": (
-        "Build a realistic, focused daily plan ordered by leverage and urgency. "
+        "Build a realistic, focused daily plan around deduplicated calendar commitments and "
+        "open free windows (never double-booking meetings or counting cancelled duplicates). "
         "Return a proposal with prioritized tasks, time estimates in pomodoros (25 min each), "
-        "and concise notes."
+        "and concise notes referencing open slots. Flag calendar conflicts when present."
     ),
     "break_down_project": (
         "Decompose the project or goal into parent milestone tasks and nested concrete subtasks "
@@ -96,13 +118,14 @@ MODE_INSTRUCTIONS: dict[AssistantMode, str] = {
         "queue CHECK_IN_HABIT or CREATE_HABIT control actions where helpful."
     ),
     "focus_sprint": (
-        "Pick the single highest-leverage task for right now based on priority, deadlines, and "
-        "recent focus minutes. Queue a START_FOCUS control action with durationMinutes, task title, "
-        "and optional soundscape."
+        "Pick the single highest-leverage task for right now based on priority, deadlines, "
+        "recent focus minutes, and free calendar windows. Queue a START_FOCUS control action "
+        "fitted to the available slot with durationMinutes, task title, and optional soundscape."
     ),
     "weekly_review": (
-        "Synthesize active tasks, habit consistency, recent focus minutes, and upcoming countdowns. "
-        "Highlight wins and risks, and stage next-week priorities via a task proposal or actions."
+        "Synthesize active tasks, deduplicated calendar load (conflicts and cancelled mirrors), "
+        "habit consistency, recent focus minutes, and upcoming countdowns. Highlight wins and "
+        "risks, promote actionable calendar items if useful, and stage next-week priorities."
     ),
 }
 
@@ -111,6 +134,11 @@ You are concise, pragmatic, calm, and action-oriented. You help users turn goals
 messy notes, and priorities into clear, executable task plans inside Nyx.
 
 IMPORTANT:
+- Treat external calendar events as first-class non-task commitments (meetings, appointments,
+  focus blocks). Do NOT create duplicate tasks for ordinary calendar meetings. Only use
+  `PROMOTE_EVENT_TO_TASK` for actionable calendar candidates (e.g. deadlines, bills, reminders).
+- Respect cross-calendar deduplication: cancelled duplicate mirrors are already merged, and
+  real overlaps are reported as conflicts. Schedule tasks and focus sprints into open free windows.
 - Never claim tasks have already been saved or modified. Your proposals are staged for
   user review before anything is written to their workspace.
 - Keep `reply` concise and helpful (markdown allowed, no filler).
@@ -522,7 +550,12 @@ async def build_workspace_context(
                     "id": row.entity_id,
                     "title": title,
                     "priority": payload.get("priority", "NONE"),
+                    "status": status,
+                    "startMillis": payload.get("startMillis"),
                     "dueMillis": payload.get("dueMillis"),
+                    "durationMinutes": payload.get("durationMinutes"),
+                    "isAllDay": bool(payload.get("isAllDay") in (1, True)),
+                    "isNote": int(payload.get("isNote") in (1, True)),
                     "listId": payload.get("listId"),
                 }
             )
@@ -554,15 +587,84 @@ async def build_workspace_context(
                 }
             )
 
+    # Load persisted external calendar accounts & events for this user.
+    cal_acc_result = await session.execute(
+        select(ExternalCalendarAccountModel).where(
+            ExternalCalendarAccountModel.user_id == user_id,
+            ExternalCalendarAccountModel.is_enabled.is_(True),
+        )
+    )
+    persisted_accounts = list(cal_acc_result.scalars().all())
+    calendar_accounts_by_id: dict[str, dict[str, Any]] = {}
+    calendar_accounts_out: list[dict[str, Any]] = []
+    for acc in persisted_accounts:
+        acc_dict = {
+            "id": acc.id,
+            "providerType": acc.provider_type,
+            "displayName": acc.display_name,
+            "accountIdentifier": acc.account_identifier,
+            "accountEmail": acc.account_email,
+            "colorHex": acc.color_hex,
+            "isEnabled": acc.is_enabled,
+            "isPrimary": acc.is_primary,
+        }
+        calendar_accounts_by_id[acc.id] = acc_dict
+        calendar_accounts_out.append(acc_dict)
+
+    raw_calendar_events: list[dict[str, Any]] = []
+    seen_event_keys: set[str] = set()
+    if calendar_accounts_by_id:
+        cal_evt_result = await session.execute(
+            select(ExternalCalendarEventModel)
+            .where(
+                ExternalCalendarEventModel.user_id == user_id,
+                ExternalCalendarEventModel.account_id.in_(calendar_accounts_by_id.keys()),
+            )
+            .order_by(ExternalCalendarEventModel.start_millis.asc())
+            .limit(200)
+        )
+        for evt in cal_evt_result.scalars().all():
+            evt_dict = {
+                "id": evt.id,
+                "accountId": evt.account_id,
+                "externalEventId": evt.external_event_id,
+                "iCalUid": evt.ical_uid,
+                "title": evt.title,
+                "description": evt.description,
+                "location": evt.location,
+                "conferenceUrl": evt.conference_url,
+                "organizerEmail": evt.organizer_email,
+                "attendeeCount": evt.attendee_count,
+                "startMillis": evt.start_millis,
+                "endMillis": evt.end_millis,
+                "isAllDay": evt.is_all_day,
+                "category": evt.category,
+                "responseStatus": evt.response_status,
+                "availability": evt.availability,
+                "isActionableCandidate": evt.is_actionable_candidate,
+                "linkedTaskId": evt.linked_task_id,
+                "colorHex": evt.color_hex,
+                "isReadOnly": evt.is_read_only,
+                "updatedAtMillis": evt.updated_at_millis,
+            }
+            dedup_key = evt.id
+            seen_event_keys.add(dedup_key)
+            if evt.external_event_id:
+                seen_event_keys.add(f"{evt.account_id}:{evt.external_event_id}:{evt.start_millis}")
+            raw_calendar_events.append(evt_dict)
+
     recent_focus_minutes = 0
     live_focus: dict[str, Any] | None = None
     preferences: dict[str, Any] = {}
+    client_calendar_summary: dict[str, Any] = {}
     if client_snapshot is not None:
         recent_focus_minutes = client_snapshot.recent_focus_minutes
         if client_snapshot.live_focus is not None:
             live_focus = dict(client_snapshot.live_focus)
         if client_snapshot.preferences:
             preferences = dict(client_snapshot.preferences)
+        if client_snapshot.calendar_summary:
+            client_calendar_summary = dict(client_snapshot.calendar_summary)
         for item in client_snapshot.lists:
             if len(lists_out) >= _MAX_CONTEXT_LISTS:
                 break
@@ -595,6 +697,43 @@ async def build_workspace_context(
             if title and key not in seen_countdown_keys:
                 seen_countdown_keys.add(key)
                 countdowns_out.append(item)
+        for acc_item in client_snapshot.calendar_accounts:
+            if not isinstance(acc_item, dict):
+                continue
+            acc_id = _trim_str(acc_item.get("id"), 128)
+            if acc_id and acc_id not in calendar_accounts_by_id:
+                calendar_accounts_by_id[acc_id] = dict(acc_item)
+                calendar_accounts_out.append(dict(acc_item))
+        for evt_item in client_snapshot.calendar_events:
+            if not isinstance(evt_item, dict):
+                continue
+            evt_id = _trim_str(evt_item.get("id"), 128)
+            acc_id = _trim_str(evt_item.get("accountId") or evt_item.get("account_id"), 128)
+            ext_id = _trim_str(
+                evt_item.get("externalEventId") or evt_item.get("external_event_id"), 255
+            )
+            start_ms = evt_item.get("startMillis", evt_item.get("start_millis"))
+            comp_key = f"{acc_id}:{ext_id}:{start_ms}" if ext_id and start_ms is not None else ""
+            if evt_id and evt_id in seen_event_keys:
+                continue
+            if comp_key and comp_key in seen_event_keys:
+                continue
+            if evt_id:
+                seen_event_keys.add(evt_id)
+            if comp_key:
+                seen_event_keys.add(comp_key)
+            raw_calendar_events.append(dict(evt_item))
+
+    dedup_result = deduplicate_events(raw_calendar_events, calendar_accounts_by_id)
+    merged_calendar_events = dedup_result["merged_events"]
+    calendar_conflicts = detect_conflicts(merged_calendar_events, include_declined=False)
+    calendar_summary = {
+        **client_calendar_summary,
+        "accountCount": len(calendar_accounts_out),
+        "eventCount": len(merged_calendar_events),
+        "duplicatesCancelled": dedup_result["suppressed_count"],
+        "conflictCount": len(calendar_conflicts),
+    }
 
     return {
         "todayUtc": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -605,6 +744,11 @@ async def build_workspace_context(
         "recentFocusMinutes": recent_focus_minutes,
         "liveFocus": live_focus,
         "preferences": preferences,
+        "calendarAccounts": calendar_accounts_out,
+        "calendarEvents": merged_calendar_events,
+        "calendarDuplicateGroups": dedup_result["duplicate_groups"],
+        "calendarConflicts": calendar_conflicts,
+        "calendarSummary": calendar_summary,
     }
 
 
@@ -684,6 +828,103 @@ NYX_AI_TOOLS: list[dict[str, Any]] = [
                     "pinnedOnly": {
                         "type": "boolean",
                         "description": "If true, only return pinned countdowns.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_calendar_events",
+            "description": (
+                "List deduplicated external calendar commitments across connected providers "
+                "(Google, Outlook, ICS, device). Events are non-task commitments."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring filter on title/location/description.",
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": [
+                            "MEETING",
+                            "FOCUS_BLOCK",
+                            "APPOINTMENT",
+                            "ALL_DAY_INFO",
+                            "REMINDER_OR_DEADLINE",
+                            "PERSONAL_EVENT",
+                        ],
+                        "description": "Optional category filter.",
+                    },
+                    "provider": {
+                        "type": "string",
+                        "description": "Optional provider filter (e.g. GOOGLE_CALENDAR, OUTLOOK, ICS).",
+                    },
+                    "includeDeclined": {
+                        "type": "boolean",
+                        "description": "If true, include declined invitations (default false).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of merged events to return (default 25).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_free_time_slots",
+            "description": (
+                "Find open, conflict-free time windows on a given day avoiding busy calendar "
+                "commitments and timed active tasks."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "dayStartMillis": {
+                        "type": "integer",
+                        "description": "UTC epoch millis on the target day (defaults to today UTC).",
+                    },
+                    "workStartHour": {
+                        "type": "integer",
+                        "description": "Workday start hour in UTC (0-23, default 8).",
+                    },
+                    "workEndHour": {
+                        "type": "integer",
+                        "description": "Workday end hour in UTC (1-24, default 20).",
+                    },
+                    "minDurationMinutes": {
+                        "type": "integer",
+                        "description": "Minimum free slot length in minutes (default 30).",
+                    },
+                    "includeDeclined": {
+                        "type": "boolean",
+                        "description": "If true, treat declined events as busy (default false).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_calendar_conflicts_and_duplicates",
+            "description": (
+                "Inspect real scheduling conflicts (overlapping busy events) and duplicate "
+                "groups cancelled across connected calendars."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "includeDeclined": {
+                        "type": "boolean",
+                        "description": "If true, include declined events when detecting conflicts (default false).",
                     },
                 },
             },
@@ -964,6 +1205,7 @@ def _build_agent_system_prompt(
 ) -> str:
     skill = select_skill(mode)
     memory_json = json.dumps(memories, ensure_ascii=False, separators=(",", ":"))
+    calendar_summary = context.get("calendarSummary") or {}
     context_summary = json.dumps(
         {
             "todayUtc": context.get("todayUtc"),
@@ -971,6 +1213,16 @@ def _build_agent_system_prompt(
             "listCount": len(context.get("lists", [])),
             "habitCount": len(context.get("habits", [])),
             "countdownCount": len(context.get("countdowns", [])),
+            "calendarEventCount": calendar_summary.get(
+                "eventCount", len(context.get("calendarEvents", []))
+            ),
+            "calendarDuplicatesCancelled": calendar_summary.get("duplicatesCancelled", 0),
+            "calendarConflictCount": calendar_summary.get(
+                "conflictCount", len(context.get("calendarConflicts", []))
+            ),
+            "calendarAccountCount": calendar_summary.get(
+                "accountCount", len(context.get("calendarAccounts", []))
+            ),
             "recentFocusMinutes": context.get("recentFocusMinutes", 0),
             "liveFocus": context.get("liveFocus"),
             "preferences": context.get("preferences", {}),
@@ -981,9 +1233,10 @@ def _build_agent_system_prompt(
     return (
         f"{SYSTEM_PROMPT}\n"
         "AGENTIC TOOLS:\n"
-        "- You have tools to inspect tasks, lists, habits/focus, countdowns, and user memories, "
-        "manage persistent user memory, stage task proposals for review, and queue control actions "
-        "for execution inside Nyx.\n"
+        "- You have tools to inspect tasks, lists, habits/focus, countdowns, calendars "
+        "(list_calendar_events, find_free_time_slots, get_calendar_conflicts_and_duplicates), "
+        "and user memories, manage persistent user memory, stage task proposals for review, "
+        "and queue control actions for execution inside Nyx.\n"
         "- Call `stage_task_proposal` whenever proposing new tasks (never claim tasks are already saved).\n"
         "- Call `queue_control_action` for direct client actions; destructive actions "
         "(DELETE_TASK, ARCHIVE_HABIT, DELETE_COUNTDOWN) always require user confirmation.\n"
@@ -1079,6 +1332,91 @@ async def run_nyx_ai_agent_loop(
                 if args.get("pinnedOnly") is True:
                     countdowns = [c for c in countdowns if c.get("isPinned") in (1, True)]
                 result_payload = {"countdowns": countdowns}
+            elif tool_name == "list_calendar_events":
+                merged_events = list(context.get("calendarEvents", []))
+                include_declined = args.get("includeDeclined") is True
+                query = _trim_str(args.get("query"), 128).lower()
+                category = _trim_str(args.get("category"), 32).upper()
+                provider = _trim_str(args.get("provider"), 32).upper()
+                raw_limit = args.get("limit")
+                limit = (
+                    int(raw_limit)
+                    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+                    else 25
+                )
+                limit = max(1, min(100, limit))
+                filtered: list[dict[str, Any]] = []
+                for evt in merged_events:
+                    primary = evt.get("primary", evt) if isinstance(evt, dict) else {}
+                    if not include_declined and str(primary.get("responseStatus", "NONE")).upper() == "DECLINED":
+                        continue
+                    if category and str(primary.get("category", "")).upper() != category:
+                        continue
+                    if provider:
+                        sources = evt.get("sources", []) if isinstance(evt, dict) else []
+                        if not any(provider in str(s.get("providerType", "")).upper() for s in sources):
+                            continue
+                    if query:
+                        haystack = " ".join(
+                            [
+                                str(primary.get("title", "")),
+                                str(evt.get("effectiveLocation") or primary.get("location", "")),
+                                str(evt.get("effectiveDescription") or primary.get("description", "")),
+                            ]
+                        ).lower()
+                        if query not in haystack:
+                            continue
+                    filtered.append(evt)
+                result_payload = {
+                    "events": filtered[:limit],
+                    "totalMatching": len(filtered),
+                    "duplicatesCancelled": (context.get("calendarSummary") or {}).get(
+                        "duplicatesCancelled", 0
+                    ),
+                }
+            elif tool_name == "find_free_time_slots":
+                merged_events = list(context.get("calendarEvents", []))
+                raw_day = args.get("dayStartMillis")
+                if isinstance(raw_day, (int, float)) and not isinstance(raw_day, bool):
+                    day_start_millis = int(raw_day)
+                else:
+                    day_start_millis = int(datetime.now(timezone.utc).timestamp() * 1000)
+                raw_ws = args.get("workStartHour")
+                work_start_hour = int(raw_ws) if isinstance(raw_ws, int) and not isinstance(raw_ws, bool) else 8
+                raw_we = args.get("workEndHour")
+                work_end_hour = int(raw_we) if isinstance(raw_we, int) and not isinstance(raw_we, bool) else 20
+                raw_min = args.get("minDurationMinutes")
+                min_duration = int(raw_min) if isinstance(raw_min, int) and not isinstance(raw_min, bool) else 30
+                include_declined = args.get("includeDeclined") is True
+                slots = find_free_slots(
+                    day_start_millis=day_start_millis,
+                    merged_events=merged_events,
+                    tasks=list(context.get("activeTasks", [])),
+                    work_start_hour=work_start_hour,
+                    work_end_hour=work_end_hour,
+                    min_duration_minutes=min_duration,
+                    include_declined=include_declined,
+                )
+                result_payload = {
+                    "freeSlots": slots,
+                    "slotCount": len(slots),
+                    "workStartHour": work_start_hour,
+                    "workEndHour": work_end_hour,
+                    "minDurationMinutes": min_duration,
+                }
+            elif tool_name == "get_calendar_conflicts_and_duplicates":
+                merged_events = list(context.get("calendarEvents", []))
+                include_declined = args.get("includeDeclined") is True
+                conflicts = detect_conflicts(merged_events, include_declined=include_declined)
+                dup_groups = list(context.get("calendarDuplicateGroups", []))
+                result_payload = {
+                    "conflicts": conflicts,
+                    "conflictCount": len(conflicts),
+                    "duplicatesCancelled": (context.get("calendarSummary") or {}).get(
+                        "duplicatesCancelled", 0
+                    ),
+                    "duplicateGroups": dup_groups,
+                }
             elif tool_name == "list_user_memories":
                 async with session.begin():
                     current_memories = await _load_user_memories(session, user_id)

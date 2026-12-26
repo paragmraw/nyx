@@ -6,7 +6,10 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.nyx.core.domain.model.AmbientSoundscape
+import com.nyx.core.domain.model.CalendarAvailability
+import com.nyx.core.domain.model.CalendarEventCategory
 import com.nyx.core.domain.model.CalendarProviderType
+import com.nyx.core.domain.model.CalendarResponseStatus
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.CountdownMode
 import com.nyx.core.domain.model.FocusMode
@@ -131,7 +134,11 @@ data class ExternalCalendarAccountEntity(
   val colorHex: String = "#6366F1",
   val isTwoWaySync: Boolean = true,
   val isEnabled: Boolean = true,
-  val lastSyncedMillis: Long? = null
+  val lastSyncedMillis: Long? = null,
+  val externalCalendarId: String? = null,
+  val accountEmail: String? = null,
+  val isPrimary: Boolean = false,
+  val syncStatusMessage: String? = null
 )
 
 @Entity(
@@ -157,5 +164,28 @@ data class ExternalCalendarEventEntity(
   val endMillis: Long,
   val isAllDay: Boolean = false,
   val colorHex: String = "#6366F1",
-  val isReadOnly: Boolean = false
+  val isReadOnly: Boolean = false,
+  val iCalUid: String? = null,
+  val organizerEmail: String? = null,
+  val attendeeCount: Int = 0,
+  val conferenceUrl: String? = null,
+  val category: CalendarEventCategory = CalendarEventCategory.PERSONAL_EVENT,
+  val responseStatus: CalendarResponseStatus = CalendarResponseStatus.NONE,
+  val availability: CalendarAvailability = CalendarAvailability.BUSY,
+  val isActionableCandidate: Boolean = false,
+  val linkedTaskId: String? = null,
+  val dedupGroupId: String? = null,
+  val isDuplicateSuppressed: Boolean = false,
+  val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+  tableName = "calendar_dedup_overrides",
+  indices = [Index(value = ["eventKeyA", "eventKeyB"], unique = true)]
+)
+data class CalendarDedupOverrideEntity(
+  @PrimaryKey val id: String,
+  val eventKeyA: String,
+  val eventKeyB: String,
+  val createdAtMillis: Long = System.currentTimeMillis()
 )

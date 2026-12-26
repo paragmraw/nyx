@@ -166,6 +166,41 @@ enum class CalendarProviderType {
 }
 
 @Serializable
+enum class CalendarEventCategory(val displayName: String) {
+  MEETING("Meeting"),
+  FOCUS_BLOCK("Focus Block"),
+  APPOINTMENT("Appointment"),
+  ALL_DAY_INFO("All-day"),
+  REMINDER_OR_DEADLINE("Actionable"),
+  PERSONAL_EVENT("Event")
+}
+
+@Serializable
+enum class CalendarResponseStatus {
+  ACCEPTED,
+  TENTATIVE,
+  DECLINED,
+  NEEDS_ACTION,
+  NONE
+}
+
+@Serializable
+enum class CalendarAvailability {
+  BUSY,
+  FREE,
+  TENTATIVE,
+  OUT_OF_OFFICE
+}
+
+@Serializable
+enum class DedupMatchReason(val displayName: String) {
+  EXACT_ICAL_UID("Exact iCal UID"),
+  SAME_TIME_AND_TITLE("Same time & title"),
+  FUZZY_CROSS_PROVIDER("Similar title & time"),
+  BLOCKER_MIRROR("Busy blocker mirror")
+}
+
+@Serializable
 data class ExternalCalendarAccount(
   val id: String,
   val providerType: CalendarProviderType,
@@ -175,7 +210,11 @@ data class ExternalCalendarAccount(
   val colorHex: String = "#6366F1",
   val isTwoWaySync: Boolean = true,
   val isEnabled: Boolean = true,
-  val lastSyncedMillis: Long? = null
+  val lastSyncedMillis: Long? = null,
+  val externalCalendarId: String? = null,
+  val accountEmail: String? = null,
+  val isPrimary: Boolean = false,
+  val syncStatusMessage: String? = null
 )
 
 @Serializable
@@ -190,5 +229,70 @@ data class ExternalCalendarEvent(
   val endMillis: Long,
   val isAllDay: Boolean = false,
   val colorHex: String = "#6366F1",
-  val isReadOnly: Boolean = false
+  val isReadOnly: Boolean = false,
+  val iCalUid: String? = null,
+  val organizerEmail: String? = null,
+  val attendeeCount: Int = 0,
+  val conferenceUrl: String? = null,
+  val category: CalendarEventCategory = CalendarEventCategory.PERSONAL_EVENT,
+  val responseStatus: CalendarResponseStatus = CalendarResponseStatus.NONE,
+  val availability: CalendarAvailability = CalendarAvailability.BUSY,
+  val isActionableCandidate: Boolean = false,
+  val linkedTaskId: String? = null,
+  val dedupGroupId: String? = null,
+  val isDuplicateSuppressed: Boolean = false,
+  val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class CalendarEventSourceBadge(
+  val accountId: String,
+  val providerType: CalendarProviderType,
+  val displayName: String,
+  val colorHex: String,
+  val eventId: String
+)
+
+@Serializable
+data class MergedCalendarEvent(
+  val primary: ExternalCalendarEvent,
+  val duplicates: List<ExternalCalendarEvent> = emptyList(),
+  val sources: List<CalendarEventSourceBadge> = emptyList(),
+  val matchReason: DedupMatchReason? = null,
+  val confidence: Float = 1f,
+  val effectiveLocation: String = primary.location,
+  val effectiveConferenceUrl: String? = primary.conferenceUrl,
+  val effectiveDescription: String = primary.description
+)
+
+@Serializable
+data class CalendarDedupOverride(
+  val id: String,
+  val eventKeyA: String,
+  val eventKeyB: String,
+  val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class CalendarConflict(
+  val eventA: MergedCalendarEvent,
+  val eventB: MergedCalendarEvent,
+  val overlapStartMillis: Long,
+  val overlapEndMillis: Long
+)
+
+@Serializable
+data class FreeTimeSlot(
+  val startMillis: Long,
+  val endMillis: Long
+) {
+  val durationMinutes: Int
+    get() = ((endMillis - startMillis) / 60_000L).toInt()
+}
+
+@Serializable
+data class CalendarDeduplicationResult(
+  val mergedEvents: List<MergedCalendarEvent>,
+  val suppressedCount: Int,
+  val duplicateGroups: List<MergedCalendarEvent>
 )

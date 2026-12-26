@@ -107,7 +107,10 @@ data class WorkspaceContextSnapshotDto(
   val recentFocusMinutes: Int = 0,
   val countdowns: List<JsonObject> = emptyList(),
   val liveFocus: JsonObject? = null,
-  val preferences: JsonObject? = null
+  val preferences: JsonObject? = null,
+  val calendarEvents: List<JsonObject> = emptyList(),
+  val calendarAccounts: List<JsonObject> = emptyList(),
+  val calendarSummary: JsonObject? = null
 )
 
 @Serializable

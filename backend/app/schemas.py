@@ -375,6 +375,11 @@ ControlActionType = Literal[
     "DELETE_COUNTDOWN",
     "UPDATE_PREFERENCE",
     "NAVIGATE",
+    "SYNC_CALENDARS",
+    "PROMOTE_EVENT_TO_TASK",
+    "CREATE_CALENDAR_EVENT",
+    "TIME_BLOCK_TASK",
+    "TOGGLE_CALENDAR_ACCOUNT",
 ]
 ProposalStatus = Literal["pending_review", "committed", "rejected"]
 TaskPriorityLiteral = Literal["NONE", "LOW", "MEDIUM", "HIGH"]
@@ -459,10 +464,13 @@ class WorkspaceContextSnapshot(ApiModel):
     countdowns: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
     live_focus: dict[str, Any] | None = None
     preferences: dict[str, Any] = Field(default_factory=dict)
+    calendar_events: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    calendar_accounts: list[dict[str, Any]] = Field(default_factory=list, max_length=30)
+    calendar_summary: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("preferences", mode="before")
+    @field_validator("preferences", "calendar_summary", mode="before")
     @classmethod
-    def coerce_none_preferences(cls, value: Any) -> Any:
+    def coerce_none_dicts(cls, value: Any) -> Any:
         return {} if value is None else value
 
 
@@ -508,3 +516,95 @@ class AssistantMemoryResponse(ApiModel):
     category: MemoryCategory
     created_at: datetime
     updated_at: datetime
+
+
+class CalendarStatusResponse(ApiModel):
+    connected_account_count: int
+    enabled_account_count: int
+    google_oauth_configured: bool = Field(alias="googleOAuthConfigured")
+    outlook_oauth_configured: bool = Field(alias="outlookOAuthConfigured")
+    ics_sync_supported: bool = True
+    device_sync_supported: bool = True
+
+
+class CalendarAccountUpsertRequest(RequestModel):
+    id: str | None = Field(default=None, max_length=128)
+    provider_type: str = Field(min_length=1, max_length=32)
+    display_name: str = Field(min_length=1, max_length=255)
+    account_identifier: str = Field(min_length=1, max_length=255)
+    account_email: str | None = Field(default=None, max_length=255)
+    subscription_url: str | None = Field(default=None, max_length=2048)
+    color_hex: str = Field(default="#6366F1", max_length=16)
+    is_enabled: bool = True
+    is_primary: bool = False
+
+
+class CalendarAccountResponse(ApiModel):
+    id: str
+    provider_type: str
+    display_name: str
+    account_identifier: str
+    account_email: str | None = None
+    subscription_url: str | None = None
+    color_hex: str
+    is_enabled: bool
+    is_primary: bool
+    last_synced_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CalendarEventPushItem(RequestModel):
+    id: str | None = Field(default=None, max_length=128)
+    account_id: str = Field(min_length=1, max_length=128)
+    external_event_id: str = Field(min_length=1, max_length=255)
+    ical_uid: str | None = Field(default=None, alias="iCalUid", max_length=255)
+    title: str = Field(min_length=1, max_length=512)
+    description: str = Field(default="", max_length=16_000)
+    location: str = Field(default="", max_length=512)
+    conference_url: str | None = Field(default=None, max_length=2048)
+    organizer_email: str | None = Field(default=None, max_length=255)
+    attendee_count: int = Field(default=0, ge=0, le=10_000)
+    start_millis: int = Field(ge=0, le=MAX_INT64)
+    end_millis: int = Field(ge=0, le=MAX_INT64)
+    is_all_day: bool = False
+    category: str | None = Field(default=None, max_length=32)
+    response_status: str = Field(default="NONE", max_length=32)
+    availability: str = Field(default="BUSY", max_length=32)
+    is_actionable_candidate: bool | None = None
+    linked_task_id: str | None = Field(default=None, max_length=128)
+    color_hex: str = Field(default="#6366F1", max_length=16)
+    is_read_only: bool = False
+    updated_at_millis: int = Field(default=0, ge=0, le=MAX_INT64)
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        extra="ignore",
+    )
+
+
+class CalendarSyncPushRequest(RequestModel):
+    accounts: list[CalendarAccountUpsertRequest] = Field(default_factory=list, max_length=50)
+    events: list[CalendarEventPushItem] = Field(default_factory=list, max_length=2000)
+
+
+class CalendarSyncPushResponse(ApiModel):
+    account_count: int
+    event_count: int
+    merged_event_count: int
+    duplicates_cancelled: int
+    conflicts_count: int
+
+
+class CalendarIcsSyncResponse(ApiModel):
+    account_id: str
+    event_count: int
+    last_synced_at: datetime
+
+
+class CalendarEventsResponse(ApiModel):
+    events: list[dict[str, Any]]
+    duplicates_cancelled: int
+    duplicate_groups: list[dict[str, Any]]
+    conflicts: list[dict[str, Any]]

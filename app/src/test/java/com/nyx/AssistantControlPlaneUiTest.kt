@@ -443,7 +443,7 @@ class AssistantControlPlaneUiTest {
   @Test
   fun `slash suggestions render as chips and tapping one applies the exact option`() {
     val suggestions = NyxAiSlashCommands.filter { it.command.startsWith("/c") }
-    assertEquals(3, suggestions.size)
+    assertEquals(5, suggestions.size)
     val applied = mutableListOf<SlashCommandOption>()
     setScreen(AssistantUiState(composerText = "/c", slashSuggestions = suggestions)) {
       AssistantScreenContent(state = it, onApplySlashSuggestion = { o -> applied += o })
