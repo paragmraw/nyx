@@ -27,6 +27,20 @@ data class AuthResponse(
 )
 
 @Serializable
+data class PasskeyBeginRequest(
+  val username: String? = null,
+  val deviceLabel: String
+)
+
+@Serializable
+data class PasskeyBeginResponse(
+  val flow: String,
+  val challengeId: String,
+  val optionsJson: String,
+  val expiresIn: Long
+)
+
+@Serializable
 data class PasskeyRegisterOptionsRequest(
   val username: String? = null,
   val displayName: String? = null,

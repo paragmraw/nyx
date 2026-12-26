@@ -86,14 +86,8 @@ import com.nyx.core.sync.CloudSyncStatus
 import java.text.DateFormat
 import java.util.Date
 
-private enum class CloudAuthTab {
-  SIGN_IN,
-  CREATE_ACCOUNT
-}
-
 private enum class CloudAuthAction {
-  SIGN_IN,
-  REGISTER,
+  CONTINUE,
   PAIR,
   SIGN_OUT
 }
@@ -115,8 +109,11 @@ fun SettingsScreen(
   linkedDevices: List<LinkedDeviceSummary> = emptyList(),
   isLoadingDevices: Boolean = false,
   deviceManagementError: String? = null,
-  onSignInWithPasskey: () -> Unit,
-  onRegisterWithPasskey: (String) -> Unit,
+  onSignInWithPasskey: () -> Unit = {},
+  onRegisterWithPasskey: (String) -> Unit = {},
+  onContinueWithPasskey: (String?) -> Unit = { username ->
+    if (username.isNullOrBlank()) onSignInWithPasskey() else onRegisterWithPasskey(username)
+  },
   onAddPasskey: () -> Unit = {},
   onStartPairing: () -> Unit = {},
   onCancelPairing: () -> Unit = {},
@@ -145,7 +142,6 @@ fun SettingsScreen(
   val context = LocalContext.current
   var pendingExportPayload by remember { mutableStateOf<String?>(null) }
   var cloudUsername by rememberSaveable { mutableStateOf("") }
-  var selectedAuthTab by rememberSaveable { mutableStateOf(CloudAuthTab.SIGN_IN) }
   var activeAuthAction by remember { mutableStateOf<CloudAuthAction?>(null) }
   var showSignOutConfirm by remember { mutableStateOf(false) }
   var showApprovePairingDialog by remember { mutableStateOf(false) }
@@ -158,7 +154,6 @@ fun SettingsScreen(
   LaunchedEffect(authState.isSignedIn) {
     if (authState.isSignedIn) {
       cloudUsername = ""
-      selectedAuthTab = CloudAuthTab.SIGN_IN
     } else {
       showSignOutConfirm = false
       showApprovePairingDialog = false
@@ -538,171 +533,110 @@ fun SettingsScreen(
           val authEnabled = !authState.isBusy && authState.configurationMessage == null
           val trimmedUsername = cloudUsername.trim()
           val usernameIsValid = USERNAME_PATTERN.matches(trimmedUsername)
+          val canContinue = authEnabled && (trimmedUsername.isEmpty() || usernameIsValid)
           val showUsernameError = trimmedUsername.isNotEmpty() && !usernameIsValid
 
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            FilterChip(
-              selected = selectedAuthTab == CloudAuthTab.SIGN_IN,
-              onClick = {
-                if (selectedAuthTab != CloudAuthTab.SIGN_IN) {
-                  selectedAuthTab = CloudAuthTab.SIGN_IN
-                  onClearAuthMessages()
+          Text(
+            text = "Enter your username to sign in or create an account with a passkey — or leave it blank to sign in with a saved passkey.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(Modifier.height(12.dp))
+          OutlinedTextField(
+            value = cloudUsername,
+            onValueChange = {
+              cloudUsername = it
+              if (authState.error != null) onClearAuthMessages()
+            },
+            label = { Text("Username (optional for saved passkey)") },
+            singleLine = true,
+            enabled = !authState.isBusy,
+            isError = showUsernameError,
+            supportingText = {
+              Text(
+                text = "3–32 characters: letters, numbers, ., _, or -",
+                color = if (showUsernameError) {
+                  MaterialTheme.colorScheme.error
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
                 }
-              },
-              label = { Text("Sign in") },
-              modifier = Modifier.testTag("cloud_auth_tab_sign_in")
-            )
-            FilterChip(
-              selected = selectedAuthTab == CloudAuthTab.CREATE_ACCOUNT,
-              onClick = {
-                if (selectedAuthTab != CloudAuthTab.CREATE_ACCOUNT) {
-                  selectedAuthTab = CloudAuthTab.CREATE_ACCOUNT
+              )
+            },
+            keyboardOptions = KeyboardOptions(
+              keyboardType = KeyboardType.Ascii,
+              imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+              onDone = {
+                if (canContinue) {
+                  activeAuthAction = CloudAuthAction.CONTINUE
                   onClearAuthMessages()
+                  onContinueWithPasskey(trimmedUsername.ifEmpty { null })
                 }
-              },
-              label = { Text("Create account") },
-              modifier = Modifier.testTag("cloud_auth_tab_create_account")
-            )
-          }
+              }
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("cloud_username_field")
+          )
           Spacer(Modifier.height(10.dp))
-
-          if (selectedAuthTab == CloudAuthTab.SIGN_IN) {
+          Button(
+            onClick = {
+              activeAuthAction = CloudAuthAction.CONTINUE
+              onClearAuthMessages()
+              onContinueWithPasskey(trimmedUsername.ifEmpty { null })
+            },
+            enabled = canContinue,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("cloud_passkey_continue_button")
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Key,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.size(8.dp))
             Text(
-              text = "Sign in with a passkey saved on this device, or link from a device that's already signed in.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
+              if (authState.isBusy && activeAuthAction == CloudAuthAction.CONTINUE) {
+                "Continuing…"
+              } else {
+                "Continue with Passkey"
+              }
             )
-            Spacer(Modifier.height(12.dp))
-            Button(
-              onClick = {
-                activeAuthAction = CloudAuthAction.SIGN_IN
-                onClearAuthMessages()
-                onSignInWithPasskey()
-              },
-              enabled = authEnabled,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cloud_passkey_sign_in_button")
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Key,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-              )
-              Spacer(Modifier.size(8.dp))
-              Text(
-                if (authState.isBusy && activeAuthAction == CloudAuthAction.SIGN_IN) {
-                  "Signing in…"
-                } else {
-                  "Sign in with Passkey"
-                }
-              )
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-              onClick = {
-                activeAuthAction = CloudAuthAction.PAIR
-                onClearAuthMessages()
-                onStartPairing()
-              },
-              enabled = authEnabled,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cloud_link_device_button")
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.QrCode2,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-              )
-              Spacer(Modifier.size(8.dp))
-              Text(
-                if (authState.isBusy && activeAuthAction == CloudAuthAction.PAIR) {
-                  "Starting pairing…"
-                } else {
-                  "Link via QR or Code"
-                }
-              )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-              text = "Already signed in on another phone or tablet? Link this device in seconds without typing.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          } else {
-            Text(
-              text = "Pick a username and save a passkey on this device. You can link more devices afterward.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-              value = cloudUsername,
-              onValueChange = {
-                cloudUsername = it
-                if (authState.error != null) onClearAuthMessages()
-              },
-              label = { Text("Username") },
-              singleLine = true,
-              enabled = !authState.isBusy,
-              isError = showUsernameError,
-              supportingText = {
-                Text(
-                  text = "3–32 characters: letters, numbers, ., _, or -",
-                  color = if (showUsernameError) {
-                    MaterialTheme.colorScheme.error
-                  } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  }
-                )
-              },
-              keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Ascii,
-                imeAction = ImeAction.Done
-              ),
-              keyboardActions = KeyboardActions(
-                onDone = {
-                  if (usernameIsValid && authEnabled) {
-                    activeAuthAction = CloudAuthAction.REGISTER
-                    onClearAuthMessages()
-                    onRegisterWithPasskey(trimmedUsername)
-                  }
-                }
-              ),
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cloud_username_field")
-            )
-            Spacer(Modifier.height(10.dp))
-            Button(
-              onClick = {
-                activeAuthAction = CloudAuthAction.REGISTER
-                onClearAuthMessages()
-                onRegisterWithPasskey(trimmedUsername)
-              },
-              enabled = usernameIsValid && authEnabled,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cloud_passkey_register_button")
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Key,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-              )
-              Spacer(Modifier.size(8.dp))
-              Text(
-                if (authState.isBusy && activeAuthAction == CloudAuthAction.REGISTER) {
-                  "Creating account…"
-                } else {
-                  "Create account with Passkey"
-                }
-              )
-            }
           }
+          Spacer(Modifier.height(8.dp))
+          OutlinedButton(
+            onClick = {
+              activeAuthAction = CloudAuthAction.PAIR
+              onClearAuthMessages()
+              onStartPairing()
+            },
+            enabled = authEnabled,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("cloud_link_device_button")
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.QrCode2,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+              if (authState.isBusy && activeAuthAction == CloudAuthAction.PAIR) {
+                "Starting pairing…"
+              } else {
+                "Link via QR or Code"
+              }
+            )
+          }
+          Spacer(Modifier.height(6.dp))
+          Text(
+            text = "Already signed in on another phone or tablet? Link this device without a passkey.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
         }
         authState.error?.let { message ->
           Spacer(Modifier.height(8.dp))

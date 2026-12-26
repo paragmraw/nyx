@@ -166,6 +166,18 @@ class NyxAppViewModel @Inject constructor(
     focusTimerController.configure(taskId = taskId, taskTitle = taskTitle.ifBlank { "Task Focus" })
   }
 
+  fun continueWithPasskey(passkeyClient: PasskeyCredentialClient, username: String?) {
+    viewModelScope.launch {
+      authRepository.continueWithPasskey(
+        passkeyClient = passkeyClient,
+        deviceLabel = currentDeviceLabel(),
+        username = username
+      ).onSuccess {
+        syncScheduler.requestImmediate()
+      }
+    }
+  }
+
   fun signInWithPasskey(passkeyClient: PasskeyCredentialClient, usernameHint: String? = null) {
     viewModelScope.launch {
       authRepository.signInWithPasskey(

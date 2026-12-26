@@ -28,6 +28,19 @@ class DtoSerializationTest {
 
   @Test
   fun `passkey DTOs round-trip wire JSON cleanly`() {
+    val beginReq = PasskeyBeginRequest(username = "alice", deviceLabel = "Pixel 9")
+    assertEquals(
+      beginReq,
+      json.decodeFromString<PasskeyBeginRequest>(json.encodeToString(beginReq))
+    )
+    val beginNullReq = PasskeyBeginRequest(username = null, deviceLabel = "Pixel 9")
+    assertFalse(json.encodeToString(beginNullReq).contains("username"))
+    val beginResp = json.decodeFromString<PasskeyBeginResponse>(
+      """{"flow":"register","challengeId":"c1","optionsJson":"{}","expiresIn":300}"""
+    )
+    assertEquals("register", beginResp.flow)
+    assertEquals("c1", beginResp.challengeId)
+
     val registerOptsReq = PasskeyRegisterOptionsRequest(
       username = "alice",
       displayName = "Alice",

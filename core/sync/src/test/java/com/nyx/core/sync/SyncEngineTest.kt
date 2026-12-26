@@ -14,6 +14,7 @@ import com.nyx.core.network.api.PairingApproveResponse
 import com.nyx.core.network.api.PairingCreateResponse
 import com.nyx.core.network.api.PairingLookupResponse
 import com.nyx.core.network.api.PairingStatusResponse
+import com.nyx.core.network.api.PasskeyBeginResponse
 import com.nyx.core.network.api.PasskeyCredentialSummary
 import com.nyx.core.network.api.PasskeyOptionsResponse
 import com.nyx.core.network.api.PasskeyRegistrationResponse
@@ -203,6 +204,11 @@ private class FakeCloudApi : CloudApi {
   val calls = mutableListOf<String>()
   var pushHandler: (PushRequest) -> PushResponse = { PushResponse(emptyList()) }
   var pullHandler: (Long) -> PullResponse = { PullResponse(emptyList(), it, false) }
+
+  override suspend fun beginPasskeyFlow(
+    username: String?,
+    deviceLabel: String
+  ): PasskeyBeginResponse = throw UnsupportedOperationException()
 
   override suspend fun beginPasskeyRegistration(
     username: String?,

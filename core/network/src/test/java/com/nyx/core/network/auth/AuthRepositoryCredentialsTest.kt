@@ -10,6 +10,7 @@ import com.nyx.core.network.api.PairingApproveResponse
 import com.nyx.core.network.api.PairingCreateResponse
 import com.nyx.core.network.api.PairingLookupResponse
 import com.nyx.core.network.api.PairingStatusResponse
+import com.nyx.core.network.api.PasskeyBeginResponse
 import com.nyx.core.network.api.PasskeyCredentialSummary
 import com.nyx.core.network.api.PasskeyOptionsResponse
 import com.nyx.core.network.api.PasskeyRegistrationResponse
@@ -79,6 +80,13 @@ class AuthRepositoryCredentialsTest {
   }
 
   private open class FakeApi : CloudApi {
+    var beginFlowHandler: (String?, String) -> PasskeyBeginResponse = { username, _ ->
+      if (username == null) {
+        PasskeyBeginResponse("authenticate", "auth-chal-1", """{"challenge":"auth"}""", 300)
+      } else {
+        PasskeyBeginResponse("register", "reg-chal-1", """{"challenge":"reg"}""", 300)
+      }
+    }
     var beginRegisterHandler: (String?, String?, String) -> PasskeyOptionsResponse = { _, _, _ ->
       PasskeyOptionsResponse("reg-chal-1", """{"challenge":"reg"}""", 300)
     }
@@ -104,6 +112,11 @@ class AuthRepositoryCredentialsTest {
     var logoutHandler: () -> Unit = {}
 
     val cancelledPairings = mutableListOf<Pair<String, String>>()
+
+    override suspend fun beginPasskeyFlow(
+      username: String?,
+      deviceLabel: String
+    ): PasskeyBeginResponse = beginFlowHandler(username, deviceLabel)
 
     override suspend fun beginPasskeyRegistration(
       username: String?,
@@ -568,7 +581,11 @@ class AuthRepositoryCredentialsTest {
     )
     assertTrue(
       repo.failureMessage(CloudApiException(409, "taken", "username_taken"), AuthAttempt.REGISTER)
-        .contains("already taken")
+        .contains("just registered")
+    )
+    assertTrue(
+      repo.failureMessage(CloudApiException(409, "nopk", "account_has_no_passkeys"), AuthAttempt.SIGN_IN)
+        .contains("no passkeys")
     )
     assertTrue(
       repo.failureMessage(CloudApiException(401, "bad", "invalid_passkey"), AuthAttempt.SIGN_IN)
@@ -594,5 +611,101 @@ class AuthRepositoryCredentialsTest {
       repo.failureMessage(IOException("no route"), AuthAttempt.SIGN_IN)
         .contains("Cannot reach Nyx cloud")
     )
+  }
+
+  @Test
+  fun `continueWithPasskey registers when backend returns register flow`() = runBlocking {
+    val api = FakeApi().apply {
+      beginFlowHandler = { username, label ->
+        assertEquals("new-user", username)
+        assertEquals("Pixel 9", label)
+        PasskeyBeginResponse("register", "reg-1", """{"rp":{"id":"nyx.parag.tech"}}""", 300)
+      }
+      completeRegisterHandler = { challengeId, credentialJson, label, authenticated ->
+        assertEquals("reg-1", challengeId)
+        assertEquals("""{"id":"new-cred"}""", credentialJson)
+        assertEquals("Pixel 9", label)
+        assertFalse(authenticated)
+        registrationSuccess
+      }
+    }
+    val passkeys = FakePasskeyClient()
+    val store = FakeStore()
+    val repo = repository(api = api, store = store)
+
+    val result = repo.continueWithPasskey(passkeys, "Pixel 9", "  new-user  ")
+    assertTrue(result.isSuccess)
+    assertEquals(1, passkeys.createdRequests.size)
+    assertTrue(passkeys.getRequests.isEmpty())
+    val state = withTimeout(5_000) { repo.state.first { it.isSignedIn } }
+    assertTrue(state.isSignedIn)
+  }
+
+  @Test
+  fun `continueWithPasskey authenticates when backend returns authenticate flow`() = runBlocking {
+    val api = FakeApi().apply {
+      beginFlowHandler = { username, label ->
+        assertEquals("alice", username)
+        assertEquals("Pixel 9", label)
+        PasskeyBeginResponse("authenticate", "auth-1", """{"challenge":"abc"}""", 300)
+      }
+      completeAuthHandler = { challengeId, credentialJson, label ->
+        assertEquals("auth-1", challengeId)
+        assertEquals("""{"id":"asserted-cred"}""", credentialJson)
+        assertEquals("Pixel 9", label)
+        authSuccess
+      }
+    }
+    val passkeys = FakePasskeyClient()
+    val repo = repository(api = api)
+
+    val result = repo.continueWithPasskey(passkeys, "Pixel 9", "alice")
+    assertTrue(result.isSuccess)
+    assertEquals(1, passkeys.getRequests.size)
+    assertTrue(passkeys.createdRequests.isEmpty())
+    val state = withTimeout(5_000) { repo.state.first { it.isSignedIn } }
+    assertTrue(state.isSignedIn)
+  }
+
+  @Test
+  fun `continueWithPasskey shows actionable error on PasskeyNoCredentialException`() = runBlocking {
+    val api = FakeApi().apply {
+      beginFlowHandler = { _, _ ->
+        PasskeyBeginResponse("authenticate", "auth-2", """{"challenge":"xyz"}""", 300)
+      }
+    }
+    val passkeys = FakePasskeyClient(
+      getResult = { Result.failure(PasskeyNoCredentialException("missing")) }
+    )
+    val repo = repository(api = api)
+
+    val withUser = repo.continueWithPasskey(passkeys, "Pixel 9", "alice")
+    assertTrue(withUser.isFailure)
+    val withUserState = withTimeout(5_000) { repo.state.first { it.error?.contains("alice") == true } }
+    assertTrue(withUserState.error!!.contains("Link via QR or Code"))
+
+    val withoutUser = repo.continueWithPasskey(passkeys, "Pixel 9", "   ")
+    assertTrue(withoutUser.isFailure)
+    val withoutUserState = withTimeout(5_000) {
+      repo.state.first { it.error?.contains("Enter a username") == true }
+    }
+    assertTrue(withoutUserState.error!!.contains("Link via QR or Code"))
+  }
+
+  @Test
+  fun `continueWithPasskey rejects invalid username client-side without calling server`() = runBlocking {
+    var called = false
+    val api = FakeApi().apply {
+      beginFlowHandler = { _, _ ->
+        called = true
+        PasskeyBeginResponse("register", "r", "{}", 300)
+      }
+    }
+    val repo = repository(api = api)
+    val result = repo.continueWithPasskey(FakePasskeyClient(), "Pixel 9", "ab")
+    assertTrue(result.isFailure)
+    assertFalse(called)
+    val state = withTimeout(5_000) { repo.state.first { it.error != null } }
+    assertNotNull(state.error)
   }
 }

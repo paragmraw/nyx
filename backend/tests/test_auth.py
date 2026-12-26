@@ -1262,3 +1262,160 @@ async def test_concurrent_pairing_status_issues_tokens_at_most_once(
     poll_statuses = await asyncio.gather(*(status_attempt() for _ in range(6)))
     assert poll_statuses.count(200) == 1, poll_statuses
     assert poll_statuses.count(410) == 5, poll_statuses
+
+
+@pytest.mark.asyncio
+async def test_passkey_begin_registers_new_user_and_authenticates_existing_user(
+    client: AsyncClient,
+) -> None:
+    auth = SoftwareAuthenticator()
+
+    # Blank username returns discoverable authentication options.
+    blank_begin = await client.post(
+        "/v1/auth/passkeys/begin",
+        json={"username": "   ", "deviceLabel": "Pixel 9"},
+    )
+    assert blank_begin.status_code == 200
+    blank_body = blank_begin.json()
+    assert blank_body["flow"] == "authenticate"
+    blank_opts = json.loads(blank_body["optionsJson"])
+    assert not blank_opts.get("allowCredentials")
+
+    # Unknown username returns registration options and completes registration.
+    reg_begin = await client.post(
+        "/v1/auth/passkeys/begin",
+        json={"username": "UnifiedUser", "deviceLabel": "Pixel 9"},
+    )
+    assert reg_begin.status_code == 200
+    reg_body = reg_begin.json()
+    assert reg_body["flow"] == "register"
+    reg_verify = await client.post(
+        "/v1/auth/passkeys/register/verify",
+        json={
+            "challengeId": reg_body["challengeId"],
+            "credentialJson": auth.create_registration_credential(reg_body["optionsJson"]),
+            "deviceLabel": "Pixel 9",
+        },
+    )
+    assert reg_verify.status_code == 201
+    assert reg_verify.json()["user"]["username"] == "unifieduser"
+
+    # Existing username (different case) returns authentication options scoped to that user.
+    auth_begin = await client.post(
+        "/v1/auth/passkeys/begin",
+        json={"username": "UNIFIEDUSER", "deviceLabel": "Pixel 9"},
+    )
+    assert auth_begin.status_code == 200
+    auth_body = auth_begin.json()
+    assert auth_body["flow"] == "authenticate"
+    auth_opts = json.loads(auth_body["optionsJson"])
+    assert len(auth_opts.get("allowCredentials", [])) == 1
+    auth_verify = await client.post(
+        "/v1/auth/passkeys/authenticate/verify",
+        json={
+            "challengeId": auth_body["challengeId"],
+            "credentialJson": auth.create_authentication_credential(auth_body["optionsJson"]),
+            "deviceLabel": "Pixel 9",
+        },
+    )
+    assert auth_verify.status_code == 200
+    assert auth_verify.json()["user"]["username"] == "unifieduser"
+
+    # Discoverable flow (omitted username) also signs in the registered user.
+    disc_begin = await client.post(
+        "/v1/auth/passkeys/begin",
+        json={"deviceLabel": "Pixel 9"},
+    )
+    assert disc_begin.status_code == 200
+    disc_body = disc_begin.json()
+    assert disc_body["flow"] == "authenticate"
+    disc_verify = await client.post(
+        "/v1/auth/passkeys/authenticate/verify",
+        json={
+            "challengeId": disc_body["challengeId"],
+            "credentialJson": auth.create_authentication_credential(disc_body["optionsJson"]),
+            "deviceLabel": "Pixel 9",
+        },
+    )
+    assert disc_verify.status_code == 200
+    assert disc_verify.json()["user"]["username"] == "unifieduser"
+
+
+@pytest.mark.asyncio
+async def test_passkey_begin_respects_max_users_cap_for_new_users_but_allows_existing(
+    tmp_path,
+) -> None:
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'nyx-begin-cap.db'}",
+        jwt_secret=TEST_JWT_SECRET,
+        max_users=1,
+    )
+    application = create_app(settings)
+    async with application.state.database.engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=application),
+            base_url="http://test",
+        ) as capped_client:
+            auth = SoftwareAuthenticator()
+            first = await capped_client.post(
+                "/v1/auth/passkeys/begin",
+                json={"username": "only-user", "deviceLabel": "Phone"},
+            )
+            assert first.status_code == 200
+            assert first.json()["flow"] == "register"
+            created = await capped_client.post(
+                "/v1/auth/passkeys/register/verify",
+                json={
+                    "challengeId": first.json()["challengeId"],
+                    "credentialJson": auth.create_registration_credential(first.json()["optionsJson"]),
+                    "deviceLabel": "Phone",
+                },
+            )
+            assert created.status_code == 201
+
+            # New user blocked when cap reached.
+            second = await capped_client.post(
+                "/v1/auth/passkeys/begin",
+                json={"username": "second-user", "deviceLabel": "Phone"},
+            )
+            assert second.status_code == 403
+            assert second.json() == {"detail": "registration_closed"}
+
+            # Existing user still gets authenticate options even when cap is full.
+            existing = await capped_client.post(
+                "/v1/auth/passkeys/begin",
+                json={"username": "only-user", "deviceLabel": "Phone"},
+            )
+            assert existing.status_code == 200
+            assert existing.json()["flow"] == "authenticate"
+    finally:
+        await application.state.database.dispose()
+
+
+@pytest.mark.asyncio
+async def test_passkey_begin_edge_cases_no_passkeys_and_invalid_username(
+    client: AsyncClient,
+    app,
+) -> None:
+    # Invalid short username rejected with 422.
+    invalid = await client.post(
+        "/v1/auth/passkeys/begin",
+        json={"username": "ab", "deviceLabel": "Phone"},
+    )
+    assert invalid.status_code == 422
+
+    # Existing legacy user with zero passkeys returns 409 account_has_no_passkeys.
+    async with app.state.database.sessions() as session:
+        async with session.begin():
+            session.add(User(username="legacy-nopk", display_name="Legacy"))
+
+    legacy = await client.post(
+        "/v1/auth/passkeys/begin",
+        json={"username": "legacy-nopk", "deviceLabel": "Phone"},
+    )
+    assert legacy.status_code == 409
+    assert legacy.json() == {"detail": "account_has_no_passkeys"}

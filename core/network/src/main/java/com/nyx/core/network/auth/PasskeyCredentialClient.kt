@@ -15,3 +15,10 @@ interface PasskeyCredentialClient {
 class PasskeyCancelledException(
   message: String = "Passkey prompt was cancelled."
 ) : Exception(message)
+
+/**
+ * Signals that no matching passkey credential was found on the device.
+ */
+class PasskeyNoCredentialException(
+  message: String = "No passkey found on this device."
+) : IllegalStateException(message)

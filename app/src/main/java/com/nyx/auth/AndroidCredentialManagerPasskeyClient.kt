@@ -21,6 +21,7 @@ import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentia
 import androidx.fragment.app.FragmentActivity
 import com.nyx.core.network.auth.PasskeyCancelledException
 import com.nyx.core.network.auth.PasskeyCredentialClient
+import com.nyx.core.network.auth.PasskeyNoCredentialException
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -132,7 +133,7 @@ class AndroidCredentialManagerPasskeyClient(
       )
     } catch (_: NoCredentialException) {
       Result.failure(
-        IllegalStateException(
+        PasskeyNoCredentialException(
           "No passkey found for Nyx on this device. Link via QR/code or create an account."
         )
       )

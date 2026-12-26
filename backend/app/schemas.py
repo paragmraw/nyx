@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -66,6 +67,41 @@ def _normalize_device_label(value: object, default: str = "Android device") -> s
         return default
     stripped = value.strip()
     return stripped[:128] if stripped else default
+
+
+class PasskeyBeginRequest(RequestModel):
+    """Unified entry point: signs in if username exists (or is omitted), registers if new."""
+
+    username: str | None = Field(default=None, max_length=32)
+    device_label: str = Field(default="Android device", max_length=128)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def clean_username(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("username must be a string")
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if not 3 <= len(stripped) <= 32 or not re.fullmatch(USERNAME_PATTERN, stripped):
+            raise ValueError(
+                "Username must be 3-32 characters: letters, numbers, dots, underscores, or hyphens."
+            )
+        return stripped
+
+    @field_validator("device_label", mode="before")
+    @classmethod
+    def clean_device_label(cls, value: object) -> str:
+        return _normalize_device_label(value)
+
+
+class PasskeyBeginResponse(ApiModel):
+    flow: Literal["authenticate", "register"]
+    challenge_id: str
+    options_json: str
+    expires_in: int
 
 
 class PasskeyRegisterOptionsRequest(RequestModel):

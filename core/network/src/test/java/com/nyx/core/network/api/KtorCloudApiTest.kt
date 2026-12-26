@@ -181,6 +181,26 @@ class KtorCloudApiTest {
   }
 
   @Test
+  fun `beginPasskeyFlow posts to passkeys begin endpoint`() = runTest {
+    val engine = MockEngine { request ->
+      assertEquals("/v1/auth/passkeys/begin", request.url.encodedPath)
+      val body = Json.decodeFromString<PasskeyBeginRequest>((request.body as TextContent).text)
+      assertEquals("alice", body.username)
+      assertEquals("Pixel 9", body.deviceLabel)
+      jsonResponse(
+        Json.encodeToString(
+          PasskeyBeginResponse("authenticate", "begin-chal", """{"rpId":"nyx.parag.tech"}""", 300)
+        )
+      )
+    }
+    val api = api(engine, FakeSessionStore(null))
+
+    val resp = api.beginPasskeyFlow("alice", "Pixel 9")
+    assertEquals("authenticate", resp.flow)
+    assertEquals("begin-chal", resp.challengeId)
+  }
+
+  @Test
   fun `authenticated add-passkey options and verify attach bearer token`() = runTest {
     val engine = MockEngine { request ->
       assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])

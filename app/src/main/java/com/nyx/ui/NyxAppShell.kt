@@ -413,6 +413,9 @@ fun NyxAppShell(
                 linkedDevices = linkedDevices,
                 isLoadingDevices = isLoadingDevices,
                 deviceManagementError = deviceManagementError,
+                onContinueWithPasskey = { username ->
+                  viewModel.continueWithPasskey(passkeyClient, username)
+                },
                 onSignInWithPasskey = { viewModel.signInWithPasskey(passkeyClient) },
                 onRegisterWithPasskey = { username ->
                   viewModel.registerWithPasskey(passkeyClient, username)

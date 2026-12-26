@@ -54,9 +54,8 @@ class PasswordlessAuthUiTest {
   val composeRule = createComposeRule()
 
   @Test
-  fun `signed-out SettingsScreen separates Sign in and Create account tabs without password fields`() {
-    var signInClicks = 0
-    var registeredUsername: String? = null
+  fun `signed-out SettingsScreen unifies sign in and create account with Continue with Passkey`() {
+    val continuedUsernames = mutableListOf<String?>()
     var startPairingClicks = 0
 
     composeRule.setContent {
@@ -67,8 +66,7 @@ class PasswordlessAuthUiTest {
             backupStatus = null,
             authState = AuthState(isSignedIn = false),
             cloudSyncState = CloudSyncState(),
-            onSignInWithPasskey = { signInClicks += 1 },
-            onRegisterWithPasskey = { registeredUsername = it },
+            onContinueWithPasskey = { continuedUsernames += it },
             onStartPairing = { startPairingClicks += 1 },
             onSignOut = {},
             onSyncNow = {},
@@ -88,22 +86,35 @@ class PasswordlessAuthUiTest {
       }
     }
 
-    // Default tab is Sign in: clean passkey + QR linking controls, no username field clutter.
-    composeRule.onNodeWithTag("cloud_auth_tab_sign_in").assertIsDisplayed()
-    composeRule.onNodeWithTag("cloud_auth_tab_create_account").assertIsDisplayed()
-    composeRule.onNodeWithTag("cloud_passkey_sign_in_button")
+    // No separate Sign in / Create account tabs.
+    composeRule.onAllNodesWithTag("cloud_auth_tab_sign_in").assertCountEquals(0)
+    composeRule.onAllNodesWithTag("cloud_auth_tab_create_account").assertCountEquals(0)
+
+    composeRule.onNodeWithTag("cloud_username_field").assertIsDisplayed()
+    composeRule.onNodeWithTag("cloud_passkey_continue_button")
       .assertIsDisplayed()
-      .assertTextContains("Sign in with Passkey")
+      .assertIsEnabled()
+      .assertTextContains("Continue with Passkey")
     composeRule.onNodeWithTag("cloud_link_device_button")
       .assertIsDisplayed()
       .assertTextContains("Link via QR or Code")
-    composeRule.onAllNodesWithTag("cloud_username_field").assertCountEquals(0)
 
-    composeRule.onNodeWithTag("cloud_passkey_sign_in_button").performClick()
-    assertEquals(1, signInClicks)
+    // Blank username continues with null (discoverable sign-in).
+    composeRule.onNodeWithTag("cloud_passkey_continue_button").performClick()
+    assertEquals(listOf<String?>(null), continuedUsernames)
 
     composeRule.onNodeWithTag("cloud_link_device_button").performClick()
     assertEquals(1, startPairingClicks)
+
+    // Invalid short username disables Continue.
+    composeRule.onNodeWithTag("cloud_username_field").performTextInput("ab")
+    composeRule.onNodeWithTag("cloud_passkey_continue_button").assertIsNotEnabled()
+
+    // Valid username enables Continue and passes trimmed username.
+    composeRule.onNodeWithTag("cloud_username_field").performTextClearance()
+    composeRule.onNodeWithTag("cloud_username_field").performTextInput(" alice ")
+    composeRule.onNodeWithTag("cloud_passkey_continue_button").assertIsEnabled().performClick()
+    assertEquals(listOf(null, "alice"), continuedUsernames)
 
     // Zero legacy password or recovery controls.
     composeRule.onAllNodesWithText("Forgot password?", ignoreCase = true).assertCountEquals(0)
@@ -111,20 +122,6 @@ class PasswordlessAuthUiTest {
     composeRule.onAllNodesWithText("Change password", substring = true, ignoreCase = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("Password", ignoreCase = true).assertCountEquals(0)
     composeRule.onAllNodesWithTag("cloud_password_field").assertCountEquals(0)
-
-    // Switch to Create account tab: validates username before enabling submit.
-    composeRule.onNodeWithTag("cloud_auth_tab_create_account").performClick()
-    composeRule.onNodeWithTag("cloud_username_field").assertIsDisplayed()
-    composeRule.onNodeWithTag("cloud_passkey_register_button").assertIsNotEnabled()
-
-    composeRule.onNodeWithTag("cloud_username_field").performTextInput("ab")
-    composeRule.onNodeWithTag("cloud_passkey_register_button").assertIsNotEnabled()
-
-    composeRule.onNodeWithTag("cloud_username_field").performTextClearance()
-    composeRule.onNodeWithTag("cloud_username_field").performTextInput("alice")
-    composeRule.onNodeWithTag("cloud_passkey_register_button").assertIsEnabled()
-    composeRule.onNodeWithTag("cloud_passkey_register_button").performClick()
-    assertEquals("alice", registeredUsername)
   }
 
   @Test

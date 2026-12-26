@@ -88,6 +88,89 @@ class AuthRepository @Inject constructor(
     AuthState(configurationMessage = config.validationError())
   )
 
+  /**
+   * Unified passwordless entry point: signs in if the account exists (or [username] is blank),
+   * or creates a new account with a passkey if [username] does not exist yet.
+   */
+  suspend fun continueWithPasskey(
+    passkeyClient: PasskeyCredentialClient,
+    deviceLabel: String,
+    username: String? = null
+  ): Result<Unit> {
+    val cleanedUsername = username?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanedUsername != null) {
+      registrationError(cleanedUsername)?.let { return reject(it) }
+    }
+    if (operation.value.busy) {
+      return Result.failure(IllegalStateException("Sign-in is already in progress."))
+    }
+    operation.value = Operation(busy = true)
+    var flowAttempt = AuthAttempt.SIGN_IN
+    return try {
+      config.requireApiBaseUrl()
+      val cleanedLabel = cleanDeviceLabel(deviceLabel)
+      val begin = api.beginPasskeyFlow(
+        username = cleanedUsername,
+        deviceLabel = cleanedLabel
+      )
+      when (begin.flow) {
+        "register" -> {
+          flowAttempt = AuthAttempt.REGISTER
+          val credentialJson = passkeyClient.createPasskey(begin.optionsJson).getOrThrow()
+          val response = api.completePasskeyRegistration(
+            challengeId = begin.challengeId,
+            credentialJson = credentialJson,
+            deviceLabel = cleanedLabel,
+            authenticated = false
+          )
+          sessionStore.save(response.toAuthResponse())
+          operation.value = Operation()
+          Result.success(Unit)
+        }
+        "authenticate" -> {
+          flowAttempt = AuthAttempt.SIGN_IN
+          val credentialJson = passkeyClient.getPasskey(begin.optionsJson).getOrThrow()
+          val response = api.completePasskeyAuthentication(
+            challengeId = begin.challengeId,
+            credentialJson = credentialJson,
+            deviceLabel = cleanedLabel
+          )
+          sessionStore.save(response)
+          operation.value = Operation()
+          Result.success(Unit)
+        }
+        else -> {
+          val msg = "Unexpected passkey response from server. Please try again."
+          operation.value = Operation(error = msg)
+          Result.failure(IllegalStateException(msg))
+        }
+      }
+    } catch (cancelled: PasskeyCancelledException) {
+      val notice = if (flowAttempt == AuthAttempt.REGISTER) {
+        "Account creation was cancelled."
+      } else {
+        "Passkey sign-in was cancelled."
+      }
+      operation.value = Operation(notice = notice)
+      Result.failure(cancelled)
+    } catch (noCred: PasskeyNoCredentialException) {
+      val msg = if (cleanedUsername != null) {
+        "Account \"$cleanedUsername\" exists, but no passkey for it was found on this device. " +
+          "Tap \"Link via QR or Code\" below to sign in from a signed-in device."
+      } else {
+        "No saved passkey found on this device. Enter a username above to create an account, " +
+          "or tap \"Link via QR or Code\"."
+      }
+      operation.value = Operation(error = msg)
+      Result.failure(noCred)
+    } catch (cancelled: CancellationException) {
+      operation.update { it.copy(busy = false) }
+      throw cancelled
+    } catch (error: Throwable) {
+      fail(flowAttempt, error)
+    }
+  }
+
   /** Signs in to an existing account with a device passkey via [PasskeyCredentialClient]. */
   suspend fun signInWithPasskey(
     passkeyClient: PasskeyCredentialClient,
@@ -500,8 +583,12 @@ class AuthRepository @Inject constructor(
   internal fun failureMessage(error: Throwable, attempt: AuthAttempt): String = when (error) {
     is PasskeyCancelledException -> error.message ?: "Passkey prompt was cancelled."
     is CloudApiException -> when (error.detail) {
-      "registration_closed" -> "Account registration is closed on this server."
-      "username_taken" -> "That username is already taken. Choose another one."
+      "account_has_no_passkeys" ->
+        "This account has no passkeys registered yet. Use a different username or contact the app owner."
+      "registration_closed" ->
+        "No account found with that username, and new account creation is closed. Double-check your username or link via QR."
+      "username_taken" ->
+        "That username was just registered. Tap Continue with Passkey again to sign in."
       "invalid_passkey" ->
         "Passkey verification failed. Try again or link this device via QR/code."
       "invalid_passkey_registration" ->

@@ -61,6 +61,8 @@ from app.schemas import (
     PairingStatusResponse,
     PasskeyAuthenticateOptionsRequest,
     PasskeyAuthenticateVerifyRequest,
+    PasskeyBeginRequest,
+    PasskeyBeginResponse,
     PasskeyCredentialResponse,
     PasskeyOptionsResponse,
     PasskeyRegisterOptionsRequest,
@@ -231,6 +233,137 @@ async def issue_tokens(
         refresh_token=issued.raw,
         expires_in=settings.access_token_minutes * 60,
         user=user_response(user),
+    )
+
+
+@router.post("/passkeys/begin", response_model=PasskeyBeginResponse)
+async def passkey_begin(
+    body: PasskeyBeginRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> PasskeyBeginResponse:
+    """Unified passwordless entry point.
+
+    - If username is omitted/blank: returns discoverable authentication options.
+    - If username exists: returns authentication options scoped to that user's passkeys
+      (even if max_users is already reached), or 409 account_has_no_passkeys if empty.
+    - If username does not exist: checks max_users and returns registration options.
+    """
+    settings: Settings = request.app.state.settings
+    now = utc_now()
+    expires_at = now + timedelta(seconds=settings.webauthn_challenge_ttl_seconds)
+    device_label = _clean_device_label(body.device_label)
+    challenge_bytes = secrets.token_bytes(32)
+    challenge_b64 = bytes_to_base64url(challenge_bytes)
+    challenge_id = uuid_string()
+
+    if body.username is None:
+        async with session.begin():
+            session.add(
+                WebAuthnChallenge(
+                    id=challenge_id,
+                    challenge=challenge_b64,
+                    flow="authentication",
+                    user_id=None,
+                    expires_at=expires_at,
+                )
+            )
+        options = generate_authentication_options(
+            rp_id=settings.webauthn_rp_id,
+            challenge=challenge_bytes,
+            timeout=settings.webauthn_challenge_ttl_seconds * 1000,
+            allow_credentials=None,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        )
+        return PasskeyBeginResponse(
+            flow="authenticate",
+            challenge_id=challenge_id,
+            options_json=options_to_json(options),
+            expires_in=settings.webauthn_challenge_ttl_seconds,
+        )
+
+    username = body.username.strip().lower()
+    display_name = body.username.strip() or username
+
+    async with session.begin():
+        user = (
+            await session.execute(select(User).where(User.username == username))
+        ).scalar_one_or_none()
+        if user is not None:
+            creds = list(
+                (
+                    await session.execute(
+                        select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)
+                    )
+                ).scalars()
+            )
+            if not creds:
+                raise HTTPException(status_code=409, detail="account_has_no_passkeys")
+            allow_credentials = [
+                PublicKeyCredentialDescriptor(
+                    id=base64url_to_bytes(cred.credential_id),
+                    transports=_parse_transports(cred.transports),
+                )
+                for cred in creds
+            ]
+            session.add(
+                WebAuthnChallenge(
+                    id=challenge_id,
+                    challenge=challenge_b64,
+                    flow="authentication",
+                    user_id=user.id,
+                    expires_at=expires_at,
+                )
+            )
+            flow = "authenticate"
+        else:
+            if settings.max_users > 0:
+                user_count = await session.scalar(select(func.count()).select_from(User))
+                if (user_count or 0) >= settings.max_users:
+                    raise HTTPException(status_code=403, detail="registration_closed")
+            session.add(
+                WebAuthnChallenge(
+                    id=challenge_id,
+                    challenge=challenge_b64,
+                    flow="registration",
+                    user_id=None,
+                    pending_username=username,
+                    pending_display_name=display_name,
+                    device_label=device_label,
+                    expires_at=expires_at,
+                )
+            )
+            allow_credentials = []
+            flow = "register"
+
+    if flow == "authenticate":
+        options = generate_authentication_options(
+            rp_id=settings.webauthn_rp_id,
+            challenge=challenge_bytes,
+            timeout=settings.webauthn_challenge_ttl_seconds * 1000,
+            allow_credentials=allow_credentials,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        )
+    else:
+        options = generate_registration_options(
+            rp_id=settings.webauthn_rp_id,
+            rp_name=settings.webauthn_rp_name,
+            user_name=username,
+            user_id=challenge_id.encode("utf-8"),
+            user_display_name=display_name,
+            challenge=challenge_bytes,
+            timeout=settings.webauthn_challenge_ttl_seconds * 1000,
+            attestation=AttestationConveyancePreference.NONE,
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.REQUIRED,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+        )
+    return PasskeyBeginResponse(
+        flow=flow,
+        challenge_id=challenge_id,
+        options_json=options_to_json(options),
+        expires_in=settings.webauthn_challenge_ttl_seconds,
     )
 
 

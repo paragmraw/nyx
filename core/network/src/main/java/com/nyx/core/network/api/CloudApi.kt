@@ -1,6 +1,12 @@
 package com.nyx.core.network.api
 
 interface CloudApi {
+  /** Unified entry point: returns authenticate options if account exists (or username omitted), or register options if new. */
+  suspend fun beginPasskeyFlow(
+    username: String?,
+    deviceLabel: String
+  ): PasskeyBeginResponse
+
   /** Requests WebAuthn registration options (new account if [username] is non-null, or add passkey if signed in). */
   suspend fun beginPasskeyRegistration(
     username: String?,

@@ -32,6 +32,16 @@ class KtorCloudApi @Inject constructor(
   private val config: CloudConfig,
   private val tokens: AccessTokenCoordinator
 ) : CloudApi {
+  override suspend fun beginPasskeyFlow(
+    username: String?,
+    deviceLabel: String
+  ): PasskeyBeginResponse = withTransientRetry {
+    client.post(config.endpoint("/v1/auth/passkeys/begin")) {
+      contentType(ContentType.Application.Json)
+      setBody(PasskeyBeginRequest(username = username, deviceLabel = deviceLabel))
+    }.successBody()
+  }
+
   override suspend fun beginPasskeyRegistration(
     username: String?,
     displayName: String?,
