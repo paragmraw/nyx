@@ -265,7 +265,9 @@ fun CalendarFeatureRoute(
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
       ) {
         Row(
-          modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          // No vertical padding: the dismiss button below is a full 48dp touch target, which
+          // sets the row height on its own.
+          modifier = Modifier.padding(start = 12.dp, end = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -277,7 +279,9 @@ fun CalendarFeatureRoute(
           )
           IconButton(
             onClick = viewModel::dismissSyncBanner,
-            modifier = Modifier.size(28.dp)
+            // No .size() here: it overrode M3's 48dp minimum touch target down to 28dp,
+            // making the dismiss control one of the smallest hit areas in the app.
+            modifier = Modifier.testTag("calendar_banner_dismiss")
           ) {
             Icon(
               Icons.Rounded.Close,

@@ -71,7 +71,7 @@ class TasksStandardListWidget : GlanceAppWidget() {
               .padding(horizontal = 10.dp, vertical = 4.dp)
               .clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD"))
           ) {
-            Text("+", style = TextStyle(color = ColorProvider(Color.White), fontWeight = FontWeight.Bold, fontSize = style.bodySize))
+            Text("+", style = TextStyle(color = ColorProvider(style.onAccent), fontWeight = FontWeight.Bold, fontSize = style.bodySize))
           }
         }
         if (tasks.isEmpty()) {
@@ -204,7 +204,7 @@ class TasksQuickAddShortcutWidget : GlanceAppWidget() {
             .clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD")),
           contentAlignment = Alignment.Center
         ) {
-          Text("+ Task", style = TextStyle(color = ColorProvider(Color.White), fontWeight = FontWeight.Bold, fontSize = style.bodySize))
+          Text("+ Task", style = TextStyle(color = ColorProvider(style.onAccent), fontWeight = FontWeight.Bold, fontSize = style.bodySize))
         }
         Spacer(GlanceModifier.width(6.dp))
         Box(

@@ -181,7 +181,7 @@ class CalendarWeeklyWidget : GlanceAppWidget() {
                 modifier = GlanceModifier.cornerRadius(style.rowCorner).background(if (count > 0) style.accentColor else style.cardColor).padding(6.dp),
                 contentAlignment = Alignment.Center
               ) {
-                Text("$count", style = TextStyle(color = ColorProvider(if (count > 0) Color.White else style.textColor), fontSize = style.bodySize))
+                Text("$count", style = TextStyle(color = ColorProvider(if (count > 0) style.onAccent else style.textColor), fontSize = style.bodySize))
               }
             }
           }
@@ -244,7 +244,7 @@ class CalendarMonthlyGridWidget : GlanceAppWidget() {
               ) {
                 Text(
                   text = d.toString(),
-                  style = TextStyle(color = ColorProvider(if (d == todayDom) Color.White else style.textColor), fontSize = style.captionSize)
+                  style = TextStyle(color = ColorProvider(if (d == todayDom) style.onAccent else style.textColor), fontSize = style.captionSize)
                 )
               }
             }

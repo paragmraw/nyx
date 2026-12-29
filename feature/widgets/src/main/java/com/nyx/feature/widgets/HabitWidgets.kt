@@ -81,7 +81,13 @@ class HabitsTodayWidget : GlanceAppWidget() {
             ) {
               Text(
                 text = if (done) "✓" else if (habit.goalType == HabitGoalType.NUMERIC) "+1" else "Go",
-                style = TextStyle(color = ColorProvider(Color.White), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
+                // Derived from the fill instead of a hard-coded white: a pale custom accent, or
+                // the bright "done" green, left this label at ~2.6:1.
+                style = TextStyle(
+                  color = ColorProvider(if (done) contentColorOn(Color(0xFF10B981)) else style.onAccent),
+                  fontSize = style.captionSize,
+                  fontWeight = FontWeight.Bold
+                )
               )
             }
           }

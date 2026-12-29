@@ -84,6 +84,8 @@ internal data class ResolvedWidgetStyle(
   val textColor: Color,
   val mutedTextColor: Color,
   val accentColor: Color,
+  /** Content colour for text and glyphs drawn on an [accentColor] fill. */
+  val onAccent: Color,
   val titleSize: TextUnit,
   val bodySize: TextUnit,
   val captionSize: TextUnit,
@@ -96,6 +98,17 @@ internal data class ResolvedWidgetStyle(
   /** Radius for heatmap cells and chart bar caps. */
   val cellCorner: Dp
 )
+
+/**
+ * Picks near-black or near-white for content drawn on [background].
+ *
+ * The threshold is the WCAG crossover (~0.179 luminance) where black and white give equal
+ * contrast, not the naive 0.5 midpoint. A mid-tone accent such as the default amber
+ * (#D97706, L≈0.29) is far more legible with dark text (5.8:1) than with white (3.1:1), and a
+ * pale user-chosen accent — which a hard-coded `Color.White` made unreadable — flips cleanly.
+ */
+internal fun contentColorOn(background: Color): Color =
+  if (background.luminance() > 0.179f) Color(0xFF15171B) else Color(0xFFF5F5F3)
 
 internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = false): ResolvedWidgetStyle {
   val accent = runCatching { Color(android.graphics.Color.parseColor(config.accentColorHex)) }
@@ -121,8 +134,7 @@ internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = fals
   // A custom accent can be any hue, so the on-accent text is derived from its luminance instead
   // of being hard-coded light: a pale accent with white text was unreadable.
   val text = when {
-    config.themeMode == WidgetThemeMode.CUSTOM_ACCENT ->
-      if (accent.luminance() > 0.5f) Color(0xFF15171B) else Color(0xFFF5F5F3)
+    config.themeMode == WidgetThemeMode.CUSTOM_ACCENT -> contentColorOn(accent)
     isDark -> Color(0xFFF5F5F3)
     else -> Color(0xFF15171B)
   }
@@ -141,6 +153,7 @@ internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = fals
     textColor = text,
     mutedTextColor = muted,
     accentColor = accent,
+    onAccent = contentColorOn(accent),
     titleSize = titleSp,
     bodySize = bodySp,
     captionSize = captionSp,

@@ -2,6 +2,7 @@ package com.nyx.core.designsystem.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -45,8 +46,25 @@ fun NyxTheme(
     MaterialTheme(
       colorScheme = colorScheme,
       typography = NyxTypography,
-      shapes = NyxShapes,
-      content = content
-    )
+      shapes = NyxShapes
+    ) {
+      // Establish a theme-aware content colour at the very root of the tree.
+      //
+      // The app shell paints the page with NyxAmbientBackground (a Box, not a Surface) and
+      // hosts its Scaffold with `containerColor = Color.Transparent`. Material derives a
+      // Scaffold's content colour from its container colour, but `contentColorFor(Transparent)`
+      // is Unspecified, so it falls back to `LocalContentColor` — whose framework default is
+      // `Color.Black`. Nothing between here and the Scaffold ever set it.
+      //
+      // In light theme that went unnoticed: black on white reads fine. In dark theme every
+      // Text and Icon that relied on the inherited colour — the calendar's ‹ › arrows and
+      // month title, the add-event "+" and the device-sync button — was drawn black on black.
+      // Providing it once here makes the inherited colour theme-aware for every destination,
+      // dialog and semi-transparent Surface (whose own contentColorFor is also Unspecified).
+      CompositionLocalProvider(
+        LocalContentColor provides colorScheme.onBackground,
+        content = content
+      )
+    }
   }
 }

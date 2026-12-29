@@ -1,7 +1,6 @@
 package com.nyx.feature.widgets
 
 import android.content.Context
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -86,7 +85,7 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
           ) {
             Text(
               text = if (snapshot.isRunning) "Open" else "Start / Control",
-              style = TextStyle(color = ColorProvider(Color.White), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
+              style = TextStyle(color = ColorProvider(style.onAccent), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
             )
           }
         }
