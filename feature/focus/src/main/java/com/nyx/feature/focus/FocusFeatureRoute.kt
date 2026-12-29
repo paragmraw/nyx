@@ -87,6 +87,8 @@ import com.nyx.core.domain.repository.FocusRepository
 import com.nyx.core.domain.repository.TaskRepository
 import com.nyx.core.platform.NotificationPermission
 import com.nyx.core.platform.rememberNotificationPermissionRequester
+import com.nyx.feature.focus.ambient.FocusAmbientLayer
+import com.nyx.feature.focus.ambient.toAmbientSession
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -328,17 +330,29 @@ fun FocusFeatureRoute(
           } else {
             null
           }
-          Box(modifier = Modifier.size(216.dp), contentAlignment = Alignment.Center) {
-            NyxProgressRing(progress = ringProgress, modifier = Modifier.fillMaxSize())
-            // Digits roll rather than being swapped, so a running timer reads as a mechanism
-            // instead of a label that occasionally changes. Cheap: at one tick per second only the
-            // seconds' digits actually differ, so only those animate.
-            NyxRollingDigits(
-              text = timerText,
-              style = MaterialTheme.typography.displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 56.sp),
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.testTag("focus_timer_display")
+          // The ambient layer lives behind the dial on its own 296dp stage: the progress ring is
+          // 216dp across, so the Verlet halo (43% of the stage) circles it with room to breathe,
+          // and the spark field orbits outside the ring without crossing the digits.
+          Box(
+            modifier = Modifier.fillMaxWidth().height(296.dp),
+            contentAlignment = Alignment.Center
+          ) {
+            FocusAmbientLayer(
+              session = remember(live) { live.toAmbientSession() },
+              modifier = Modifier.matchParentSize()
             )
+            Box(modifier = Modifier.size(216.dp), contentAlignment = Alignment.Center) {
+              NyxProgressRing(progress = ringProgress, modifier = Modifier.fillMaxSize())
+              // Digits roll rather than being swapped, so a running timer reads as a mechanism
+              // instead of a label that occasionally changes. Cheap: at one tick per second only the
+              // seconds' digits actually differ, so only those animate.
+              NyxRollingDigits(
+                text = timerText,
+                style = MaterialTheme.typography.displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 56.sp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("focus_timer_display")
+              )
+            }
           }
           if (live.linkedTaskTitle.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
