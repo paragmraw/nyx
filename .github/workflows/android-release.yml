@@ -122,12 +122,13 @@ jobs:
           else
             TAG="$REF_NAME"
           fi
-          cd "$RUNNER_TEMP/release-assets"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" nyx-release.apk nyx-release.apk.sha256 --clobber
-            gh release edit "$TAG" --latest
+          ASSETS_DIR="$RUNNER_TEMP/release-assets"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSETS_DIR/nyx-release.apk" "$ASSETS_DIR/nyx-release.apk.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
           else
-            gh release create "$TAG" nyx-release.apk nyx-release.apk.sha256 \
+            gh release create "$TAG" "$ASSETS_DIR/nyx-release.apk" "$ASSETS_DIR/nyx-release.apk.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
               --title "Nyx $TAG" \
               --generate-notes \
               --latest
