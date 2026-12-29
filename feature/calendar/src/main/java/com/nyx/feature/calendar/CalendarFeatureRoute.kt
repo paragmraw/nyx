@@ -116,15 +116,31 @@ fun CalendarFeatureRoute(
   var selectedEvent by remember { mutableStateOf<MergedCalendarEvent?>(null) }
   var taskToTimeBlock by remember { mutableStateOf<TaskItem?>(null) }
 
-  val calendarPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    if (granted) viewModel.syncFromAndroidCalendarProvider(context)
+  val calendarPermLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestMultiplePermissions()
+  ) { results ->
+    if (results[Manifest.permission.READ_CALENDAR] == true) {
+      viewModel.syncFromAndroidCalendarProvider(context)
+    }
   }
 
   fun requestSync() {
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+    val readGranted = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.READ_CALENDAR
+    ) == PackageManager.PERMISSION_GRANTED
+    val writeGranted = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.WRITE_CALENDAR
+    ) == PackageManager.PERMISSION_GRANTED
+    if (readGranted && writeGranted) {
       viewModel.syncFromAndroidCalendarProvider(context)
     } else {
-      calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+      // Ask for write access at the same time: rescheduling a device event now writes back to
+      // CalendarContract and silently fails with read-only access.
+      calendarPermLauncher.launch(
+        arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+      )
     }
   }
 

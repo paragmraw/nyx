@@ -87,9 +87,18 @@ class WidgetConfigActivity : ComponentActivity() {
       return
     }
 
+    // The launcher's APPWIDGET_CONFIGURE launch carries no "widget_type" extra, so resolve the
+    // type from the provider that actually owns this id. Rejecting ids that are not Nyx's also
+    // stops another app from launching us with an arbitrary id and writing bogus config rows.
+    val provider = AppWidgetManager.getInstance(this).getAppWidgetInfo(appWidgetId)?.provider
+    if (provider == null || provider.packageName != packageName) {
+      finish()
+      return
+    }
     val requestedTypeName = intent?.getStringExtra("widget_type")
-    val initialType = runCatching { WidgetType.valueOf(requestedTypeName.orEmpty()) }
-      .getOrDefault(WidgetType.TASKS_STANDARD_LIST)
+    val initialType = runCatching { WidgetType.valueOf(requestedTypeName.orEmpty()) }.getOrNull()
+      ?: widgetTypeForReceiver(provider.className)
+      ?: WidgetType.TASKS_STANDARD_LIST
 
     setResult(Activity.RESULT_CANCELED)
 

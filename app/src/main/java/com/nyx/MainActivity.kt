@@ -5,9 +5,13 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
@@ -29,11 +33,16 @@ class MainActivity : FragmentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
-    handleDeepLinkIntent(intent)
+    // Extras live on the same Intent for the Activity's whole life, so applying them on every
+    // recreation made rotation re-run the last deep link / widget action.
+    if (savedInstanceState == null) {
+      handleDeepLinkIntent(intent)
+    }
 
     setContent {
       val appViewModel: NyxAppViewModel = hiltViewModel()
-      val preferences by appViewModel.preferences.collectAsStateWithLifecycle()
+      val preferencesSnapshot by appViewModel.preferencesSnapshot.collectAsStateWithLifecycle()
+      val preferences = preferencesSnapshot.preferences
 
       NyxTheme(
         themeMode = preferences.themeMode,
@@ -54,14 +63,20 @@ class MainActivity : FragmentActivity() {
           }
         }
 
-        BiometricLockGate(isLockEnabled = preferences.biometricLockEnabled) {
-          NyxAppShell(
-            viewModel = appViewModel,
-            deepLinkRoute = pendingDeepLinkRoute.value,
-            deepLinkAction = pendingDeepLinkAction.value,
-            onDeepLinkConsumed = { pendingDeepLinkRoute.value = null },
-            onDeepLinkActionConsumed = { pendingDeepLinkAction.value = null }
-          )
+        if (!preferencesSnapshot.loaded) {
+          // Hold an empty surface until DataStore has emitted, so the app lock's real setting is
+          // known before anything (including the workspace) can paint.
+          Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
+        } else {
+          BiometricLockGate(isLockEnabled = preferences.biometricLockEnabled) {
+            NyxAppShell(
+              viewModel = appViewModel,
+              deepLinkRoute = pendingDeepLinkRoute.value,
+              deepLinkAction = pendingDeepLinkAction.value,
+              onDeepLinkConsumed = { pendingDeepLinkRoute.value = null },
+              onDeepLinkActionConsumed = { pendingDeepLinkAction.value = null }
+            )
+          }
         }
       }
     }

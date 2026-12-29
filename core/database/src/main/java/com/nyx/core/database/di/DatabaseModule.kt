@@ -6,6 +6,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.nyx.core.database.NyxDatabase
+import com.nyx.core.database.dao.AssistantDao
 import com.nyx.core.database.dao.CalendarDao
 import com.nyx.core.database.dao.CountdownDao
 import com.nyx.core.database.dao.FilterMatrixDao
@@ -80,6 +81,43 @@ object DatabaseModule {
     }
   }
 
+  val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `assistant_sessions` (
+          `id` TEXT NOT NULL,
+          `payloadJson` TEXT NOT NULL,
+          `updatedAtMillis` INTEGER NOT NULL,
+          PRIMARY KEY(`id`)
+        )
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE INDEX IF NOT EXISTS `index_assistant_sessions_updatedAtMillis`
+        ON `assistant_sessions` (`updatedAtMillis`)
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `assistant_memories` (
+          `id` TEXT NOT NULL,
+          `payloadJson` TEXT NOT NULL,
+          `updatedAtMillis` INTEGER NOT NULL,
+          PRIMARY KEY(`id`)
+        )
+        """.trimIndent()
+      )
+      db.execSQL(
+        """
+        CREATE INDEX IF NOT EXISTS `index_assistant_memories_updatedAtMillis`
+        ON `assistant_memories` (`updatedAtMillis`)
+        """.trimIndent()
+      )
+    }
+  }
+
   @Provides
   @Singleton
   fun provideNyxDatabase(
@@ -91,7 +129,7 @@ object DatabaseModule {
       NyxDatabase::class.java,
       NyxDatabase.DATABASE_NAME
     )
-      .addMigrations(MIGRATION_1_2)
+      .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
       .addCallback(object : RoomDatabase.Callback() {
         override fun onCreate(db: SupportSQLiteDatabase) {
           super.onCreate(db)
@@ -214,6 +252,7 @@ object DatabaseModule {
   @Provides fun provideCountdownDao(db: NyxDatabase): CountdownDao = db.countdownDao()
   @Provides fun provideCalendarDao(db: NyxDatabase): CalendarDao = db.calendarDao()
   @Provides fun provideWidgetConfigDao(db: NyxDatabase): WidgetConfigDao = db.widgetConfigDao()
+  @Provides fun provideAssistantDao(db: NyxDatabase): AssistantDao = db.assistantDao()
 }
 
 @Module

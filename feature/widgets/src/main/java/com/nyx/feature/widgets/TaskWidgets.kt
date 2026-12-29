@@ -8,7 +8,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
+
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
@@ -126,7 +126,7 @@ class TasksStandardListWidget : GlanceAppWidget() {
   }
 }
 
-class TasksStandardListWidgetReceiver : GlanceAppWidgetReceiver() {
+class TasksStandardListWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = TasksStandardListWidget()
 }
 
@@ -175,7 +175,7 @@ class TasksCompactMinimalWidget : GlanceAppWidget() {
   }
 }
 
-class TasksCompactMinimalWidgetReceiver : GlanceAppWidgetReceiver() {
+class TasksCompactMinimalWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = TasksCompactMinimalWidget()
 }
 
@@ -223,7 +223,7 @@ class TasksQuickAddShortcutWidget : GlanceAppWidget() {
   }
 }
 
-class TasksQuickAddShortcutWidgetReceiver : GlanceAppWidgetReceiver() {
+class TasksQuickAddShortcutWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = TasksQuickAddShortcutWidget()
 }
 
@@ -268,6 +268,6 @@ class TasksCompletionStatsWidget : GlanceAppWidget() {
   }
 }
 
-class TasksCompletionStatsWidgetReceiver : GlanceAppWidgetReceiver() {
+class TasksCompletionStatsWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = TasksCompletionStatsWidget()
 }

@@ -145,7 +145,7 @@ fun WorkspacePulseBar(
           IconButton(
             onClick = onToggleFocusPauseResume,
             modifier = Modifier
-              .size(28.dp)
+              // No .size() here: it overrides M3's 48dp minimum touch target.
               .testTag("pulse_focus_toggle")
           ) {
             Icon(
@@ -157,7 +157,6 @@ fun WorkspacePulseBar(
           IconButton(
             onClick = onStopFocus,
             modifier = Modifier
-              .size(28.dp)
               .testTag("pulse_focus_stop")
           ) {
             Icon(

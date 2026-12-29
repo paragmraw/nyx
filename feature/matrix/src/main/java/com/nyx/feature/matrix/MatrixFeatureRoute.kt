@@ -50,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.LocalNyxColors
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.EisenhowerMatrixView
 import com.nyx.core.domain.model.FilterDateScope
@@ -112,7 +113,7 @@ class MatrixViewModel @Inject constructor(
     viewModelScope.launch {
       val now = System.currentTimeMillis()
       val due = quadrant.autoAssignDueOffsetDays?.let {
-        FilterEvaluator.endOfDay(now) + it * 86_400_000L
+        DayMath.endOfEpochDay(DayMath.epochDay(now) + it)
       }
       taskRepository.upsertTask(
         TaskItem(
@@ -130,12 +131,14 @@ class MatrixViewModel @Inject constructor(
     viewModelScope.launch {
       val now = System.currentTimeMillis()
       val nextDue = target.autoAssignDueOffsetDays?.let {
-        FilterEvaluator.endOfDay(now) + it * 86_400_000L
+        DayMath.endOfEpochDay(DayMath.epochDay(now) + it)
       }
       taskRepository.upsertTask(
         task.copy(
           priority = target.autoAssignPriority ?: task.priority,
-          dueMillis = if (target.autoAssignDueOffsetDays != null) nextDue else null
+          // Keep the existing due date when the target quadrant has no auto-assign offset:
+          // dragging a scheduled task into "Eliminate / Later" silently erased its due date.
+          dueMillis = nextDue ?: task.dueMillis
         )
       )
     }

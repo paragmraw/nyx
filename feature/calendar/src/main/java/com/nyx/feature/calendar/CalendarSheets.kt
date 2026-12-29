@@ -628,8 +628,13 @@ internal fun EventDetailSheet(
       },
       confirmButton = {
         Button(onClick = {
-          val targetDay = com.nyx.core.domain.engine.FilterEvaluator.startOfDay(event.startMillis) +
-            dayOffset * 86_400_000L
+          // Local-calendar arithmetic: +24h per day landed on 23:00/01:00 across DST changes.
+          val targetDay = com.nyx.core.domain.engine.DayMath.startOfEpochDay(
+            com.nyx.core.domain.engine.DayMath.plusDays(
+              com.nyx.core.domain.engine.DayMath.epochDay(event.startMillis),
+              dayOffset
+            )
+          )
           onReschedule(merged, targetDay, pickedHour, pickedDuration, isAllDay)
           showRescheduleDialog = false
           onDismiss()

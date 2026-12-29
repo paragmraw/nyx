@@ -940,7 +940,6 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
             clipboardManager.setText(AnnotatedString(block.code))
             copied = true
           },
-          modifier = Modifier.size(30.dp)
         ) {
           Icon(
             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,

@@ -25,12 +25,14 @@ import com.nyx.feature.focus.FocusTimerController
 import com.nyx.system.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -80,6 +82,24 @@ class NyxAppViewModel @Inject constructor(
   private var pairingPollJob: Job? = null
   private var pairingCountdownJob: Job? = null
 
+  /**
+   * Preferences plus a load flag. The opt-in app lock must not render the shell before DataStore
+   * has emitted the persisted value: the default `biometricLockEnabled = false` otherwise lets the
+   * whole unlocked workspace paint for a frame on every cold start.
+   */
+  data class PreferencesSnapshot(
+    val loaded: Boolean = false,
+    val preferences: UserPreferences = UserPreferences()
+  )
+
+  val preferencesSnapshot: StateFlow<PreferencesSnapshot> = preferencesRepository.preferences
+    .map { PreferencesSnapshot(loaded = true, preferences = it) }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = PreferencesSnapshot()
+    )
+
   val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
     .stateIn(
       scope = viewModelScope,
@@ -93,14 +113,21 @@ class NyxAppViewModel @Inject constructor(
   private val _backupStatus = MutableStateFlow<String?>(null)
   val backupStatus: StateFlow<String?> = _backupStatus.asStateFlow()
 
-  @OptIn(ExperimentalCoroutinesApi::class)
+  @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
   val searchResults: StateFlow<List<TaskItem>> = _searchQuery
+    // Wait for a pause in typing: without it every keystroke fired its own FTS query.
+    .debounce(180)
     .flatMapLatest { raw ->
-      val cleaned = raw.trim().replace("\"", "")
-      if (cleaned.isEmpty()) {
+      // Quote each token: raw FTS4 MATCH syntax throws on a stray quote or trailing operator.
+      val tokens = raw.trim()
+        .split(Regex("\\s+"))
+        .map { it.replace("\"", "").trim() }
+        .filter { it.isNotEmpty() }
+      if (tokens.isEmpty()) {
         flowOf(emptyList())
       } else {
-        taskDao.searchTasksFts("$cleaned*").map { list -> list.map { it.toDomain() } }
+        val match = tokens.joinToString(" ") { "\"$it\"*" }
+        taskDao.searchTasksFts(match).map { list -> list.map { it.toDomain() } }
       }
     }
     .stateIn(
@@ -294,15 +321,19 @@ class NyxAppViewModel @Inject constructor(
     viewModelScope.launch {
       _isLoadingDevices.value = true
       _deviceManagementError.value = null
-      authRepository.loadPasskeysAndDevices()
-        .onSuccess { (keys, devices) ->
-          _passkeys.value = keys
-          _linkedDevices.value = devices
-        }
-        .onFailure { err ->
-          _deviceManagementError.value = err.message ?: "Unable to load passkeys and devices."
-        }
-      _isLoadingDevices.value = false
+      try {
+        authRepository.loadPasskeysAndDevices()
+          .onSuccess { (keys, devices) ->
+            _passkeys.value = keys
+            _linkedDevices.value = devices
+          }
+          .onFailure { err ->
+            _deviceManagementError.value = err.message ?: "Unable to load passkeys and devices."
+          }
+      } finally {
+        // Without this a cancelled or throwing call left the dialog spinning forever.
+        _isLoadingDevices.value = false
+      }
     }
   }
 
@@ -347,38 +378,39 @@ class NyxAppViewModel @Inject constructor(
     super.onCleared()
   }
 
+  /** Reports the outcome of a backup file write/read chosen in the system picker. */
+  fun reportBackupStatus(message: String) {
+    _backupStatus.value = message
+  }
+
   fun exportBackupJson(onPayloadReady: (String) -> Unit) {
     viewModelScope.launch {
       backupRepository.exportJson()
-        .onSuccess { payload ->
-          onPayloadReady(payload)
-          _backupStatus.value = "Exported full Nyx JSON backup (${payload.length} bytes)."
-        }
-        .onFailure { err -> _backupStatus.value = "Export failed: ${err.message}" }
+        // Success is reported by the screen once the bytes actually land on disk; claiming it here
+        // announced "Exported" even when the user cancelled the picker or the write failed.
+        .onSuccess { payload -> onPayloadReady(payload) }
+        .onFailure { err -> _backupStatus.value = "Export failed: ${err.userMessage()}" }
     }
   }
 
   fun exportBackupCsv(onPayloadReady: (String) -> Unit) {
     viewModelScope.launch {
       backupRepository.exportCsv()
-        .onSuccess { payload ->
-          onPayloadReady(payload)
-          _backupStatus.value = "Exported tasks CSV (${payload.lines().size} rows)."
-        }
-        .onFailure { err -> _backupStatus.value = "CSV export failed: ${err.message}" }
+        .onSuccess { payload -> onPayloadReady(payload) }
+        .onFailure { err -> _backupStatus.value = "CSV export failed: ${err.userMessage()}" }
     }
   }
 
   fun exportBackupICal(onPayloadReady: (String) -> Unit) {
     viewModelScope.launch {
       backupRepository.exportICal()
-        .onSuccess { payload ->
-          onPayloadReady(payload)
-          _backupStatus.value = "Exported iCalendar (.ics) schedule."
-        }
-        .onFailure { err -> _backupStatus.value = "iCal export failed: ${err.message}" }
+        .onSuccess { payload -> onPayloadReady(payload) }
+        .onFailure { err -> _backupStatus.value = "iCal export failed: ${err.userMessage()}" }
     }
   }
+
+  private fun Throwable.userMessage(): String =
+    message?.takeUnless { it.isBlank() } ?: "unexpected error"
 
   fun importBackupJson(jsonPayload: String) {
     viewModelScope.launch {

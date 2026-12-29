@@ -1,6 +1,6 @@
 package com.nyx.feature.widgets
 
-import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -126,11 +126,17 @@ fun WidgetsFeatureRoute(
               .fillMaxWidth()
               .testTag("widget_catalog_item_${widgetType.name.lowercase()}"),
             onClick = {
-              context.startActivity(
-                Intent(context, WidgetConfigActivity::class.java).apply {
-                  putExtra("widget_type", widgetType.name)
-                }
-              )
+              // The catalog used to open WidgetConfigActivity directly, which immediately
+              // finished because the launcher never supplies an appWidgetId there. Ask the
+              // launcher to pin the widget instead; below Android 8 nothing can be pinned
+              // programmatically, so explain how to add it by hand.
+              if (!pinWidgetToHomeScreen(context, widgetType)) {
+                Toast.makeText(
+                  context,
+                  "Long-press your home screen and choose Widgets to add ${widgetType.displayName}",
+                  Toast.LENGTH_LONG
+                ).show()
+              }
             }
           ) {
             Row(

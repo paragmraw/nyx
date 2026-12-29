@@ -63,6 +63,7 @@ import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxScrollAwareFab
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.CountdownItem
 import com.nyx.core.domain.model.CountdownMode
@@ -95,7 +96,7 @@ class CountdownViewModel @Inject constructor(
     isAnnual: Boolean
   ) {
     if (title.isBlank()) return
-    val targetMillis = System.currentTimeMillis() + daysOffset.toLong() * 86_400_000L
+    val targetMillis = DayMath.plusDays(System.currentTimeMillis(), daysOffset)
     viewModelScope.launch {
       countdownRepository.upsertCountdown(
         CountdownItem(
@@ -172,7 +173,12 @@ fun CountdownFeatureRoute(
         }
       } else {
         items(items, key = { it.id }) { cd ->
-          val diffDays = ((cd.targetEpochMillis - System.currentTimeMillis()) / 86_400_000L)
+          // Ceil the remaining time: a "1 day" countdown is one millisecond short of a full day
+        // right after creation, so flooring showed "0 DAYS" immediately.
+        val diffDays = Math.floorDiv(
+          cd.targetEpochMillis - System.currentTimeMillis() + 86_399_999L,
+          86_400_000L
+        )
           val effectiveDays = if (cd.mode == CountdownMode.COUNT_UP) abs(diffDays) else diffDays
           val (numberText, unitText) = formatCountdownUnit(effectiveDays, cd.displayUnit)
 

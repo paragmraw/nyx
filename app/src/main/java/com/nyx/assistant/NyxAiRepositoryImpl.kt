@@ -1,5 +1,10 @@
 package com.nyx.assistant
 
+import com.nyx.core.domain.engine.DayMath
+import com.nyx.core.database.Transactor
+import com.nyx.core.database.dao.AssistantDao
+import com.nyx.core.database.entity.AssistantMemoryEntity
+import com.nyx.core.database.entity.AssistantSessionEntity
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.engine.FreeSlotCalculator
 import com.nyx.core.domain.model.ActionExecutionStatus
@@ -60,6 +65,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -87,7 +93,9 @@ class NyxAiRepositoryImpl(
   private val countdownRepository: CountdownRepository? = null,
   private val preferencesRepository: PreferencesRepository? = null,
   private val focusTimerController: FocusTimerController? = null,
-  private val calendarRepository: CalendarRepository? = null
+  private val calendarRepository: CalendarRepository? = null,
+  private val assistantDao: AssistantDao? = null,
+  private val transactor: Transactor? = null
 ) : NyxAiRepository {
 
   @Inject
@@ -103,7 +111,9 @@ class NyxAiRepositoryImpl(
     focusTimerController: FocusTimerController,
     calendarRepository: CalendarRepository,
     syncScheduler: SyncScheduler,
-    localAssistant: AiProductivityAssistant
+    localAssistant: AiProductivityAssistant,
+    assistantDao: AssistantDao,
+    transactor: Transactor
   ) : this(
     assistantApi = assistantApi,
     sessionStore = sessionStore,
@@ -117,10 +127,18 @@ class NyxAiRepositoryImpl(
     countdownRepository = countdownRepository,
     preferencesRepository = preferencesRepository,
     focusTimerController = focusTimerController,
-    calendarRepository = calendarRepository
+    calendarRepository = calendarRepository,
+    assistantDao = assistantDao,
+    transactor = transactor
   )
 
   private val mutex = Mutex()
+  private val json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+  }
+  /** True once the persisted offline sessions/memories have been loaded into the maps below. */
+  private var localHydrated = false
   private val localSessions = LinkedHashMap<String, AssistantSession>()
   private val cloudSessions = LinkedHashMap<String, AssistantSession>()
   private val localMemories = LinkedHashMap<String, AssistantMemoryItem>()
@@ -146,7 +164,88 @@ class NyxAiRepositoryImpl(
   private fun currentMode(): AssistantConnectionMode =
     resolveConnectionMode(hasCloudSession = sessionStore.session.value != null)
 
+  // ── Offline persistence ───────────────────────────────────────────────────────────────────
+
+  /** Loads persisted offline sessions/memories into memory once per process. */
+  private suspend fun ensureLocalHydrated() {
+    if (localHydrated) return
+    mutex.withLock {
+      if (localHydrated) return
+      val dao = assistantDao
+      if (dao != null) {
+        val sessions = try {
+          dao.getAllSessions()
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Throwable) {
+          emptyList()
+        }
+        sessions.forEach { row ->
+          decodeLocalSession(row.payloadJson)?.let { localSessions[it.id] = it }
+        }
+        val memories = try {
+          dao.getAllMemories()
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Throwable) {
+          emptyList()
+        }
+        memories.forEach { row ->
+          decodeLocalMemory(row.payloadJson)?.let { localMemories[it.id] = it }
+        }
+      }
+      localHydrated = true
+      if (currentMode() == AssistantConnectionMode.OFFLINE_FALLBACK) {
+        _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
+        _memories.value = localMemories.values.sortedByDescending { it.updatedAtMillis }
+      }
+    }
+  }
+
+  private fun decodeLocalSession(payloadJson: String): AssistantSession? = try {
+    json.decodeFromString(AssistantSession.serializer(), payloadJson)
+  } catch (_: Throwable) {
+    null
+  }
+
+  private fun decodeLocalMemory(payloadJson: String): AssistantMemoryItem? = try {
+    json.decodeFromString(AssistantMemoryItem.serializer(), payloadJson)
+  } catch (_: Throwable) {
+    null
+  }
+
+  private suspend fun persistSession(session: AssistantSession) {
+    val dao = assistantDao ?: return
+    dao.upsertSession(
+      AssistantSessionEntity(
+        id = session.id,
+        payloadJson = json.encodeToString(AssistantSession.serializer(), session),
+        updatedAtMillis = session.updatedAtMillis
+      )
+    )
+  }
+
+  private suspend fun deletePersistedSession(sessionId: String) {
+    assistantDao?.deleteSession(sessionId)
+  }
+
+  private suspend fun persistMemory(memory: AssistantMemoryItem) {
+    val dao = assistantDao ?: return
+    dao.upsertMemory(
+      AssistantMemoryEntity(
+        id = memory.id,
+        payloadJson = json.encodeToString(AssistantMemoryItem.serializer(), memory),
+        updatedAtMillis = memory.updatedAtMillis
+      )
+    )
+  }
+
+  private suspend fun deletePersistedMemory(memoryId: String) {
+    assistantDao?.deleteMemory(memoryId)
+  }
+
   override suspend fun refreshSessions(): Result<List<AssistantSession>> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         val summaries = assistantApi.listSessions()
@@ -181,6 +280,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun createSession(title: String?): Result<AssistantSession> = runSafely {
+    ensureLocalHydrated()
     val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SESSION_TITLE
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
@@ -203,6 +303,7 @@ class NyxAiRepositoryImpl(
         )
         mutex.withLock {
           localSessions[created.id] = created
+          persistSession(created)
           _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
         }
         created
@@ -211,6 +312,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun loadSession(sessionId: String): Result<AssistantSession> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         val loaded = assistantApi.getSession(sessionId).toDomain()
@@ -229,6 +331,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun deleteSession(sessionId: String): Result<Unit> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         assistantApi.deleteSession(sessionId)
@@ -240,6 +343,7 @@ class NyxAiRepositoryImpl(
 
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         localSessions.remove(sessionId)
+        deletePersistedSession(sessionId)
         _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
       }
     }
@@ -250,6 +354,7 @@ class NyxAiRepositoryImpl(
     content: String,
     mode: AssistantMode
   ): Result<AssistantSession> = runSafely {
+    ensureLocalHydrated()
     val cleanContent = content.trim()
     require(cleanContent.isNotEmpty()) { "Message cannot be empty." }
     val workspaceContext = buildWorkspaceContext()
@@ -325,6 +430,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun updateProposal(proposal: AssistantProposal): Result<AssistantProposal> = runSafely {
+    ensureLocalHydrated()
     require(proposal.status == ProposalStatus.PENDING_REVIEW) {
       "Only pending proposals can be edited."
     }
@@ -359,11 +465,13 @@ class NyxAiRepositoryImpl(
           items = sanitizedItems
         )
         val updatedProposals = session.proposals.map { if (it.id == updated.id) updated else it }
-        localSessions[session.id] = session.copy(
+        val nextSession = session.copy(
           updatedAtMillis = nowMillis(),
           proposals = updatedProposals,
           pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
         )
+        localSessions[session.id] = nextSession
+        persistSession(nextSession)
         _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
         updated
       }
@@ -371,6 +479,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun approveProposal(proposalId: String): Result<Int> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         val cached = mutex.withLock { findProposalInMap(cloudSessions, proposalId)?.second }
@@ -403,6 +512,7 @@ class NyxAiRepositoryImpl(
         val tempIdToTaskId = LinkedHashMap<String, String>(orderedItems.size)
         val committedIds = mutableListOf<String>()
         val createdAt = nowMillis()
+        val tasksToCommit = ArrayList<TaskItem>(orderedItems.size)
 
         orderedItems.forEachIndexed { index, draft ->
           val realId = UUID.randomUUID().toString()
@@ -422,7 +532,7 @@ class NyxAiRepositoryImpl(
               )
             }
           }
-          taskRepository.upsertTask(
+          tasksToCommit.add(
             TaskItem(
               id = realId,
               listId = resolvedListId,
@@ -446,16 +556,32 @@ class NyxAiRepositoryImpl(
           status = ProposalStatus.COMMITTED,
           committedTaskIds = committedIds
         )
-        mutex.withLock {
+        val nextSession = mutex.withLock {
           val latestSession = localSessions[session.id] ?: session
           val updatedProposals = latestSession.proposals.map {
             if (it.id == committedProposal.id) committedProposal else it
           }
-          localSessions[latestSession.id] = latestSession.copy(
+          latestSession.copy(
             updatedAtMillis = nowMillis(),
             proposals = updatedProposals,
             pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
           )
+        }
+        // Tasks and the proposal's new status commit together. Previously each insert was its own
+        // write, so a failure part-way through left half the tasks created with the proposal still
+        // PENDING_REVIEW - and tapping Approve again duplicated the rest.
+        val commitWorks = suspend {
+          taskRepository.upsertTasks(tasksToCommit)
+          persistSession(nextSession)
+        }
+        val tx = transactor
+        if (tx != null) {
+          tx.transaction { commitWorks() }
+        } else {
+          commitWorks()
+        }
+        mutex.withLock {
+          localSessions[nextSession.id] = nextSession
           _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
         }
         committedIds.size
@@ -464,6 +590,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun rejectProposal(proposalId: String): Result<AssistantProposal> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         val rejected = assistantApi.rejectProposal(proposalId).toDomain()
@@ -482,11 +609,13 @@ class NyxAiRepositoryImpl(
         }
         val rejected = proposal.copy(status = ProposalStatus.REJECTED)
         val updatedProposals = session.proposals.map { if (it.id == rejected.id) rejected else it }
-        localSessions[session.id] = session.copy(
+        val nextSession = session.copy(
           updatedAtMillis = nowMillis(),
           proposals = updatedProposals,
           pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
         )
+        localSessions[session.id] = nextSession
+        persistSession(nextSession)
         _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
         rejected
       }
@@ -494,6 +623,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun refreshMemories(): Result<List<AssistantMemoryItem>> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         val fetched = assistantApi.listMemories().map { it.toDomain() }
@@ -519,6 +649,7 @@ class NyxAiRepositoryImpl(
     content: String,
     category: String
   ): Result<AssistantMemoryItem> = runSafely {
+    ensureLocalHydrated()
     val cleanKey = key.trim()
     val cleanContent = content.trim()
     val cleanCategory = category.trim().ifEmpty { "context" }
@@ -552,6 +683,7 @@ class NyxAiRepositoryImpl(
           updatedAtMillis = nowMillis()
         )
         localMemories[saved.id] = saved
+        persistMemory(saved)
         _memories.value = localMemories.values.sortedByDescending { it.updatedAtMillis }
         saved
       }
@@ -559,6 +691,7 @@ class NyxAiRepositoryImpl(
   }
 
   override suspend fun deleteMemory(memoryId: String): Result<Unit> = runSafely {
+    ensureLocalHydrated()
     when (currentMode()) {
       AssistantConnectionMode.CLOUD_BACKEND -> {
         assistantApi.deleteMemory(memoryId)
@@ -570,6 +703,7 @@ class NyxAiRepositoryImpl(
 
       AssistantConnectionMode.OFFLINE_FALLBACK -> mutex.withLock {
         localMemories.remove(memoryId)
+        deletePersistedMemory(memoryId)
         _memories.value = localMemories.values.sortedByDescending { it.updatedAtMillis }
       }
     }
@@ -582,6 +716,7 @@ class NyxAiRepositoryImpl(
     status: ActionExecutionStatus,
     resultMessage: String?
   ) {
+    ensureLocalHydrated()
     mutex.withLock {
       val map = when {
         cloudSessions.containsKey(sessionId) -> cloudSessions
@@ -604,7 +739,11 @@ class NyxAiRepositoryImpl(
           )
         }
       }
-      map[sessionId] = session.copy(messages = updatedMessages)
+      val updatedSession = session.copy(messages = updatedMessages)
+      map[sessionId] = updatedSession
+      if (map === localSessions) {
+        persistSession(updatedSession)
+      }
       _sessions.value = map.values.sortedByDescending { it.updatedAtMillis }
     }
   }
@@ -652,6 +791,7 @@ class NyxAiRepositoryImpl(
       pendingProposalCount = updatedProposals.count { it.status == ProposalStatus.PENDING_REVIEW }
     )
     localSessions[sessionId] = updatedSession
+    persistSession(updatedSession)
     _sessions.value = localSessions.values.sortedByDescending { it.updatedAtMillis }
     updatedSession
   }
@@ -1019,7 +1159,7 @@ class NyxAiRepositoryImpl(
         )
       )
     }
-    val todayEpochDay = now / DAY_MILLIS
+    val todayEpochDay = DayMath.todayEpochDay(nowMillis = now)
     val completedHabitIds = habitRepository.observeLogsForDateRange(todayEpochDay, todayEpochDay)
       .firstOrNull().orEmpty().filter { it.isCompleted }.map { it.habitId }.toSet()
     val nextHabit = habits.firstOrNull { it.id !in completedHabitIds }
@@ -1290,7 +1430,7 @@ class NyxAiRepositoryImpl(
 
   private suspend fun buildHabitCoachReply(): OfflineReply {
     val now = nowMillis()
-    val todayEpochDay = now / DAY_MILLIS
+    val todayEpochDay = DayMath.todayEpochDay(nowMillis = now)
     val habits = habitRepository.observeActiveHabits().firstOrNull().orEmpty().filter { !it.isArchived }
     val completedIds = habitRepository.observeLogsForDateRange(todayEpochDay, todayEpochDay)
       .firstOrNull().orEmpty().filter { it.isCompleted }.map { it.habitId }.toSet()
@@ -2487,24 +2627,35 @@ class NyxAiRepositoryImpl(
     fun orderParentsBeforeChildren(items: List<ProposedTaskDraft>): List<ProposedTaskDraft> {
       val byId = items.associateBy { it.tempId }
       val visited = HashSet<String>(items.size)
-      val visiting = HashSet<String>()
       val ordered = ArrayList<ProposedTaskDraft>(items.size)
 
-      fun visit(item: ProposedTaskDraft) {
-        if (item.tempId in visited || item.tempId in visiting) return
-        visiting.add(item.tempId)
-        val parentId = item.parentTempId
-        if (parentId != null && parentId != item.tempId) {
-          val parent = byId[parentId]
-          if (parent != null) visit(parent)
-        }
-        visiting.remove(item.tempId)
-        if (visited.add(item.tempId)) {
-          ordered.add(item)
+      // Iterative post-order: parents must be inserted before their children, and a deep
+      // parentTempId chain from the cloud API used to overflow the JVM stack.
+      items.forEach { item ->
+        if (item.tempId in visited) return@forEach
+        val discovered = HashSet<String>()
+        val stack = ArrayDeque<Pair<ProposedTaskDraft, Boolean>>()
+        stack.addLast(item to false)
+        while (stack.isNotEmpty()) {
+          val (node, expanded) = stack.removeLast()
+          if (node.tempId in visited) continue
+          if (!expanded) {
+            // The discovered set makes parent cycles terminate instead of looping forever.
+            if (!discovered.add(node.tempId)) continue
+            stack.addLast(node to true)
+            val parentId = node.parentTempId
+            if (parentId != null && parentId != node.tempId) {
+              byId[parentId]?.let { parent ->
+                if (parent.tempId !in visited && parent.tempId !in discovered) {
+                  stack.addLast(parent to false)
+                }
+              }
+            }
+          } else if (visited.add(node.tempId)) {
+            ordered.add(node)
+          }
         }
       }
-
-      items.forEach(::visit)
       return ordered
     }
 

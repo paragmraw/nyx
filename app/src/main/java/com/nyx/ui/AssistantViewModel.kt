@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.nyx.assistant.ActionExecutionOutcome
 import com.nyx.assistant.AssistantActionExecutor
 import com.nyx.assistant.AssistantNavigationTarget
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.model.ActionExecutionStatus
 import com.nyx.core.domain.model.AssistantActionType
 import com.nyx.core.domain.model.AssistantConnectionMode
@@ -27,6 +28,9 @@ import com.nyx.feature.focus.FocusTimerController
 import com.nyx.feature.focus.LiveFocusState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -34,10 +38,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.ZoneId
+import java.util.TimeZone
 import java.util.UUID
 import javax.inject.Inject
 
@@ -190,23 +196,35 @@ class AssistantViewModel private constructor(
     refreshSessions()
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun observeWorkspacePulse() {
-    val zone = ZoneId.systemDefault()
-    val today = LocalDate.now(zone)
-    val dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-    val dayEnd = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-    val epochDay = today.toEpochDay()
+    // Emits immediately, then again at every local midnight: the day window used to be captured
+    // once when the ViewModel was created, so an app left in Recents overnight kept yesterday's
+    // "today" counts and habit check-ins.
+    val epochDayTick: Flow<Long> = flow {
+      while (true) {
+        emit(DayMath.todayEpochDay())
+        val zone = TimeZone.getDefault()
+        val now = System.currentTimeMillis()
+        val nextMidnight = DayMath.startOfEpochDay(DayMath.epochDay(now, zone) + 1, zone)
+        delay((nextMidnight - now).coerceAtLeast(1_000L))
+      }
+    }
 
     taskRepository?.let { repo ->
       viewModelScope.launch {
-        repo.observeSmartList(SmartListType.ALL, System.currentTimeMillis())
-          .catch { }
-          .collect { tasks ->
-            val active = tasks.filter { it.status == TaskStatus.ACTIVE && !it.isNote }
-            val todayCount = active.count { (it.dueMillis ?: Long.MAX_VALUE) in dayStart until dayEnd }
-            val overdue = active.count { (it.dueMillis ?: Long.MAX_VALUE) < dayStart }
-            updatePulse { it.copy(todayTaskCount = todayCount, overdueTaskCount = overdue) }
-          }
+        epochDayTick.flatMapLatest { epochDay ->
+          repo.observeSmartList(SmartListType.ALL, System.currentTimeMillis())
+            .catch { emit(emptyList()) }
+            .map { tasks -> epochDay to tasks }
+        }.collect { (epochDay, tasks) ->
+          val dayStart = DayMath.startOfEpochDay(epochDay)
+          val dayEnd = DayMath.endOfEpochDay(epochDay) + 1
+          val active = tasks.filter { it.status == TaskStatus.ACTIVE && !it.isNote }
+          val todayCount = active.count { (it.dueMillis ?: Long.MAX_VALUE) in dayStart until dayEnd }
+          val overdue = active.count { (it.dueMillis ?: Long.MAX_VALUE) < dayStart }
+          updatePulse { it.copy(todayTaskCount = todayCount, overdueTaskCount = overdue) }
+        }
       }
     }
     habitRepository?.let { repo ->
@@ -216,7 +234,9 @@ class AssistantViewModel private constructor(
         }
       }
       viewModelScope.launch {
-        repo.observeLogsForDateRange(epochDay, epochDay).catch { }.collect { logs ->
+        epochDayTick.flatMapLatest { epochDay ->
+          repo.observeLogsForDateRange(epochDay, epochDay).catch { emit(emptyList()) }
+        }.collect { logs ->
           val done = logs.filter { it.isCompleted }.map { it.habitId }.distinct().size
           updatePulse { it.copy(completedHabitsToday = done) }
         }
@@ -224,7 +244,12 @@ class AssistantViewModel private constructor(
     }
     focusRepository?.let { repo ->
       viewModelScope.launch {
-        repo.observeFocusSessions(dayStart, dayEnd).catch { }.collect { sessions ->
+        epochDayTick.flatMapLatest { epochDay ->
+          repo.observeFocusSessions(
+            DayMath.startOfEpochDay(epochDay),
+            DayMath.endOfEpochDay(epochDay) + 1
+          ).catch { emit(emptyList()) }
+        }.collect { sessions ->
           val minutes = sessions.sumOf { it.actualDurationSeconds } / 60
           updatePulse { it.copy(todayFocusMinutes = minutes) }
         }
@@ -413,17 +438,19 @@ class AssistantViewModel private constructor(
     if (content.isEmpty()) return
 
     val clearedComposer = contentOverride == null
+    // Claim the send before leaving the caller's frame. Setting `isThinking` inside the coroutine
+    // let two taps in the same frame both pass the guard and issue duplicate requests.
+    _state.update {
+      it.copy(
+        isThinking = true,
+        errorMessage = null,
+        statusMessage = null,
+        composerText = if (clearedComposer) "" else it.composerText,
+        slashSuggestions = emptyList(),
+        selectedMode = mode
+      )
+    }
     viewModelScope.launch {
-      _state.update {
-        it.copy(
-          isThinking = true,
-          errorMessage = null,
-          statusMessage = null,
-          composerText = if (clearedComposer) "" else it.composerText,
-          slashSuggestions = emptyList(),
-          selectedMode = mode
-        )
-      }
       val sessionId = _state.value.activeSession?.id ?: run {
         val created = nyxAiRepository.createSession()
         created.getOrElse { error ->
@@ -539,8 +566,9 @@ class AssistantViewModel private constructor(
     val snapshot = _state.value
     if (snapshot.executingActionId != null) return
     val sessionId = snapshot.activeSession?.id ?: return
+    // Same race as sendMessage: claim the action synchronously so a double tap cannot run twice.
+    _state.update { it.copy(executingActionId = action.id, errorMessage = null) }
     viewModelScope.launch {
-      _state.update { it.copy(executingActionId = action.id, errorMessage = null) }
       val outcome = try {
         executor.execute(action)
       } catch (cancelled: CancellationException) {

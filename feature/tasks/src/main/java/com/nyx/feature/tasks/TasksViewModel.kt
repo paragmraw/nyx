@@ -6,6 +6,7 @@ import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.entity.TaskAttachmentEntity
 import com.nyx.core.database.entity.TaskCommentEntity
 import com.nyx.core.database.mapper.toDomain
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.engine.NaturalLanguageTaskParser
 import com.nyx.core.domain.engine.ParsedTaskInput
@@ -278,7 +279,10 @@ class TasksViewModel @Inject constructor(
 
   fun saveTask(task: TaskItem) {
     viewModelScope.launch {
-      pushUndoSnapshot(listOf(task))
+      // Snapshot the *stored* task, not the edited one handed in: undo must restore the previous
+      // values, and snapshotted edits made every Undo a no-op.
+      val previous = taskRepository.observeTaskById(task.id).firstOrNull() ?: task
+      pushUndoSnapshot(listOf(previous))
       taskRepository.upsertTask(task)
     }
   }
@@ -302,11 +306,13 @@ class TasksViewModel @Inject constructor(
     viewModelScope.launch {
       pushUndoSnapshot(listOf(task))
       val base = task.dueMillis ?: FilterEvaluator.endOfDay(System.currentTimeMillis())
-      val next = base + 86_400_000L
+      // Calendar-day arithmetic, not `+ 24h`: across a DST change a fixed 24 hours moved the
+      // reminder's wall-clock time by an hour.
+      val next = DayMath.plusDays(base, 1)
       taskRepository.upsertTask(
         task.copy(
           dueMillis = next,
-          startMillis = task.startMillis?.plus(86_400_000L)
+          startMillis = task.startMillis?.let { DayMath.plusDays(it, 1) }
         )
       )
     }
@@ -464,7 +470,7 @@ class TasksViewModel @Inject constructor(
       val affected = uiState.value.tasks.filter { it.id in ids }
       pushUndoSnapshot(affected)
       affected.forEach { task ->
-        val nextDue = (task.dueMillis ?: FilterEvaluator.endOfDay(System.currentTimeMillis())) + 86_400_000L
+        val nextDue = DayMath.plusDays(task.dueMillis ?: FilterEvaluator.endOfDay(System.currentTimeMillis()), 1)
         taskRepository.upsertTask(task.copy(dueMillis = nextDue))
       }
       _selectedIds.value = emptySet()

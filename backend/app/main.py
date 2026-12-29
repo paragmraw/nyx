@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -16,6 +18,7 @@ except ImportError:  # pragma: no cover - optional in SQLite-only environments
 from app.config import Settings
 from app.database import Database
 from app.logging_config import configure_logging
+from app.maintenance import prune_ephemeral_auth_rows
 from app.middleware import (
     RequestBodyLimitExceeded,
     SecurityAndBodyLimitMiddleware,
@@ -56,6 +59,23 @@ async def database_unavailable_exception_handler(
     return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
 
+PRUNE_INTERVAL_SECONDS = 600
+
+
+async def _prune_ephemeral_auth_rows_loop(
+    database: Database, interval_seconds: int = PRUNE_INTERVAL_SECONDS
+) -> None:
+    """Expired pairing rows, challenges, refresh tokens and rate-limit counters used to live forever."""
+    while True:
+        try:
+            await prune_ephemeral_auth_rows(database)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Ephemeral auth prune failed", extra={"event": "auth_prune_failed"})
+        await asyncio.sleep(interval_seconds)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     configure_logging(settings.log_level)
@@ -63,9 +83,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await app.state.realtime.start()
+        prune_task = asyncio.create_task(_prune_ephemeral_auth_rows_loop(app.state.database))
         try:
             yield
         finally:
+            prune_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await prune_task
             await app.state.ollama_client.close()
             await app.state.realtime.stop()
             await app.state.database.dispose()

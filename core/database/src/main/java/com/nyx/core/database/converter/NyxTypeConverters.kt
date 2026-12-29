@@ -44,54 +44,61 @@ class NyxTypeConverters {
     TaskPriority.entries.firstOrNull { it.weight == weight } ?: TaskPriority.NONE
 
   @TypeConverter fun fromTaskStatus(value: TaskStatus): String = value.name
-  @TypeConverter fun toTaskStatus(value: String): TaskStatus = TaskStatus.valueOf(value)
+  // Remote sync payloads can carry enum names this build does not know about. A plain `valueOf`
+  // throws inside Room's cursor mapper and kills every observer of the table, so every column
+  // falls back to a safe default instead.
+  private inline fun <reified T : Enum<T>> enumOrDefault(value: String): T =
+    enumValues<T>().firstOrNull { it.name == value } ?: enumValues<T>().first()
+
+  @TypeConverter fun toTaskStatus(value: String): TaskStatus = enumOrDefault(value)
 
   @TypeConverter fun fromListKind(value: ListKind): String = value.name
-  @TypeConverter fun toListKind(value: String): ListKind = ListKind.valueOf(value)
+  @TypeConverter fun toListKind(value: String): ListKind = enumOrDefault(value)
 
   @TypeConverter fun fromListViewMode(value: ListViewMode): String = value.name
-  @TypeConverter fun toListViewMode(value: String): ListViewMode = ListViewMode.valueOf(value)
+  @TypeConverter fun toListViewMode(value: String): ListViewMode = enumOrDefault(value)
 
   @TypeConverter fun fromSyncStatus(value: SyncStatus): String = value.name
-  @TypeConverter fun toSyncStatus(value: String): SyncStatus = SyncStatus.valueOf(value)
+  @TypeConverter fun toSyncStatus(value: String): SyncStatus = enumOrDefault(value)
 
   @TypeConverter fun fromReminderType(value: ReminderType): String = value.name
-  @TypeConverter fun toReminderType(value: String): ReminderType = ReminderType.valueOf(value)
+  @TypeConverter fun toReminderType(value: String): ReminderType = enumOrDefault(value)
 
   @TypeConverter fun fromGeofenceTransition(value: GeofenceTransition?): String? = value?.name
   @TypeConverter fun toGeofenceTransition(value: String?): GeofenceTransition? =
-    value?.let { GeofenceTransition.valueOf(it) }
+    value?.let { runCatching { enumOrDefault<GeofenceTransition>(it) }.getOrNull() }
 
   @TypeConverter fun fromAttachmentType(value: AttachmentType): String = value.name
-  @TypeConverter fun toAttachmentType(value: String): AttachmentType = AttachmentType.valueOf(value)
+  @TypeConverter fun toAttachmentType(value: String): AttachmentType = enumOrDefault(value)
 
   @TypeConverter fun fromMatrixQuadrant(value: MatrixQuadrantIndex): Int = value.position
   @TypeConverter fun toMatrixQuadrant(pos: Int): MatrixQuadrantIndex =
     MatrixQuadrantIndex.entries.firstOrNull { it.position == pos } ?: MatrixQuadrantIndex.URGENT_IMPORTANT
 
   @TypeConverter fun fromHabitFrequency(value: HabitFrequencyType): String = value.name
-  @TypeConverter fun toHabitFrequency(value: String): HabitFrequencyType = HabitFrequencyType.valueOf(value)
+  @TypeConverter fun toHabitFrequency(value: String): HabitFrequencyType = enumOrDefault(value)
 
   @TypeConverter fun fromHabitGoalType(value: HabitGoalType): String = value.name
-  @TypeConverter fun toHabitGoalType(value: String): HabitGoalType = HabitGoalType.valueOf(value)
+  @TypeConverter fun toHabitGoalType(value: String): HabitGoalType = enumOrDefault(value)
 
   @TypeConverter fun fromHabitSection(value: HabitSection): String = value.name
-  @TypeConverter fun toHabitSection(value: String): HabitSection = HabitSection.valueOf(value)
+  @TypeConverter fun toHabitSection(value: String): HabitSection = enumOrDefault(value)
 
   @TypeConverter fun fromMoodRating(value: MoodRating?): String? = value?.name
-  @TypeConverter fun toMoodRating(value: String?): MoodRating? = value?.let { MoodRating.valueOf(it) }
+  @TypeConverter fun toMoodRating(value: String?): MoodRating? =
+    value?.let { runCatching { enumOrDefault<MoodRating>(it) }.getOrNull() }
 
   @TypeConverter fun fromFocusMode(value: FocusMode): String = value.name
-  @TypeConverter fun toFocusMode(value: String): FocusMode = FocusMode.valueOf(value)
+  @TypeConverter fun toFocusMode(value: String): FocusMode = enumOrDefault(value)
 
   @TypeConverter fun fromSoundscape(value: AmbientSoundscape): String = value.name
-  @TypeConverter fun toSoundscape(value: String): AmbientSoundscape = AmbientSoundscape.valueOf(value)
+  @TypeConverter fun toSoundscape(value: String): AmbientSoundscape = enumOrDefault(value)
 
   @TypeConverter fun fromCountdownMode(value: CountdownMode): String = value.name
-  @TypeConverter fun toCountdownMode(value: String): CountdownMode = CountdownMode.valueOf(value)
+  @TypeConverter fun toCountdownMode(value: String): CountdownMode = enumOrDefault(value)
 
   @TypeConverter fun fromCountdownUnit(value: CountdownDisplayUnit): String = value.name
-  @TypeConverter fun toCountdownUnit(value: String): CountdownDisplayUnit = CountdownDisplayUnit.valueOf(value)
+  @TypeConverter fun toCountdownUnit(value: String): CountdownDisplayUnit = enumOrDefault(value)
 
   @TypeConverter fun fromCalendarProvider(value: CalendarProviderType): String = value.name
   @TypeConverter fun toCalendarProvider(value: String): CalendarProviderType =
@@ -110,22 +117,22 @@ class NyxTypeConverters {
     runCatching { CalendarAvailability.valueOf(value) }.getOrDefault(CalendarAvailability.BUSY)
 
   @TypeConverter fun fromWidgetType(value: WidgetType): String = value.name
-  @TypeConverter fun toWidgetType(value: String): WidgetType = WidgetType.valueOf(value)
+  @TypeConverter fun toWidgetType(value: String): WidgetType = enumOrDefault(value)
 
   @TypeConverter fun fromWidgetThemeMode(value: WidgetThemeMode): String = value.name
-  @TypeConverter fun toWidgetThemeMode(value: String): WidgetThemeMode = WidgetThemeMode.valueOf(value)
+  @TypeConverter fun toWidgetThemeMode(value: String): WidgetThemeMode = enumOrDefault(value)
 
   @TypeConverter fun fromWidgetFontScale(value: WidgetFontScale): String = value.name
-  @TypeConverter fun toWidgetFontScale(value: String): WidgetFontScale = WidgetFontScale.valueOf(value)
+  @TypeConverter fun toWidgetFontScale(value: String): WidgetFontScale = enumOrDefault(value)
 
   @TypeConverter fun fromWidgetDensity(value: WidgetDensity): String = value.name
-  @TypeConverter fun toWidgetDensity(value: String): WidgetDensity = WidgetDensity.valueOf(value)
+  @TypeConverter fun toWidgetDensity(value: String): WidgetDensity = enumOrDefault(value)
 
   @TypeConverter fun fromWidgetSourceKind(value: WidgetDataSourceKind): String = value.name
-  @TypeConverter fun toWidgetSourceKind(value: String): WidgetDataSourceKind = WidgetDataSourceKind.valueOf(value)
+  @TypeConverter fun toWidgetSourceKind(value: String): WidgetDataSourceKind = enumOrDefault(value)
 
   @TypeConverter fun fromWidgetSortBy(value: WidgetSortBy): String = value.name
-  @TypeConverter fun toWidgetSortBy(value: String): WidgetSortBy = WidgetSortBy.valueOf(value)
+  @TypeConverter fun toWidgetSortBy(value: String): WidgetSortBy = enumOrDefault(value)
 
   @TypeConverter fun fromRecurrenceRule(rule: RecurrenceRule?): String? =
     rule?.let { json.encodeToString(it) }

@@ -2,6 +2,7 @@ package com.nyx.assistant
 
 import android.content.Context
 import com.nyx.core.domain.engine.CalendarEventClassifier
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.AccentPalette
 import com.nyx.core.domain.model.AmbientSoundscape
@@ -29,6 +30,7 @@ import com.nyx.core.domain.model.TaskItem
 import com.nyx.core.domain.model.TaskList
 import com.nyx.core.domain.model.TaskPriority
 import com.nyx.core.domain.model.TaskStatus
+import com.nyx.core.domain.model.UserPreferences
 import com.nyx.core.domain.repository.CalendarRepository
 import com.nyx.core.domain.repository.CountdownRepository
 import com.nyx.core.domain.repository.HabitRepository
@@ -399,7 +401,7 @@ class AssistantActionExecutor(
     ) ?: return ActionExecutionOutcome.Failure("Could not find a matching habit to check in.")
 
     val now = nowMillis()
-    val epochDay = payload.firstNonBlank("epochDay")?.toLongOrNull() ?: (now / DAY_MILLIS)
+    val epochDay = payload.firstNonBlank("epochDay")?.toLongOrNull() ?: DayMath.todayEpochDay(nowMillis = now)
     val value = payload.firstNonBlank("value")?.toFloatOrNull()?.coerceAtLeast(0f) ?: habit.numericTarget
     val note = payload.firstNonBlank("note", "journalNote").orEmpty()
 
@@ -410,7 +412,9 @@ class AssistantActionExecutor(
         epochDay = epochDay,
         value = value,
         targetValue = habit.numericTarget,
-        isCompleted = value >= habit.numericTarget || value > 0f,
+        // A numeric habit is only complete once the target is reached; `|| value > 0f` marked an
+        // "8 glasses of water" habit complete after one, inflating streaks.
+        isCompleted = value >= habit.numericTarget.coerceAtLeast(1f),
         journalNote = note,
         loggedAtMillis = now
       )
@@ -485,67 +489,77 @@ class AssistantActionExecutor(
       }
     }
 
-    var appliedChanges = mutableListOf<String>()
+    // Diff against the current snapshot first, then write. Mutating a shared list inside the
+    // DataStore transform duplicated entries whenever DataStore retried the transform.
+    val appliedChanges = mutableListOf<String>()
+    val currentPrefs = preferencesRepository.preferences.firstOrNull() ?: UserPreferences()
+    applyPreferenceUpdates(currentPrefs, updates, appliedChanges)
+    if (appliedChanges.isEmpty()) {
+      return ActionExecutionOutcome.Failure("No valid preference setting was provided.")
+    }
     preferencesRepository.updatePreferences { current ->
-      var next = current
-      updates.forEach { (rawKey, rawVal) ->
-        when (rawKey.lowercase(Locale.US)) {
-          "thememode", "theme" -> parseEnum<AppThemeMode>(rawVal)?.let {
-            next = next.copy(themeMode = it)
-            appliedChanges.add("theme = ${it.displayName}")
+      applyPreferenceUpdates(current, updates, mutableListOf())
+    }
+    return ActionExecutionOutcome.Success("Updated preferences: ${appliedChanges.joinToString(", ")}")
+  }
+
+  private fun applyPreferenceUpdates(
+    current: UserPreferences,
+    updates: Map<String, String>,
+    appliedChanges: MutableList<String>
+  ): UserPreferences {
+    var next = current
+    updates.forEach { (rawKey, rawVal) ->
+      when (rawKey.lowercase(Locale.US)) {
+        "thememode", "theme" -> parseEnum<AppThemeMode>(rawVal)?.let {
+          next = next.copy(themeMode = it)
+          appliedChanges.add("theme = ${it.displayName}")
+        }
+        "accentpalette", "accent" -> parseEnum<AccentPalette>(rawVal)?.let {
+          next = next.copy(accentPalette = it)
+          appliedChanges.add("accent = ${it.displayName}")
+        }
+        "usedynamiccolor", "dynamiccolor" -> rawVal.toBooleanStrictOrNull()?.let {
+          next = next.copy(useDynamicColor = it)
+          appliedChanges.add("dynamic color = $it")
+        }
+        "translucentsurfaces", "glassmorphism" -> rawVal.toBooleanStrictOrNull()?.let {
+          next = next.copy(translucentSurfaces = it)
+          appliedChanges.add("translucent surfaces = $it")
+        }
+        "biometriclockenabled", "biometriclock" -> rawVal.toBooleanStrictOrNull()?.let {
+          next = next.copy(biometricLockEnabled = it)
+          appliedChanges.add("biometric lock = $it")
+        }
+        "quickaddnotificationenabled", "quickaddnotification" -> rawVal.toBooleanStrictOrNull()?.let {
+          next = next.copy(quickAddNotificationEnabled = it)
+          appliedChanges.add("quick-add notification = $it")
+        }
+        "morningbriefingminutes" -> {
+          val mins = if (rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
+            null
+          } else {
+            rawVal.toIntOrNull()?.coerceIn(0, 1439)
           }
-          "accentpalette", "accent" -> parseEnum<AccentPalette>(rawVal)?.let {
-            next = next.copy(accentPalette = it)
-            appliedChanges.add("accent = ${it.displayName}")
+          if (mins != null || rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
+            next = next.copy(morningBriefingMinutes = mins)
+            appliedChanges.add("morning briefing = ${mins?.toString() ?: "off"}")
           }
-          "usedynamiccolor", "dynamiccolor" -> rawVal.toBooleanStrictOrNull()?.let {
-            next = next.copy(useDynamicColor = it)
-            appliedChanges.add("dynamic color = $it")
+        }
+        "eveningbriefingminutes" -> {
+          val mins = if (rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
+            null
+          } else {
+            rawVal.toIntOrNull()?.coerceIn(0, 1439)
           }
-          "translucentsurfaces", "glassmorphism" -> rawVal.toBooleanStrictOrNull()?.let {
-            next = next.copy(translucentSurfaces = it)
-            appliedChanges.add("translucent surfaces = $it")
-          }
-          "biometriclockenabled", "biometriclock" -> rawVal.toBooleanStrictOrNull()?.let {
-            next = next.copy(biometricLockEnabled = it)
-            appliedChanges.add("biometric lock = $it")
-          }
-          "quickaddnotificationenabled", "quickaddnotification" -> rawVal.toBooleanStrictOrNull()?.let {
-            next = next.copy(quickAddNotificationEnabled = it)
-            appliedChanges.add("quick-add notification = $it")
-          }
-          "morningbriefingminutes" -> {
-            val mins = if (rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
-              null
-            } else {
-              rawVal.toIntOrNull()?.coerceIn(0, 1439)
-            }
-            if (mins != null || rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
-              next = next.copy(morningBriefingMinutes = mins)
-              appliedChanges.add("morning briefing = ${mins?.toString() ?: "off"}")
-            }
-          }
-          "eveningbriefingminutes" -> {
-            val mins = if (rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
-              null
-            } else {
-              rawVal.toIntOrNull()?.coerceIn(0, 1439)
-            }
-            if (mins != null || rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
-              next = next.copy(eveningBriefingMinutes = mins)
-              appliedChanges.add("evening briefing = ${mins?.toString() ?: "off"}")
-            }
+          if (mins != null || rawVal.equals("off", true) || rawVal.equals("null", true) || rawVal.isEmpty()) {
+            next = next.copy(eveningBriefingMinutes = mins)
+            appliedChanges.add("evening briefing = ${mins?.toString() ?: "off"}")
           }
         }
       }
-      next
     }
-
-    return if (appliedChanges.isEmpty()) {
-      ActionExecutionOutcome.Failure("No valid preference setting was provided.")
-    } else {
-      ActionExecutionOutcome.Success("Updated preferences: ${appliedChanges.joinToString(", ")}")
-    }
+    return next
   }
 
   private fun handleNavigate(payload: Map<String, String>): ActionExecutionOutcome {

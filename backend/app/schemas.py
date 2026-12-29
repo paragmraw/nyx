@@ -253,6 +253,9 @@ class PairingLookupResponse(ApiModel):
     pairing_id: str
     device_label: str
     short_code: str
+    # Address the requesting device paired from, so the approver can spot a request they did not
+    # initiate from a network they recognise.
+    requester_ip: str | None = None
     expires_at: datetime
     expires_in: int
 

@@ -4,6 +4,10 @@ import com.nyx.assistant.ActionExecutionOutcome
 import com.nyx.assistant.AssistantActionExecutor
 import com.nyx.assistant.AssistantNavigationTarget
 import com.nyx.assistant.NyxAiRepositoryImpl
+import com.nyx.core.database.Transactor
+import com.nyx.core.database.dao.AssistantDao
+import com.nyx.core.database.entity.AssistantMemoryEntity
+import com.nyx.core.database.entity.AssistantSessionEntity
 import com.nyx.core.domain.model.AccentPalette
 import com.nyx.core.domain.model.ActionExecutionStatus
 import com.nyx.core.domain.model.AmbientSoundscape
@@ -115,7 +119,11 @@ class AssistantWorkflowTest {
     Dispatchers.resetMain()
   }
 
-  private fun createRepo(apiBaseUrl: String = "https://api.nyx.example"): NyxAiRepositoryImpl =
+  private fun createRepo(
+    apiBaseUrl: String = "https://api.nyx.example",
+    assistantDao: AssistantDao? = null,
+    transactor: Transactor? = null
+  ): NyxAiRepositoryImpl =
     NyxAiRepositoryImpl(
       assistantApi = fakeApi,
       sessionStore = fakeSessionStore,
@@ -127,8 +135,89 @@ class AssistantWorkflowTest {
       localAssistant = fakeLocalAssistant,
       nowMillis = { 1_760_000_000_000L },
       countdownRepository = fakeCountdownRepo,
-      preferencesRepository = fakePrefsRepo
+      preferencesRepository = fakePrefsRepo,
+      assistantDao = assistantDao,
+      transactor = transactor
     )
+
+  @Test
+  fun `offline sessions and memories survive a new repository instance`() = runTest {
+    val dao = FakeAssistantDao()
+    val first = createRepo(assistantDao = dao)
+    val session = first.createSession("Trip planning").getOrThrow()
+    val withProposal = first.sendMessage(
+      sessionId = session.id,
+      content = "Plan the Kyoto trip",
+      mode = AssistantMode.BREAK_DOWN_PROJECT
+    ).getOrThrow()
+    first.saveMemory("diet", "Vegetarian", "preference").getOrThrow()
+
+    assertTrue("Session row must be persisted", dao.sessions.containsKey(session.id))
+    assertTrue(
+      "Persisted payload must contain the transcript",
+      dao.sessions.getValue(session.id).payloadJson.contains("Plan the Kyoto trip")
+    )
+    assertEquals(1, dao.memories.size)
+
+    // A fresh repository over the same rows models a process restart: all maps start empty.
+    val second = createRepo(assistantDao = dao)
+    val restored = second.refreshSessions().getOrThrow()
+    assertEquals(1, restored.size)
+    assertEquals(session.id, restored.first().id)
+    assertEquals(withProposal.messages.size, restored.first().messages.size)
+    assertEquals(1, restored.first().proposals.size)
+    assertEquals(1, restored.first().pendingProposalCount)
+
+    val restoredMemories = second.refreshMemories().getOrThrow()
+    assertEquals(listOf("diet"), restoredMemories.map { it.key })
+  }
+
+  @Test
+  fun `approving a proposal commits tasks and proposal status in one transaction`() = runTest {
+    val dao = FakeAssistantDao()
+    val transactor = RecordingTransactor()
+    val repo = createRepo(assistantDao = dao, transactor = transactor)
+    val session = repo.createSession().getOrThrow()
+    val withProposal = repo.sendMessage(
+      sessionId = session.id,
+      content = "Launch v2",
+      mode = AssistantMode.BREAK_DOWN_PROJECT
+    ).getOrThrow()
+    val proposal = withProposal.proposals.single()
+
+    val committed = repo.approveProposal(proposal.id).getOrThrow()
+    assertEquals(proposal.items.count { it.isSelected }, committed)
+    assertEquals("the whole commit must run in one transaction", 1, transactor.transactions)
+    assertTrue(
+      "the committed proposal must be persisted inside the same transaction",
+      dao.sessions.getValue(session.id).payloadJson.contains("\"status\":\"COMMITTED\"")
+    )
+  }
+
+  @Test
+  fun `a failed proposal commit leaves the proposal pending so a retry cannot duplicate tasks`() = runTest {
+    val dao = FakeAssistantDao()
+    val transactor = RecordingTransactor()
+    val repo = createRepo(assistantDao = dao, transactor = transactor)
+    val session = repo.createSession().getOrThrow()
+    val withProposal = repo.sendMessage(
+      sessionId = session.id,
+      content = "Launch v2",
+      mode = AssistantMode.BREAK_DOWN_PROJECT
+    ).getOrThrow()
+    val proposal = withProposal.proposals.single()
+
+    fakeTaskRepo.failAfterUpserts = 1
+    val result = repo.approveProposal(proposal.id)
+    assertTrue(result.isFailure)
+    assertFalse(
+      "a failed commit must not leave the proposal marked committed",
+      dao.sessions.getValue(session.id).payloadJson.contains("\"status\":\"COMMITTED\"")
+    )
+    val reloaded = repo.loadSession(session.id).getOrThrow()
+    assertEquals(ProposalStatus.PENDING_REVIEW, reloaded.proposals.single().status)
+    assertEquals(0, reloaded.proposals.single().committedTaskIds.size)
+  }
 
   @Test
   fun `offline breakdown stages proposal without touching TaskRepository until approved`() = runTest {
@@ -591,6 +680,41 @@ class AssistantWorkflowTest {
 
   // --- Lightweight Fakes ---
 
+  private class FakeAssistantDao : AssistantDao {
+    val sessions = mutableMapOf<String, AssistantSessionEntity>()
+    val memories = mutableMapOf<String, AssistantMemoryEntity>()
+
+    override suspend fun getAllSessions(): List<AssistantSessionEntity> =
+      sessions.values.sortedByDescending { it.updatedAtMillis }
+
+    override suspend fun upsertSession(session: AssistantSessionEntity) {
+      sessions[session.id] = session
+    }
+
+    override suspend fun deleteSession(sessionId: String) {
+      sessions.remove(sessionId)
+    }
+
+    override suspend fun getAllMemories(): List<AssistantMemoryEntity> =
+      memories.values.sortedByDescending { it.updatedAtMillis }
+
+    override suspend fun upsertMemory(memory: AssistantMemoryEntity) {
+      memories[memory.id] = memory
+    }
+
+    override suspend fun deleteMemory(memoryId: String) {
+      memories.remove(memoryId)
+    }
+  }
+
+  private class RecordingTransactor : Transactor {
+    var transactions = 0
+    override suspend fun <T> transaction(block: suspend () -> T): T {
+      transactions += 1
+      return block()
+    }
+  }
+
   private class FakeSessionStore : SessionStore {
     private val _session = MutableStateFlow<CloudSession?>(null)
     override val session: StateFlow<CloudSession?> = _session.asStateFlow()
@@ -769,7 +893,14 @@ class AssistantWorkflowTest {
     override suspend fun upsertList(list: TaskList) { lists.add(list) }
     override suspend fun upsertSection(section: TaskSection) = Unit
     override suspend fun upsertTag(tag: Tag) = Unit
-    override suspend fun upsertTask(task: TaskItem) { upserted.add(task) }
+    var failAfterUpserts: Int? = null
+    override suspend fun upsertTask(task: TaskItem) {
+      val limit = failAfterUpserts
+      if (limit != null && upserted.size >= limit) {
+        throw IllegalStateException("simulated write failure")
+      }
+      upserted.add(task)
+    }
     override suspend fun updateTaskStatus(taskId: String, status: TaskStatus) { statusUpdates[taskId] = status }
     override suspend fun deleteTaskPermanently(taskId: String) { deletedIds.add(taskId) }
     override suspend fun saveTemplate(template: TaskTemplate) = Unit

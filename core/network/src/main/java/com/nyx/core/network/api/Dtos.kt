@@ -128,7 +128,9 @@ data class PairingLookupResponse(
   val deviceLabel: String,
   val shortCode: String,
   val expiresAt: String,
-  val expiresIn: Long
+  val expiresIn: Long,
+  // Address the requesting device paired from; shown to the approver as a phishing signal.
+  val requesterIp: String? = null
 )
 
 @Serializable

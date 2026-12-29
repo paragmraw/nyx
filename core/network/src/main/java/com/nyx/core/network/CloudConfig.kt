@@ -23,10 +23,13 @@ data class CloudConfig(
       )
     }
     val uri = runCatching { URI(value) }.getOrElse {
-      throw CloudConfigurationException("API_BASE_URL must be an absolute http(s) URL.")
+      throw CloudConfigurationException("API_BASE_URL must be an absolute https URL.")
     }
-    if ((uri.scheme != "https" && uri.scheme != "http") || uri.host.isNullOrBlank()) {
-      throw CloudConfigurationException("API_BASE_URL must be an absolute http(s) URL.")
+    // Bearer tokens, passkey assertions and assistant payloads all ride this base URL. Plain
+    // http was accepted here, so one merged library manifest setting usesCleartextTraffic would
+    // have been enough to downgrade every request to cleartext.
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {
+      throw CloudConfigurationException("API_BASE_URL must be an absolute https URL.")
     }
     return value
   }

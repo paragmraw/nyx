@@ -600,6 +600,8 @@ class AuthRepository @Inject constructor(
       "pairing_already_used" -> "Pairing code has already been used."
       "pairing_not_found" -> "Pairing code not found. Check the code and try again."
       "too_many_pairing_attempts" -> "Too many attempts. Wait a moment and try again."
+      "rate_limited" -> "Too many attempts. Wait a minute and try again."
+      "pairing_busy" -> "Too many pending pairing requests right now. Try again shortly."
       "invalid_poll_token" -> "Pairing session is invalid. Generate a new code."
       else -> when (error.httpStatus) {
         401 -> when (attempt) {

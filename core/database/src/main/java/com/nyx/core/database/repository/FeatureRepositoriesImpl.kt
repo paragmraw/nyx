@@ -17,6 +17,8 @@ import com.nyx.core.database.entity.SyncColumns
 import com.nyx.core.database.mapper.toDomain
 import com.nyx.core.database.mapper.toEntity
 import com.nyx.core.domain.engine.CalendarDeduplicationEngine
+import com.nyx.core.domain.engine.DayMath
+import com.nyx.core.domain.engine.HabitScheduling
 import com.nyx.core.domain.model.CalendarDedupOverride
 import com.nyx.core.domain.model.CalendarDeduplicationResult
 import com.nyx.core.domain.model.CalendarViewMode
@@ -37,10 +39,15 @@ import com.nyx.core.domain.repository.FocusRepository
 import com.nyx.core.domain.repository.HabitRepository
 import com.nyx.core.domain.repository.WidgetConfigRepository
 import com.nyx.core.domain.repository.WidgetRefreshNotifier
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -114,8 +121,35 @@ class HabitRepositoryImpl @Inject constructor(
   private val widgetRefreshNotifier: WidgetRefreshNotifier
 ) : HabitRepository {
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   override fun observeActiveHabits(): Flow<List<Habit>> =
-    habitDao.observeActiveHabits().map { list -> list.map { it.toDomain() } }
+    dayTicker().flatMapLatest {
+      combine(habitDao.observeActiveHabits(), habitDao.observeCompletedLogDays()) { habits, completed ->
+        val today = DayMath.todayEpochDay()
+        val completedByHabit = completed
+          .groupBy({ it.habitId }, { it.epochDay })
+          .mapValues { entry -> entry.value.toSet() }
+        habits.map { entity ->
+          val habit = entity.toDomain()
+          val completedDays = completedByHabit[habit.id].orEmpty()
+          habit.copy(
+            currentStreak = HabitScheduling.currentStreak(habit, completedDays, today),
+            bestStreak = maxOf(habit.bestStreak, HabitScheduling.bestStreak(habit, completedDays))
+          )
+        }
+      }
+    }
+
+  /** Emits immediately and again at each local midnight so day-based values cannot go stale. */
+  private fun dayTicker(): Flow<Unit> = flow {
+    while (true) {
+      emit(Unit)
+      val zone = TimeZone.getDefault()
+      val now = System.currentTimeMillis()
+      val nextMidnight = DayMath.startOfEpochDay(DayMath.epochDay(now, zone) + 1, zone)
+      delay((nextMidnight - now).coerceAtLeast(1_000L))
+    }
+  }
 
   override fun observeLogsForDateRange(startEpochDay: Long, endEpochDay: Long): Flow<List<HabitLog>> =
     habitDao.observeLogsInRange(startEpochDay, endEpochDay).map { list -> list.map { it.toDomain() } }
@@ -153,41 +187,23 @@ class HabitRepositoryImpl @Inject constructor(
         journalNote = log.journalNote, mood = log.mood, loggedAtMillis = log.loggedAtMillis
       )
     )
-    // Recompute current & best streaks accurately from completed logs
+    // Mirror the streaks onto the row so sync and old exports keep sensible values; the values
+    // shown in the app are recomputed from logs on every read (see observeActiveHabits).
     val habit = habitDao.observeHabitById(log.habitId).firstOrNull()
     if (habit != null) {
       val completedDays = habitDao.observeLogsForHabit(log.habitId)
         .firstOrNull().orEmpty()
         .filter { it.isCompleted }
         .map { it.epochDay }
-        .distinct()
-        .sortedDescending()
-      var currentStreak = 0
-      var bestStreak = 0
-      var run = 0
-      var prev: Long? = null
-      for (day in completedDays.sorted()) {
-        run = if (prev != null && day == prev + 1L) run + 1 else 1
-        if (run > bestStreak) bestStreak = run
-        prev = day
-      }
-      val todayEpochDay = System.currentTimeMillis() / 86_400_000L
-      if (completedDays.isNotEmpty()) {
-        val mostRecent = completedDays.first()
-        if (mostRecent == todayEpochDay || mostRecent == todayEpochDay - 1L) {
-          var cursor = mostRecent
-          for (d in completedDays) {
-            if (d == cursor) {
-              currentStreak++
-              cursor--
-            } else break
-          }
-        }
-      }
+        .toSet()
+      // Local calendar day: the old UTC division put evening check-ins on tomorrow (and early
+      // morning ones on yesterday) outside UTC.
+      val todayEpochDay = DayMath.todayEpochDay()
+      val domain = habit.toDomain()
       habitDao.upsertHabit(
         habit.copy(
-          currentStreak = currentStreak,
-          bestStreak = maxOf(habit.bestStreak, bestStreak)
+          currentStreak = HabitScheduling.currentStreak(domain, completedDays, todayEpochDay),
+          bestStreak = maxOf(habit.bestStreak, HabitScheduling.bestStreak(domain, completedDays))
         )
       )
     }

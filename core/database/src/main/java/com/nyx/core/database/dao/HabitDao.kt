@@ -1,6 +1,8 @@
 package com.nyx.core.database.dao
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 import com.nyx.core.database.entity.HabitEntity
@@ -30,9 +32,26 @@ interface HabitDao {
   @Query("SELECT * FROM habit_logs WHERE habitId = :habitId ORDER BY epochDay DESC")
   fun observeLogsForHabit(habitId: String): Flow<List<HabitLogEntity>>
 
-  @Upsert
+  /**
+   * Every completed check-in day across all habits. Streaks are computed when habits are read
+   * (not only when a log is written) so a missed day makes the streak decay overnight instead of
+   * freezing at its last value.
+   */
+  @Query("SELECT habitId, epochDay FROM habit_logs WHERE isCompleted = 1 ORDER BY epochDay DESC")
+  fun observeCompletedLogDays(): Flow<List<HabitCompletedDay>>
+
+  // REPLACE, not @Upsert: the table has a unique (habitId, epochDay) index while callers invent
+  // different primary keys for the same day (a UUID per caller vs "habitId-epochDay"). @Upsert
+  // only resolves on the primary key, so the second insert for a day threw a constraint violation.
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertLog(log: HabitLogEntity)
 
   @Query("DELETE FROM habit_logs WHERE habitId = :habitId AND epochDay = :epochDay")
   suspend fun deleteLogForDay(habitId: String, epochDay: Long)
 }
+
+/** Projection row for [HabitDao.observeCompletedLogDays]. */
+data class HabitCompletedDay(
+  val habitId: String,
+  val epochDay: Long
+)

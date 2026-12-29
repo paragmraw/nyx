@@ -1,7 +1,10 @@
 package com.nyx.feature.widgets
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
@@ -12,6 +15,7 @@ import androidx.glance.GlanceId
 import androidx.glance.action.Action
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import com.nyx.core.database.dao.CalendarDao
@@ -23,6 +27,7 @@ import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.dao.WidgetConfigDao
 import com.nyx.core.database.mapper.toDomain
 import com.nyx.core.designsystem.theme.concentricRadius
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.HabitGoalType
@@ -46,6 +51,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.runBlocking
 import java.util.UUID
 
 @EntryPoint
@@ -220,7 +226,7 @@ class CheckInHabitAction : ActionCallback {
     val habitId = parameters[HabitIdParamKey] ?: return
     val ep = widgetEntryPoint(context)
     val habit = ep.habitDao().observeHabitById(habitId).firstOrNull()?.toDomain() ?: return
-    val today = System.currentTimeMillis() / 86_400_000L
+    val today = DayMath.todayEpochDay()
     val existing = ep.habitRepository().observeLogsForDateRange(today, today).firstOrNull().orEmpty()
       .firstOrNull { it.habitId == habitId }
     val nextVal = if (habit.goalType == HabitGoalType.NUMERIC) (existing?.value ?: 0f) + 1f
@@ -247,4 +253,55 @@ class CycleCountdownUnitAction : ActionCallback {
     val next = units[(units.indexOf(item.displayUnit) + 1) % units.size]
     ep.countdownRepository().upsertCountdown(item.copy(displayUnit = next))
   }
+}
+
+/**
+ * Shared receiver base for all Nyx widgets. The launcher never notifies an app when a widget is
+ * removed, so without [onDeleted] the `widget_configs` rows leaked forever and a recycled
+ * appWidgetId inherited the previous widget's configuration.
+ */
+abstract class NyxGlanceAppWidgetReceiver : GlanceAppWidgetReceiver() {
+  override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+    super.onDeleted(context, appWidgetIds)
+    if (appWidgetIds.isEmpty()) return
+    val dao = widgetEntryPoint(context).widgetConfigDao()
+    runCatching {
+      runBlocking { appWidgetIds.forEach { id -> dao.deleteConfig(id) } }
+    }
+  }
+}
+
+internal fun WidgetType.receiverClassName(): String = when (this) {
+  WidgetType.TASKS_STANDARD_LIST -> TasksStandardListWidgetReceiver::class.java.name
+  WidgetType.TASKS_COMPACT_MINIMAL -> TasksCompactMinimalWidgetReceiver::class.java.name
+  WidgetType.TASKS_QUICK_ADD_SHORTCUT -> TasksQuickAddShortcutWidgetReceiver::class.java.name
+  WidgetType.TASKS_COMPLETION_STATS -> TasksCompletionStatsWidgetReceiver::class.java.name
+  WidgetType.CALENDAR_TODAY_SPLIT -> CalendarTodaySplitWidgetReceiver::class.java.name
+  WidgetType.CALENDAR_TIMELINE -> CalendarTimelineWidgetReceiver::class.java.name
+  WidgetType.CALENDAR_WEEKLY -> CalendarWeeklyWidgetReceiver::class.java.name
+  WidgetType.CALENDAR_MONTHLY_GRID -> CalendarMonthlyGridWidgetReceiver::class.java.name
+  WidgetType.EISENHOWER_MATRIX -> EisenhowerMatrixWidgetReceiver::class.java.name
+  WidgetType.HABITS_TODAY -> HabitsTodayWidgetReceiver::class.java.name
+  WidgetType.HABITS_WEEKLY -> HabitsWeeklyWidgetReceiver::class.java.name
+  WidgetType.HABITS_MONTHLY_HEATMAP -> HabitsMonthlyHeatmapWidgetReceiver::class.java.name
+  WidgetType.FOCUS_LIVE_POMODORO -> FocusLivePomodoroWidgetReceiver::class.java.name
+  WidgetType.FOCUS_TODAY_SUMMARY -> FocusTodaySummaryWidgetReceiver::class.java.name
+  WidgetType.FOCUS_WEEKLY_DISTRIBUTION -> FocusWeeklyDistributionWidgetReceiver::class.java.name
+  WidgetType.COUNTDOWN -> CountdownWidgetReceiver::class.java.name
+  WidgetType.QUICK_ACTIONS_BAR -> QuickActionsBarWidgetReceiver::class.java.name
+}
+
+internal fun widgetTypeForReceiver(receiverClassName: String?): WidgetType? =
+  WidgetType.entries.firstOrNull { it.receiverClassName() == receiverClassName }
+
+/**
+ * Asks the launcher to pin the widget straight to the home screen. Returns false below Android 8
+ * (or when the launcher does not support pinning) so the caller can explain what to do instead.
+ */
+internal fun pinWidgetToHomeScreen(context: Context, type: WidgetType): Boolean {
+  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+  val manager = AppWidgetManager.getInstance(context) ?: return false
+  if (!manager.isRequestPinAppWidgetSupported) return false
+  val provider = ComponentName(context, type.receiverClassName())
+  return manager.requestPinAppWidget(provider, null, null)
 }

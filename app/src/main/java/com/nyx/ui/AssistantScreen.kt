@@ -84,6 +84,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -342,9 +345,12 @@ internal fun AssistantScreenContent(
               text = error,
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onErrorContainer,
-              modifier = Modifier.weight(1f)
+              // Announce failures: without a live region TalkBack said nothing when an action failed.
+              modifier = Modifier
+                .weight(1f)
+                .semantics { liveRegion = LiveRegionMode.Assertive }
             )
-            IconButton(onClick = onDismissError, modifier = Modifier.size(24.dp)) {
+            IconButton(onClick = onDismissError) {
               Icon(
                 Icons.Rounded.Close,
                 contentDescription = "Dismiss error",
@@ -377,9 +383,11 @@ internal fun AssistantScreenContent(
               text = status,
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.weight(1f)
+              modifier = Modifier
+                .weight(1f)
+                .semantics { liveRegion = LiveRegionMode.Polite }
             )
-            IconButton(onClick = onDismissStatus, modifier = Modifier.size(24.dp)) {
+            IconButton(onClick = onDismissStatus) {
               Icon(
                 Icons.Rounded.Close,
                 contentDescription = "Dismiss status",
@@ -561,6 +569,7 @@ internal fun AssistantScreenContent(
     SessionHistorySheet(
       sessions = state.sessions,
       activeSessionId = activeSession?.id,
+      isLoading = state.isLoadingSessions,
       onDismiss = onHideHistory,
       onNewSession = onNewChat,
       onSelectSession = onSelectSession,
@@ -731,7 +740,6 @@ private fun ChatMessageItem(
               copied = true
             },
             modifier = Modifier
-              .size(28.dp)
               .testTag("assistant_copy_${message.id}")
           ) {
             Icon(
@@ -984,6 +992,7 @@ private fun ThinkingIndicatorBubble() {
 internal fun SessionHistorySheet(
   sessions: List<AssistantSession>,
   activeSessionId: String?,
+  isLoading: Boolean = false,
   onDismiss: () -> Unit,
   onNewSession: () -> Unit,
   onSelectSession: (String) -> Unit,
@@ -1015,8 +1024,9 @@ internal fun SessionHistorySheet(
       }
       Spacer(Modifier.height(8.dp))
       if (sessions.isEmpty()) {
+        // While the list is still loading, claiming there is no history is wrong (and alarming).
         Text(
-          text = "No saved sessions yet.",
+          text = if (isLoading) "Loading your sessions…" else "No saved sessions yet.",
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(vertical = 24.dp)

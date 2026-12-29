@@ -114,7 +114,10 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      // R8 shrinking + obfuscation + resource shrinking: without it the shipped APK carried every
+      // class/method name, unused code and unused resources. Keep rules live in proguard-rules.pro.
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -187,7 +190,9 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
-  implementation(libs.androidx.appcompat)
+  // The 17 widget receivers are declared in this module's manifest, so lint needs Glance on the
+  // app's own classpath to resolve their superclass chain.
+  implementation(libs.androidx.glance.appwidget)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services.auth)

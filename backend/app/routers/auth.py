@@ -50,6 +50,7 @@ from app.models import (
     WebAuthnChallenge,
     uuid_string,
 )
+from app.rate_limit import client_ip, enforce_rate_limit
 from app.schemas import (
     LinkedDeviceResponse,
     LogoutRequest,
@@ -93,6 +94,16 @@ PAIRING_USER_MAX_FAILED_ATTEMPTS = 10
 PAIRING_ROW_MAX_FAILED_ATTEMPTS = 5
 PAIRING_SHORT_CODE_MAX_RETRIES = 5
 POSTGRES_REGISTRATION_LOCK_KEY = 749201
+
+# Per-IP budgets for the anonymous auth surface. Counters are database-backed so they survive
+# deploys and are shared by every replica (see app.rate_limit).
+AUTH_RATE_LIMIT_WINDOW_SECONDS = 60
+PASSKEY_OPTIONS_RATE_LIMIT = 30
+PASSKEY_VERIFY_RATE_LIMIT = 30
+PAIRING_CREATE_RATE_LIMIT = 10
+REFRESH_RATE_LIMIT = 60
+# Ceiling on concurrently pending pairing requests, so an anonymous flood cannot grow the table.
+MAX_PENDING_PAIRING_REQUESTS = 200
 
 
 def utc_now() -> datetime:
@@ -250,6 +261,12 @@ async def passkey_begin(
     - If username does not exist: checks max_users and returns registration options.
     """
     settings: Settings = request.app.state.settings
+    await enforce_rate_limit(
+        request,
+        bucket="passkey_begin",
+        limit=PASSKEY_OPTIONS_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     now = utc_now()
     expires_at = now + timedelta(seconds=settings.webauthn_challenge_ttl_seconds)
     device_label = _clean_device_label(body.device_label)
@@ -375,6 +392,12 @@ async def passkey_register_options(
     session: AsyncSession = Depends(get_session),
 ) -> PasskeyOptionsResponse:
     settings: Settings = request.app.state.settings
+    await enforce_rate_limit(
+        request,
+        bucket="passkey_register_options",
+        limit=PASSKEY_OPTIONS_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     now = utc_now()
     expires_at = now + timedelta(seconds=settings.webauthn_challenge_ttl_seconds)
     device_label = _clean_device_label(body.device_label)
@@ -482,6 +505,12 @@ async def passkey_register_verify(
     session: AsyncSession = Depends(get_session),
 ) -> PasskeyRegistrationResponse:
     settings: Settings = request.app.state.settings
+    await enforce_rate_limit(
+        request,
+        bucket="passkey_verify",
+        limit=PASSKEY_VERIFY_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     now = utc_now()
 
     # Transaction 1: Lock, validate, and burn the challenge BEFORE cryptographic verification.
@@ -624,6 +653,12 @@ async def passkey_authenticate_options(
     session: AsyncSession = Depends(get_session),
 ) -> PasskeyOptionsResponse:
     settings: Settings = request.app.state.settings
+    await enforce_rate_limit(
+        request,
+        bucket="passkey_auth_options",
+        limit=PASSKEY_OPTIONS_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     now = utc_now()
     expires_at = now + timedelta(seconds=settings.webauthn_challenge_ttl_seconds)
     challenge_bytes = secrets.token_bytes(32)
@@ -686,6 +721,12 @@ async def passkey_authenticate_verify(
     session: AsyncSession = Depends(get_session),
 ) -> TokenResponse:
     settings: Settings = request.app.state.settings
+    await enforce_rate_limit(
+        request,
+        bucket="passkey_verify",
+        limit=PASSKEY_VERIFY_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     now = utc_now()
 
     # Transaction 1: Lock, validate, and burn the challenge BEFORE cryptographic verification.
@@ -902,6 +943,15 @@ async def create_pairing(
     session: AsyncSession = Depends(get_session),
 ) -> PairingCreateResponse:
     settings: Settings = request.app.state.settings
+    # /pairing/create is anonymous and mints a row on every call: without a per-IP budget (and a
+    # ceiling on concurrent pending requests) an attacker could flood the table and mint unlimited
+    # QR codes to phish with.
+    await enforce_rate_limit(
+        request,
+        bucket="pairing_create",
+        limit=PAIRING_CREATE_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     now = utc_now()
     expires_at = now + timedelta(seconds=settings.pairing_ttl_seconds)
     device_label = _clean_device_label(body.device_label)
@@ -913,6 +963,18 @@ async def create_pairing(
 
     short_code_clean: str | None = None
     async with session.begin():
+        pending_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(DevicePairingRequest)
+                .where(
+                    DevicePairingRequest.status == "pending",
+                    DevicePairingRequest.expires_at > now,
+                )
+            )
+        ).scalar_one()
+        if pending_count >= MAX_PENDING_PAIRING_REQUESTS:
+            raise HTTPException(status_code=503, detail="pairing_busy")
         for _ in range(PAIRING_SHORT_CODE_MAX_RETRIES):
             candidate = generate_pairing_short_code()
             collision = (
@@ -937,6 +999,7 @@ async def create_pairing(
                 qr_token_hash=qr_token_hash,
                 poll_token_hash=poll_token_hash,
                 device_label=device_label,
+                requester_ip=client_ip(request),
                 status="pending",
                 expires_at=expires_at,
             )
@@ -1052,6 +1115,7 @@ async def lookup_pairing(
                 pairing_id=row.id,
                 device_label=row.device_label,
                 short_code=format_pairing_short_code(row.short_code),
+                requester_ip=row.requester_ip,
                 expires_at=aware(row.expires_at),
                 expires_in=remaining,
             )
@@ -1248,6 +1312,12 @@ async def refresh_auth(
     session: AsyncSession = Depends(get_session),
 ) -> TokenResponse:
     settings: Settings = request.app.state.settings
+    await enforce_rate_limit(
+        request,
+        bucket="auth_refresh",
+        limit=REFRESH_RATE_LIMIT,
+        window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     try:
         claims = decode_token(body.refresh_token, "refresh", settings)
     except AuthTokenError as exc:

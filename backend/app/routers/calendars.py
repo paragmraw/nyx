@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
+import socket
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -40,6 +42,21 @@ logger = logging.getLogger("nyx.calendars")
 _MAX_ICS_BYTES = 2 * 1024 * 1024
 _ICS_TIMEOUT_SECONDS = 15.0
 _BLOCKED_HOSTNAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain", ".home.arpa")
+
+
+def _is_public_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for globally routable unicast addresses."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
 
 
 def _validate_ics_url(raw_url: str | None) -> str:
@@ -61,11 +78,7 @@ def _validate_ics_url(raw_url: str | None) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid_ics_url_host",
         )
-    if (
-        hostname in _BLOCKED_HOSTNAMES
-        or hostname.endswith(".localhost")
-        or hostname.endswith(".local")
-    ):
+    if hostname in _BLOCKED_HOSTNAMES or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="ics_url_host_blocked",
@@ -77,19 +90,56 @@ def _validate_ics_url(raw_url: str | None) -> str:
     except ValueError:
         ip = None
     if ip is not None:
-        if (
-            ip.is_loopback
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
+        if not _is_public_address(ip):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="ics_url_host_blocked",
             )
+    elif "." not in hostname:
+        # A single-label name resolves through search domains to internal hosts.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ics_url_host_blocked",
+        )
     return url
+
+
+async def _assert_host_resolves_to_public_address(url: str) -> None:
+    """Resolves the URL host and rejects any non-public address.
+
+    The literal-host checks cannot see a hostname that resolves to an internal address
+    (``metadata.google.internal``, ``postgres.railway.internal`` or a DNS-rebinding domain), which
+    turned the ICS sync endpoint into an SSRF oracle into the private network / cloud metadata.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower().strip("[]")
+    port = parsed.port or 443
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ics_url_host_unresolvable",
+        ) from exc
+    addresses = {info[4][0] for info in infos if info[4]}
+    if not addresses:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ics_url_host_blocked",
+        )
+    for raw_address in addresses:
+        try:
+            ip = ipaddress.ip_address(raw_address)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ics_url_host_blocked",
+            ) from exc
+        if not _is_public_address(ip):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ics_url_host_blocked",
+            )
 
 
 def _account_to_dict(account: ExternalCalendarAccountModel) -> dict[str, Any]:
@@ -454,6 +504,9 @@ async def sync_account_ics(
     validated_url = _validate_ics_url(subscription_url)
 
     transport = getattr(request.app.state, "calendar_http_transport", None)
+    if transport is None:
+        # Only the real network path resolves DNS; the injected MockTransport is a test seam.
+        await _assert_host_resolves_to_public_address(validated_url)
     try:
         async with httpx.AsyncClient(
             timeout=_ICS_TIMEOUT_SECONDS,

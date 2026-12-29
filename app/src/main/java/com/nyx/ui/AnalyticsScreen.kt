@@ -43,13 +43,19 @@ import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.designsystem.theme.rememberGrowProgress
-import com.nyx.core.domain.engine.FilterEvaluator
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.model.TaskStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import java.util.TimeZone
 import javax.inject.Inject
 
 data class AnalyticsUiState(
@@ -69,48 +75,77 @@ data class AnalyticsUiState(
 
 @HiltViewModel
 class AnalyticsViewModel @Inject constructor(
-  taskDao: TaskDao,
-  focusDao: FocusDao,
-  habitDao: HabitDao
+  private val taskDao: TaskDao,
+  private val focusDao: FocusDao,
+  private val habitDao: HabitDao
 ) : ViewModel() {
 
-  private val now = System.currentTimeMillis()
-  private val todayStart = FilterEvaluator.startOfDay(now)
-  private val thirtyDaysAgo = todayStart - 29L * 86_400_000L
-  private val sevenDaysAgo = todayStart - 6L * 86_400_000L
-  private val todayEpochDay = now / 86_400_000L
-
-  val uiState: StateFlow<AnalyticsUiState> = combine(
-    taskDao.observeTasksByStatus(TaskStatus.COMPLETED),
-    taskDao.observeAllActiveTasks(),
-    taskDao.observeLists(),
-    focusDao.observeSessionsInRange(sevenDaysAgo, now + 86_400_000L),
-    habitDao.observeLogsInRange(todayEpochDay - 6L, todayEpochDay)
-  ) { completedEntities, activeEntities, listEntities, focusEntities, habitLogEntities ->
-    val completed = completedEntities.map { it.toDomain() }
-    val active = activeEntities.map { it.toDomain() }
-    val listNames = listEntities.associate { it.id to it.name }
-
-    val daily30 = (0..29).map { offset ->
-      val dStart = thirtyDaysAgo + offset * 86_400_000L
-      val dEnd = FilterEvaluator.endOfDay(dStart)
-      completed.count { (it.completedAtMillis ?: 0L) in dStart..dEnd }
+  /**
+   * Emits now and again at every local midnight. The day windows used to be captured once when
+   * the ViewModel was created, so an Analytics screen left open past midnight kept yesterday's
+   * "today" and "last 7 days" buckets until the process restarted.
+   */
+  private val dayTick: Flow<Unit> = flow {
+    while (true) {
+      emit(Unit)
+      val zone = TimeZone.getDefault()
+      val now = System.currentTimeMillis()
+      val nextMidnight = DayMath.startOfEpochDay(DayMath.epochDay(now, zone) + 1, zone)
+      delay((nextMidnight - now).coerceAtLeast(1_000L))
     }
+  }
 
-    val completed30d = daily30.sum()
-    val withDue = completed.filter { it.dueMillis != null && it.completedAtMillis != null }
-    val onTime = withDue.count { (it.completedAtMillis ?: Long.MAX_VALUE) <= (it.dueMillis ?: 0L) + 86_400_000L }
-    // With nothing completed *and* due there is no rate to report. Defaulting to 100% claimed a
-  // perfect record the user had not earned.
-  val onTimeRate = if (withDue.isEmpty()) null else (onTime * 100) / withDue.size
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val uiState: StateFlow<AnalyticsUiState> = dayTick
+    .flatMapLatest { analyticsFlow() }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalyticsUiState())
 
-    val dailyFocus7 = (0..6).map { offset ->
-      val dStart = sevenDaysAgo + offset * 86_400_000L
-      val dEnd = FilterEvaluator.endOfDay(dStart)
-      focusEntities.filter { it.startMillis in dStart..dEnd }
-        .sumOf { it.actualDurationSeconds + it.overtimeSeconds } / 60
-    }
-    val focusMin7d = dailyFocus7.sum()
+  private fun analyticsFlow(): Flow<AnalyticsUiState> {
+    val now = System.currentTimeMillis()
+    val todayEpochDay = DayMath.epochDay(now)
+    return combine(
+      taskDao.observeTasksByStatus(TaskStatus.COMPLETED),
+      taskDao.observeAllActiveTasks(),
+      taskDao.observeLists(),
+      focusDao.observeSessionsInRange(
+        DayMath.startOfEpochDay(todayEpochDay - 6L),
+        DayMath.endOfEpochDay(todayEpochDay)
+      ),
+      habitDao.observeLogsInRange(todayEpochDay - 6L, todayEpochDay)
+    ) { completedEntities, activeEntities, listEntities, focusEntities, habitLogEntities ->
+      val completed = completedEntities.map { it.toDomain() }
+      val active = activeEntities.map { it.toDomain() }
+      val listNames = listEntities.associate { it.id to it.name }
+
+      // Single pass per series: these used to rescan the whole completed-task and focus tables
+      // 30 and 7 times respectively on every database change.
+      val completionsByDay = HashMap<Long, Int>()
+      completed.forEach { task ->
+        val completedAt = task.completedAtMillis ?: return@forEach
+        val day = DayMath.epochDay(completedAt)
+        if (day in (todayEpochDay - 29)..todayEpochDay) {
+          completionsByDay[day] = (completionsByDay[day] ?: 0) + 1
+        }
+      }
+      val daily30 = (29 downTo 0).map { back -> completionsByDay[todayEpochDay - back] ?: 0 }
+
+      val focusMillisByDay = HashMap<Long, Int>()
+      focusEntities.forEach { session ->
+        val day = DayMath.epochDay(session.startMillis)
+        if (day in (todayEpochDay - 6)..todayEpochDay) {
+          focusMillisByDay[day] = (focusMillisByDay[day] ?: 0) +
+            (session.actualDurationSeconds + session.overtimeSeconds)
+        }
+      }
+      val dailyFocus7 = (6 downTo 0).map { back -> (focusMillisByDay[todayEpochDay - back] ?: 0) / 60 }
+
+      val completed30d = daily30.sum()
+      val withDue = completed.filter { it.dueMillis != null && it.completedAtMillis != null }
+      val onTime = withDue.count { (it.completedAtMillis ?: Long.MAX_VALUE) <= (it.dueMillis ?: 0L) + 86_400_000L }
+      // With nothing completed *and* due there is no rate to report. Defaulting to 100% claimed a
+      // perfect record the user had not earned.
+      val onTimeRate = if (withDue.isEmpty()) null else (onTime * 100) / withDue.size
+      val focusMin7d = dailyFocus7.sum()
     val habitDone7d = habitLogEntities.count { it.isCompleted }
 
     // Achievement score calculation
@@ -149,7 +184,8 @@ class AnalyticsViewModel @Inject constructor(
       listWorkload = byList,
       tagWorkload = byTag
     )
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalyticsUiState())
+    }
+  }
 }
 
 @Composable

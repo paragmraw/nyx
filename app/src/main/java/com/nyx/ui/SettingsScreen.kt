@@ -1,6 +1,7 @@
 package com.nyx.ui
 
 import android.Manifest
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -95,6 +96,21 @@ private enum class CloudAuthAction {
 
 private val USERNAME_PATTERN = Regex("^[A-Za-z0-9._-]{3,32}$")
 
+private const val MAX_BACKUP_IMPORT_CHARS = 10_000_000
+
+/** Reads at most [limit] characters so an oversized or hostile backup file cannot exhaust the heap. */
+private fun java.io.Reader.readBounded(limit: Int): String {
+  val buffer = CharArray(8_192)
+  val out = StringBuilder()
+  while (true) {
+    val read = read(buffer)
+    if (read < 0) break
+    out.append(buffer, 0, read)
+    if (out.length > limit) error("file is too large to import")
+  }
+  return out.toString()
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -139,10 +155,15 @@ fun SettingsScreen(
   onExportICal: ((String) -> Unit) -> Unit,
   onImportJson: (String) -> Unit,
   modifier: Modifier = Modifier,
-  onOpenCalendar: () -> Unit = {}
+  onOpenCalendar: () -> Unit = {},
+  onBackupMessage: (String) -> Unit = {}
 ) {
   val context = LocalContext.current
-  var pendingExportPayload by remember { mutableStateOf<String?>(null) }
+  // One payload per launcher: a single shared slot let a second export overwrite the bytes of the
+  // first while its file picker was still open.
+  var pendingJsonPayload by remember { mutableStateOf<String?>(null) }
+  var pendingCsvPayload by remember { mutableStateOf<String?>(null) }
+  var pendingIcalPayload by remember { mutableStateOf<String?>(null) }
   var cloudUsername by rememberSaveable { mutableStateOf("") }
   var activeAuthAction by remember { mutableStateOf<CloudAuthAction?>(null) }
   var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -182,52 +203,73 @@ fun SettingsScreen(
     }
   }
 
+  fun writeExport(uri: Uri?, payload: String, successMessage: String) {
+    if (uri == null) {
+      onBackupMessage("Export cancelled.")
+      return
+    }
+    val outcome = runCatching {
+      val stream = context.contentResolver.openOutputStream(uri)
+        ?: error("could not open the selected file for writing")
+      stream.use { it.write(payload.toByteArray()) }
+    }
+    onBackupMessage(
+      outcome.fold(
+        onSuccess = { successMessage },
+        onFailure = { "Export failed: ${it.message ?: "unknown error"}" }
+      )
+    )
+  }
+
   val jsonCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/json")
   ) { uri ->
-    val payload = pendingExportPayload ?: return@rememberLauncherForActivityResult
-    if (uri != null) {
-      runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray()) }
-      }
+    val payload = pendingJsonPayload
+    pendingJsonPayload = null
+    if (payload != null) {
+      writeExport(uri, payload, "Exported full Nyx JSON backup (${payload.length} bytes).")
     }
-    pendingExportPayload = null
   }
 
   val csvCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("text/csv")
   ) { uri ->
-    val payload = pendingExportPayload ?: return@rememberLauncherForActivityResult
-    if (uri != null) {
-      runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray()) }
-      }
+    val payload = pendingCsvPayload
+    pendingCsvPayload = null
+    if (payload != null) {
+      writeExport(uri, payload, "Exported tasks CSV (${payload.lines().size} rows).")
     }
-    pendingExportPayload = null
   }
 
   val icalCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("text/calendar")
   ) { uri ->
-    val payload = pendingExportPayload ?: return@rememberLauncherForActivityResult
-    if (uri != null) {
-      runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray()) }
-      }
+    val payload = pendingIcalPayload
+    pendingIcalPayload = null
+    if (payload != null) {
+      writeExport(uri, payload, "Exported iCalendar (.ics) schedule.")
     }
-    pendingExportPayload = null
   }
 
   val jsonImportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument()
   ) { uri ->
     if (uri != null) {
-      val content = runCatching {
-        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-      }.getOrNull()
-      if (!content.isNullOrBlank()) {
-        onImportJson(content)
+      val read = runCatching {
+        val stream = context.contentResolver.openInputStream(uri)
+          ?: error("could not open the selected file")
+        stream.bufferedReader().use { it.readBounded(MAX_BACKUP_IMPORT_CHARS) }
       }
+      read.fold(
+        onSuccess = { content ->
+          if (content.isBlank()) {
+            onBackupMessage("Import failed: the selected file was empty.")
+          } else {
+            onImportJson(content)
+          }
+        },
+        onFailure = { onBackupMessage("Import failed: ${it.message ?: "could not read the file"}") }
+      )
     }
   }
 
@@ -701,7 +743,7 @@ fun SettingsScreen(
           Button(
             onClick = {
               onExportJson { payload ->
-                pendingExportPayload = payload
+                pendingJsonPayload = payload
                 jsonCreateLauncher.launch("nyx_backup.json")
               }
             },
@@ -713,7 +755,7 @@ fun SettingsScreen(
           OutlinedButton(
             onClick = {
               onExportCsv { payload ->
-                pendingExportPayload = payload
+                pendingCsvPayload = payload
                 csvCreateLauncher.launch("nyx_tasks.csv")
               }
             },
@@ -722,7 +764,7 @@ fun SettingsScreen(
           OutlinedButton(
             onClick = {
               onExportICal { payload ->
-                pendingExportPayload = payload
+                pendingIcalPayload = payload
                 icalCreateLauncher.launch("nyx_schedule.ics")
               }
             },

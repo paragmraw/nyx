@@ -15,7 +15,13 @@ class CloudConfigTest {
   @Test
   fun `non URL API configuration is rejected with actionable error`() {
     val message = CloudConfig(apiBaseUrl = "not a url").validationError()
-    assertTrue(message.orEmpty().contains("absolute http(s) URL"))
+    assertTrue(message.orEmpty().contains("absolute https URL"))
+  }
+
+  @Test
+  fun `plain http API configuration is rejected`() {
+    val message = CloudConfig(apiBaseUrl = "http://example.com").validationError()
+    assertTrue(message.orEmpty().contains("absolute https URL"))
   }
 
   @Test

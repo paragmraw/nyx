@@ -1,14 +1,19 @@
 package com.nyx.feature.focus
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.nyx.core.domain.model.AmbientSoundscape
 import com.nyx.core.domain.model.FocusMode
 import com.nyx.core.domain.model.FocusSession
@@ -21,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +69,11 @@ class FocusTimerController @Inject constructor(
   val state: StateFlow<LiveFocusState> = _state.asStateFlow()
   private var tickerJob: Job? = null
 
+  // Elapsed time is derived from the monotonic clock, never by counting ticks: a `delay(1000)`
+  // loop drifts, and with the screen off the CPU suspends so the count simply freezes.
+  private var anchorElapsedRealtime: Long = 0L
+  private var anchorElapsedSeconds: Int = 0
+
   fun configure(
     mode: FocusMode? = null,
     plannedMinutes: Int? = null,
@@ -93,6 +104,8 @@ class FocusTimerController @Inject constructor(
     val cur = _state.value
     if (cur.isRunning && !cur.isPaused) return
     val startMs = if (!cur.isRunning) System.currentTimeMillis() else cur.sessionStartMillis
+    anchorElapsedSeconds = if (cur.isRunning) cur.elapsedSeconds else 0
+    anchorElapsedRealtime = SystemClock.elapsedRealtime()
     _state.update {
       it.copy(
         isRunning = true,
@@ -110,6 +123,7 @@ class FocusTimerController @Inject constructor(
 
   fun pause() {
     if (!_state.value.isRunning) return
+    anchorElapsedSeconds = _state.value.elapsedSeconds
     _state.update { it.copy(isPaused = true) }
     tickerJob?.cancel()
     soundEngine.stop()
@@ -194,13 +208,16 @@ class FocusTimerController @Inject constructor(
     tickerJob?.cancel()
     tickerJob = scope.launch {
       while (_state.value.isRunning && !_state.value.isPaused) {
-        delay(1000L)
-        _state.update { cur ->
-          val nextElapsed = cur.elapsedSeconds + 1
-          cur.copy(elapsedSeconds = nextElapsed)
-        }
-        if (_state.value.elapsedSeconds % 15 == 0) {
-          publishFocusSnapshot()
+        // Poll faster than 1s so whole-second boundaries are observed promptly, but only emit
+        // when the derived value actually changes.
+        delay(250L)
+        val elapsed = anchorElapsedSeconds +
+          ((SystemClock.elapsedRealtime() - anchorElapsedRealtime) / 1_000L).toInt()
+        if (elapsed != _state.value.elapsedSeconds) {
+          _state.update { it.copy(elapsedSeconds = elapsed) }
+          if (elapsed % 15 == 0) {
+            publishFocusSnapshot()
+          }
         }
       }
     }
@@ -223,9 +240,20 @@ class FocusTimerService : Service() {
 
   @Inject lateinit var controller: FocusTimerController
 
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private var notificationJob: Job? = null
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // A sticky restart after process death arrives with a null intent and a fresh, idle
+    // controller. Posting a fabricated "25:00" foreground notification that nothing ever stops is
+    // worse than ending the service.
+    if (intent == null && !controller.state.value.isRunning) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+
     when (intent?.action) {
       ACTION_PAUSE -> controller.pause()
       ACTION_RESUME -> controller.startOrResume(this)
@@ -242,7 +270,35 @@ class FocusTimerService : Service() {
     } else {
       startForeground(NOTIFICATION_ID, notification)
     }
+    observeStateForNotification()
     return START_STICKY
+  }
+
+  /** Keeps the foreground notification's countdown live while the timer ticks. */
+  // The POST_NOTIFICATIONS check lives inside the collector; lint cannot see it through the
+  // TIRAMISU branch, so it is suppressed here rather than removing a real runtime guard.
+  @SuppressLint("MissingPermission")
+  private fun observeStateForNotification() {
+    if (notificationJob?.isActive == true) return
+    notificationJob = serviceScope.launch {
+      controller.state.collect { state ->
+        if (!state.isRunning) return@collect
+        // Posting a normal notification on Android 13+ needs POST_NOTIFICATIONS; the foreground
+        // entry itself does not, so the live refresh is skipped when the user denied it.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+          checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+          NotificationManagerCompat.from(this@FocusTimerService)
+            .notify(NOTIFICATION_ID, buildNotification())
+        }
+      }
+    }
+  }
+
+  override fun onDestroy() {
+    notificationJob?.cancel()
+    serviceScope.cancel()
+    super.onDestroy()
   }
 
   private fun buildNotification(): Notification {

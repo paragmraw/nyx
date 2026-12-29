@@ -1,6 +1,8 @@
 package com.nyx.ui
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,10 +59,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalClipboardManager
+
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
+
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -77,6 +79,13 @@ import com.nyx.core.network.api.PairingCreateResponse
 import com.nyx.core.network.api.PairingLookupResponse
 import com.nyx.core.network.api.PasskeyCredentialSummary
 import kotlinx.coroutines.delay
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.os.PersistableBundle
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -90,7 +99,15 @@ fun PairingWaitDialog(
   onGenerateNewCode: () -> Unit = {},
   onCancel: () -> Unit
 ) {
-  val clipboardManager = LocalClipboardManager.current
+  val context = LocalContext.current
+  // The QR payload and short code mint session tokens once approved: keep them out of the
+  // Recents thumbnail, screenshots and screen recordings while the dialog is on screen.
+  val view = LocalView.current
+  DisposableEffect(view) {
+    val window = (view.context as? Activity)?.window
+    window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+  }
   val qrBitmap = remember(pairing.qrPayload) {
     QrCodeHelper.encodeQrBitmap(pairing.qrPayload, sizePx = 512)
   }
@@ -165,7 +182,17 @@ fun PairingWaitDialog(
           if (!isExpired) {
             TextButton(
               onClick = {
-                clipboardManager.setText(AnnotatedString(formattedCode))
+                // Mark the clip sensitive so it is hidden from the Android 13+ clipboard preview
+                // and not indexed by the keyboard.
+                val clip = ClipData.newPlainText("pairing code", formattedCode)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                  }
+                }
+                val systemClipboard =
+                  context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                systemClipboard.setPrimaryClip(clip)
                 copiedFeedback = true
               },
               modifier = Modifier.testTag("pairing_wait_copy_button")
@@ -543,6 +570,14 @@ fun ApproveDevicePairingDialog(
               style = MaterialTheme.typography.titleSmall,
               modifier = Modifier.testTag("pairing_lookup_device_label")
             )
+            lookupResult.requesterIp?.takeIf { it.isNotBlank() }?.let { ip ->
+              Text(
+                text = "Requested from $ip",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("pairing_lookup_requester_ip")
+              )
+            }
             Text(
               text = "Code: ${QrCodeHelper.formatShortCode(lookupResult.shortCode)}",
               style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
@@ -563,6 +598,14 @@ fun ApproveDevicePairingDialog(
               modifier = Modifier.testTag("pairing_lookup_countdown")
             )
           }
+
+          Text(
+            text = "Only approve if you just generated this code on a device you own. If someone sent you " +
+              "this code or QR, close this dialog — approving would sign their device into your account.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("pairing_lookup_warning")
+          )
 
           if (lookupExpired) {
             Text(

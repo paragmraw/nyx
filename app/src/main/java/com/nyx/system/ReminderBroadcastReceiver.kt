@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,10 +20,12 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
@@ -50,7 +53,7 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
         val naggingInterval = intent.getIntExtra(EXTRA_NAGGING_INTERVAL, 5).coerceAtLeast(1)
         val isFullScreen = intent.getBooleanExtra(EXTRA_IS_FULL_SCREEN, false)
 
-        postReminderNotification(
+        val posted = postReminderNotification(
           context = context,
           reminderId = reminderId,
           taskId = taskId,
@@ -59,7 +62,10 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
           isFullScreen = isFullScreen
         )
 
-        if (isNagging) {
+        // Re-arm only when the reminder was actually shown. Re-arming regardless of a blocked
+        // notification permission produced an unbounded exact-alarm wakeup loop for an invisible
+        // notification.
+        if (isNagging && posted) {
           val nextPing = System.currentTimeMillis() + naggingInterval * 60_000L
           entryPoint.reminderScheduler().scheduleExactAlarm(
             reminderId = reminderId,
@@ -79,9 +85,18 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
           try {
-            entryPoint.taskRepository().updateTaskStatus(taskId, TaskStatus.COMPLETED)
-            if (reminderId.isNotEmpty()) entryPoint.reminderScheduler().cancelReminder(reminderId)
-            NotificationManagerCompat.from(context).cancel(taskId.hashCode())
+            withTimeout(GO_ASYNC_TIMEOUT_MS) {
+              entryPoint.taskRepository().updateTaskStatus(taskId, TaskStatus.COMPLETED)
+              if (reminderId.isNotEmpty()) entryPoint.reminderScheduler().cancelReminder(reminderId)
+              NotificationManagerCompat.from(context).cancel(taskId.hashCode())
+            }
+          } catch (timeout: TimeoutCancellationException) {
+            Log.w(TAG, "Completing task from notification timed out")
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Throwable) {
+            // Receivers have no caller to rethrow to: an escaping throwable crashed the process.
+            Log.w(TAG, "Failed to complete task from notification", error)
           } finally {
             pendingResult.finish()
           }
@@ -95,6 +110,7 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
         val delayMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, 15)
         val isNagging = intent.getBooleanExtra(EXTRA_IS_NAGGING, false)
         val naggingInterval = intent.getIntExtra(EXTRA_NAGGING_INTERVAL, 5)
+        val isFullScreen = intent.getBooleanExtra(EXTRA_IS_FULL_SCREEN, false)
         entryPoint.reminderScheduler().scheduleExactAlarm(
           reminderId = reminderId,
           taskId = taskId,
@@ -102,7 +118,7 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
           triggerAtMillis = System.currentTimeMillis() + delayMinutes * 60_000L,
           isConstantNagging = isNagging,
           naggingIntervalMinutes = naggingInterval,
-          isFullScreenAlarm = false
+          isFullScreenAlarm = isFullScreen
         )
         NotificationManagerCompat.from(context).cancel(taskId.hashCode())
       }
@@ -114,29 +130,25 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
         NotificationManagerCompat.from(context).cancel(taskId.hashCode())
       }
 
-      Intent.ACTION_BOOT_COMPLETED -> {
+      // Alarms are absolute (RTC_WAKEUP) and were only re-armed on boot, so a clock change,
+      // timezone change or app update left every pending reminder firing at the wrong time until
+      // the next reboot.
+      Intent.ACTION_BOOT_COMPLETED,
+      Intent.ACTION_TIME_CHANGED,
+      Intent.ACTION_TIMEZONE_CHANGED,
+      Intent.ACTION_MY_PACKAGE_REPLACED -> {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
           try {
-            val reminders = entryPoint.taskDao().observeActiveTimedReminders().firstOrNull().orEmpty()
-            val now = System.currentTimeMillis()
-            reminders.forEach { r ->
-              val trigger = r.triggerAtMillis ?: return@forEach
-              if (trigger > now) {
-                val task = entryPoint.taskDao().observeTaskById(r.taskId).firstOrNull()?.task
-                if (task != null && task.status == TaskStatus.ACTIVE) {
-                  entryPoint.reminderScheduler().scheduleExactAlarm(
-                    reminderId = r.id,
-                    taskId = task.id,
-                    taskTitle = task.title,
-                    triggerAtMillis = trigger,
-                    isConstantNagging = r.isConstantNagging,
-                    naggingIntervalMinutes = r.naggingIntervalMinutes,
-                    isFullScreenAlarm = r.isFullScreenAlarm
-                  )
-                }
-              }
+            withTimeout(GO_ASYNC_TIMEOUT_MS) {
+              entryPoint.reminderScheduler().reconcileAll()
             }
+          } catch (timeout: TimeoutCancellationException) {
+            Log.w(TAG, "Reminder reconcile timed out")
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Throwable) {
+            Log.w(TAG, "Reminder reconcile failed", error)
           } finally {
             pendingResult.finish()
           }
@@ -152,10 +164,10 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
     taskTitle: String,
     isNagging: Boolean,
     isFullScreen: Boolean
-  ) {
+  ): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-    ) return
+    ) return false
 
     NyxNotificationChannels.ensureCreated(context)
     val channelId = if (isFullScreen) NyxNotificationChannels.CHANNEL_ALARMS else NyxNotificationChannels.CHANNEL_REMINDERS
@@ -233,9 +245,13 @@ class ReminderBroadcastReceiver : BroadcastReceiver() {
     }
 
     NotificationManagerCompat.from(context).notify(taskId.hashCode(), builder.build())
+    return true
   }
 
   companion object {
+    private const val TAG = "ReminderReceiver"
+    private const val GO_ASYNC_TIMEOUT_MS = 8_000L
+
     const val ACTION_TRIGGER_REMINDER = "com.nyx.ACTION_TRIGGER_REMINDER"
     const val ACTION_COMPLETE_TASK = "com.nyx.ACTION_COMPLETE_TASK"
     const val ACTION_SNOOZE_TASK = "com.nyx.ACTION_SNOOZE_TASK"

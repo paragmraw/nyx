@@ -2,11 +2,9 @@ package com.nyx.feature.habits
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -70,7 +68,10 @@ import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.theme.NyxMonoFont
 import com.nyx.core.designsystem.theme.NyxMotion
 import com.nyx.core.designsystem.theme.NyxRadius
+import com.nyx.core.domain.engine.DayMath
+import com.nyx.core.domain.engine.HabitScheduling
 import com.nyx.core.domain.model.Habit
+import com.nyx.core.domain.model.HabitFrequencyType
 import com.nyx.core.domain.model.HabitGoalType
 import com.nyx.core.domain.model.HabitLog
 import com.nyx.core.domain.model.HabitSection
@@ -89,7 +90,10 @@ data class HabitsUiState(
   val habits: List<Habit> = emptyList(),
   val todayLogsByHabitId: Map<String, HabitLog> = emptyMap(),
   val heatmapIntensityByOffset: List<Float> = List(28) { 0f },
-  val todayCompletionPct: Int = 0
+  val todayCompletionPct: Int = 0,
+  val todayEpochDay: Long = DayMath.todayEpochDay(),
+  /** Completions so far in the current week/month, for habits with a period target. */
+  val periodProgressByHabitId: Map<String, Int> = emptyMap()
 )
 
 @HiltViewModel
@@ -98,7 +102,7 @@ class HabitsViewModel @Inject constructor(
 ) : ViewModel() {
 
   private val todayEpochDay: Long
-    get() = System.currentTimeMillis() / 86_400_000L
+    get() = DayMath.todayEpochDay()
 
   val uiState: StateFlow<HabitsUiState> = combine(
     habitRepository.observeActiveHabits(),
@@ -106,8 +110,25 @@ class HabitsViewModel @Inject constructor(
   ) { habits, logs ->
     val today = todayEpochDay
     val todayLogs = logs.filter { it.epochDay == today }.associateBy { it.habitId }
-    val completedToday = habits.count { todayLogs[it.id]?.isCompleted == true }
-    val pct = if (habits.isEmpty()) 0 else (completedToday * 100) / habits.size
+    val completedDaysByHabit = logs.filter { it.isCompleted }
+      .groupBy({ it.habitId }, { it.epochDay })
+      .mapValues { entry -> entry.value.toSet() }
+    // Only habits that are actually due today count towards today's progress: a Mon/Wed/Fri habit
+    // is not an unfinished task on a Sunday, and a weekly habit that already hit its target is not
+    // either.
+    val dueToday = habits.filter { habit ->
+      HabitScheduling.isDueOn(habit, completedDaysByHabit[habit.id].orEmpty(), today)
+    }
+    val completedToday = dueToday.count { todayLogs[it.id]?.isCompleted == true }
+    val pct = if (dueToday.isEmpty()) 0 else (completedToday * 100) / dueToday.size
+    val periodProgress = habits.mapNotNull { habit ->
+      val type = habit.frequencyType
+      if (type != HabitFrequencyType.TIMES_PER_WEEK && type != HabitFrequencyType.TIMES_PER_MONTH) {
+        null
+      } else {
+        habit.id to HabitScheduling.completedInPeriod(completedDaysByHabit[habit.id].orEmpty(), today, type)
+      }
+    }.toMap()
 
     val heatmap = (0..27).map { idx ->
       val day = today - (27 - idx)
@@ -121,7 +142,9 @@ class HabitsViewModel @Inject constructor(
       habits = habits,
       todayLogsByHabitId = todayLogs,
       heatmapIntensityByOffset = heatmap,
-      todayCompletionPct = pct
+      todayCompletionPct = pct,
+      todayEpochDay = today,
+      periodProgressByHabitId = periodProgress
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HabitsUiState())
 
@@ -174,7 +197,6 @@ class HabitsViewModel @Inject constructor(
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HabitsFeatureRoute(
   modifier: Modifier = Modifier,
@@ -310,6 +332,27 @@ fun HabitsFeatureRoute(
                     )
                     if (habit.motivationalQuote.isNotBlank()) {
                       Text("\"${habit.motivationalQuote}\"", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    val scheduleHint: String? = when (habit.frequencyType) {
+                      HabitFrequencyType.SPECIFIC_DAYS ->
+                        if (!HabitScheduling.isScheduledOn(habit, state.todayEpochDay)) {
+                          "Not scheduled today"
+                        } else {
+                          null
+                        }
+                      HabitFrequencyType.TIMES_PER_WEEK ->
+                        "${state.periodProgressByHabitId[habit.id] ?: 0} of ${habit.targetTimesPerPeriod} this week"
+                      HabitFrequencyType.TIMES_PER_MONTH ->
+                        "${state.periodProgressByHabitId[habit.id] ?: 0} of ${habit.targetTimesPerPeriod} this month"
+                      HabitFrequencyType.DAILY -> null
+                    }
+                    if (scheduleHint != null) {
+                      Text(
+                        text = scheduleHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("habit_schedule_hint_${habit.id}")
+                      )
                     }
                   }
                   Spacer(Modifier.width(10.dp))

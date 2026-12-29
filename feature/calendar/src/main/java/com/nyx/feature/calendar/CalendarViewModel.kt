@@ -2,6 +2,7 @@ package com.nyx.feature.calendar
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
@@ -34,6 +35,8 @@ import com.nyx.core.domain.repository.CountdownRepository
 import com.nyx.core.domain.repository.HabitRepository
 import com.nyx.core.domain.repository.TaskRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -74,7 +77,8 @@ class CalendarViewModel @Inject constructor(
   private val taskRepository: TaskRepository,
   private val habitRepository: HabitRepository,
   private val countdownRepository: CountdownRepository,
-  private val calendarRepository: CalendarRepository
+  private val calendarRepository: CalendarRepository,
+  @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
   private val _viewMode = MutableStateFlow(CalendarViewMode.MONTHLY)
@@ -254,7 +258,43 @@ class CalendarViewModel @Inject constructor(
       }
 
       val now = System.currentTimeMillis()
-      val updatedEvent = merged.primary.copy(
+      val primary = merged.primary
+      val accounts = calendarRepository.observeExternalAccounts().firstOrNull().orEmpty()
+      val account = accounts.firstOrNull { it.id == primary.accountId }
+      val externalId = primary.externalEventId.toLongOrNull()
+
+      // Subscribed feeds are owned by a server: writing to the local mirror would look like it
+      // worked and then be thrown away by the next sync. Refuse explicitly instead.
+      if (account != null &&
+        (account.providerType == CalendarProviderType.ICAL_SUBSCRIPTION || account.subscriptionUrl != null)
+      ) {
+        _syncBanner.value = "\"${primary.title}\" comes from a subscribed calendar and can only be changed there"
+        return@launch
+      }
+
+      // Device calendar events must be written through to CalendarContract. Updating only the
+      // mirror row made the change vanish on the next device sync (which replaces every event).
+      if (account != null && externalId != null) {
+        if (
+          ContextCompat.checkSelfPermission(appContext, Manifest.permission.WRITE_CALENDAR) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+          _syncBanner.value = "Calendar write access is needed to reschedule \"${primary.title}\""
+          return@launch
+        }
+        val writeError = writeScheduleToDeviceCalendar(
+          eventId = externalId,
+          startMillis = startMillis,
+          endMillis = endMillis,
+          isAllDay = isAllDay
+        )
+        if (writeError != null) {
+          _syncBanner.value = writeError
+          return@launch
+        }
+      }
+
+      val updatedEvent = primary.copy(
         startMillis = startMillis,
         endMillis = endMillis,
         isAllDay = isAllDay,
@@ -262,7 +302,7 @@ class CalendarViewModel @Inject constructor(
       )
       calendarRepository.upsertEvents(listOf(updatedEvent))
 
-      merged.primary.linkedTaskId?.takeIf { it.isNotBlank() }?.let { taskId ->
+      primary.linkedTaskId?.takeIf { it.isNotBlank() }?.let { taskId ->
         val task = taskRepository.observeTaskById(taskId).firstOrNull()
         if (task != null) {
           taskRepository.upsertTask(
@@ -276,8 +316,59 @@ class CalendarViewModel @Inject constructor(
         }
       }
 
-      _syncBanner.value = "Rescheduled \"${merged.primary.title}\""
+      _syncBanner.value = "Rescheduled \"${primary.title}\""
     }
+  }
+
+  /**
+   * Writes a new schedule into the device calendar. Returns a user-facing error message, or null
+   * when the provider accepted the update.
+   */
+  private suspend fun writeScheduleToDeviceCalendar(
+    eventId: Long,
+    startMillis: Long,
+    endMillis: Long,
+    isAllDay: Boolean
+  ): String? = withContext(Dispatchers.IO) {
+    val values = ContentValues().apply {
+      if (isAllDay) {
+        // CalendarContract keeps all-day events as UTC-midnight spans.
+        put(CalendarContract.Events.ALL_DAY, 1)
+        put(CalendarContract.Events.DTSTART, localDayToUtcMidnight(startMillis))
+        put(CalendarContract.Events.DTEND, localDayToUtcMidnight(endMillis + 1L))
+      } else {
+        put(CalendarContract.Events.ALL_DAY, 0)
+        put(CalendarContract.Events.DTSTART, startMillis)
+        put(CalendarContract.Events.DTEND, endMillis)
+      }
+    }
+    try {
+      val updated = appContext.contentResolver.update(
+        ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+        values,
+        null,
+        null
+      )
+      if (updated <= 0) {
+        "Could not update \"$eventId\" in the device calendar. It may have been deleted."
+      } else {
+        null
+      }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (error: Throwable) {
+      "Could not update the device calendar event: ${error.message ?: "unknown error"}"
+    }
+  }
+
+  /** Local midnight → the UTC midnight CalendarContract expects for all-day spans. */
+  private fun localDayToUtcMidnight(localMillis: Long): Long {
+    val local = Calendar.getInstance().apply { timeInMillis = localMillis }
+    val utc = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+      clear()
+      set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH))
+    }
+    return utc.timeInMillis
   }
 
   private suspend fun mirrorTaskScheduleToLinkedEvents(

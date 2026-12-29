@@ -129,6 +129,9 @@ class DevicePairingRequest(Base):
     qr_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     poll_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     device_label: Mapped[str] = mapped_column(String(128), nullable=False, default="New device")
+    # Address the pairing was requested from, surfaced to the approver so an unexpected network
+    # is visible before they sign another device in.
+    requester_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     failed_lookup_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     user_id: Mapped[str | None] = mapped_column(
@@ -141,6 +144,16 @@ class DevicePairingRequest(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AuthRateLimit(Base):
+    """Sliding-window counter for the public auth surface (see app.rate_limit)."""
+
+    __tablename__ = "auth_rate_limits"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class RefreshToken(Base):

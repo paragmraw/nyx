@@ -302,6 +302,7 @@ class DeviceCalendarSyncServiceTest {
       )
       val taskRepo = com.nyx.core.database.repository.TaskRepositoryImpl(
         taskDao = roomDb.taskDao(),
+        database = roomDb,
         recurrenceCalculator = com.nyx.core.domain.engine.RecurrenceCalculator(),
         widgetRefreshNotifier = widgetNotifier,
         alarmScheduling = object : com.nyx.core.domain.scheduling.AlarmScheduling {

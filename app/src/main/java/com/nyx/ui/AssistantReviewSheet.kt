@@ -495,8 +495,7 @@ private fun ProposedTaskEditCard(
             )
             IconButton(
               onClick = { onPomodorosChange((item.estimatedPomodoros - 1).coerceAtLeast(0)) },
-              enabled = editable && item.estimatedPomodoros > 0,
-              modifier = Modifier.size(28.dp)
+              enabled = editable && item.estimatedPomodoros > 0
             ) {
               Icon(Icons.Rounded.Remove, contentDescription = "Decrease pomodoros", modifier = Modifier.size(14.dp))
             }
@@ -508,7 +507,6 @@ private fun ProposedTaskEditCard(
             IconButton(
               onClick = { onPomodorosChange(item.estimatedPomodoros + 1) },
               enabled = editable,
-              modifier = Modifier.size(28.dp)
             ) {
               Icon(Icons.Rounded.Add, contentDescription = "Increase pomodoros", modifier = Modifier.size(14.dp))
             }
@@ -572,11 +570,20 @@ internal fun buildDisplayTreeOrder(items: List<ProposedTaskDraft>): List<Display
   val visited = HashSet<String>(items.size)
   val output = ArrayList<DisplayTreeDraft>(items.size)
 
-  fun walk(node: ProposedTaskDraft, depth: Int) {
-    if (!visited.add(node.tempId)) return
-    output.add(DisplayTreeDraft(node, depth))
-    childrenByParent[node.tempId].orEmpty().forEach { child ->
-      walk(child, depth + 1)
+  // Iterative walk: proposal trees come straight from the cloud API, and a deep parentTempId
+  // chain used to blow the JVM stack while rendering or approving.
+  fun walk(root: ProposedTaskDraft, startDepth: Int) {
+    val stack = ArrayDeque<Pair<ProposedTaskDraft, Int>>()
+    stack.addLast(root to startDepth)
+    while (stack.isNotEmpty()) {
+      val (node, depth) = stack.removeLast()
+      if (!visited.add(node.tempId)) continue
+      output.add(DisplayTreeDraft(node, depth))
+      // Push children in reverse so they pop in their original order.
+      val children = childrenByParent[node.tempId].orEmpty()
+      for (index in children.indices.reversed()) {
+        stack.addLast(children[index] to depth + 1)
+      }
     }
   }
 

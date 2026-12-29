@@ -8,7 +8,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
+
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
@@ -92,7 +92,7 @@ class CalendarTodaySplitWidget : GlanceAppWidget() {
   }
 }
 
-class CalendarTodaySplitWidgetReceiver : GlanceAppWidgetReceiver() {
+class CalendarTodaySplitWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = CalendarTodaySplitWidget()
 }
 
@@ -136,7 +136,7 @@ class CalendarTimelineWidget : GlanceAppWidget() {
   }
 }
 
-class CalendarTimelineWidgetReceiver : GlanceAppWidgetReceiver() {
+class CalendarTimelineWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = CalendarTimelineWidget()
 }
 
@@ -191,7 +191,7 @@ class CalendarWeeklyWidget : GlanceAppWidget() {
   }
 }
 
-class CalendarWeeklyWidgetReceiver : GlanceAppWidgetReceiver() {
+class CalendarWeeklyWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = CalendarWeeklyWidget()
 }
 
@@ -204,10 +204,11 @@ class CalendarMonthlyGridWidget : GlanceAppWidget() {
     val monthTitle = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(cal.time)
     val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
     val todayDom = cal.get(Calendar.DAY_OF_MONTH)
-    // Leading blanks so day 1 sits under its real weekday. The old code chunked 1..daysInMonth
-    // from the first cell and took only five rows, so the grid was never weekday-aligned and a
-    // six-week month silently lost its last days.
-    val firstOffset = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.MONDAY + 7) % 7
+    // Leading blanks so day 1 sits under its real weekday. Both the offset and the row count are
+    // derived from the 1st of the month: using *today's* weekday shifted the whole grid by up to
+    // six columns for the rest of the month.
+    val firstOfMonth = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+    val firstOffset = (firstOfMonth.get(Calendar.DAY_OF_WEEK) - Calendar.MONDAY + 7) % 7
     val totalCells = ((firstOffset + daysInMonth + 6) / 7) * 7
     val monthRows = (0 until totalCells).chunked(7)
 
@@ -254,7 +255,7 @@ class CalendarMonthlyGridWidget : GlanceAppWidget() {
   }
 }
 
-class CalendarMonthlyGridWidgetReceiver : GlanceAppWidgetReceiver() {
+class CalendarMonthlyGridWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = CalendarMonthlyGridWidget()
 }
 
@@ -320,6 +321,6 @@ class EisenhowerMatrixWidget : GlanceAppWidget() {
   }
 }
 
-class EisenhowerMatrixWidgetReceiver : GlanceAppWidgetReceiver() {
+class EisenhowerMatrixWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = EisenhowerMatrixWidget()
 }

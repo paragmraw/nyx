@@ -1419,3 +1419,141 @@ async def test_passkey_begin_edge_cases_no_passkeys_and_invalid_username(
     )
     assert legacy.status_code == 409
     assert legacy.json() == {"detail": "account_has_no_passkeys"}
+
+
+@pytest.mark.asyncio
+async def test_pairing_create_is_rate_limited_per_ip(client: AsyncClient) -> None:
+    from app.routers.auth import PAIRING_CREATE_RATE_LIMIT
+
+    statuses: list[int] = []
+    for _ in range(PAIRING_CREATE_RATE_LIMIT):
+        response = await client.post(
+            "/v1/auth/pairing/create",
+            json={"deviceLabel": "Attacker phone"},
+            headers={"X-Forwarded-For": "198.51.100.9"},
+        )
+        statuses.append(response.status_code)
+    assert statuses == [201] * PAIRING_CREATE_RATE_LIMIT
+
+    blocked = await client.post(
+        "/v1/auth/pairing/create",
+        json={"deviceLabel": "Attacker phone"},
+        headers={"X-Forwarded-For": "198.51.100.9"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json() == {"detail": "rate_limited"}
+    assert blocked.headers.get("retry-after") == "60"
+
+    # A different address has its own budget: the limit is per client, not global.
+    other = await client.post(
+        "/v1/auth/pairing/create",
+        json={"deviceLabel": "Legit phone"},
+        headers={"X-Forwarded-For": "198.51.100.10"},
+    )
+    assert other.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_pairing_create_caps_concurrent_pending_requests(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.routers.auth as auth_router
+
+    monkeypatch.setattr(auth_router, "MAX_PENDING_PAIRING_REQUESTS", 2)
+    statuses = []
+    for index in range(3):
+        response = await client.post(
+            "/v1/auth/pairing/create",
+            json={"deviceLabel": f"Phone {index}"},
+            headers={"X-Forwarded-For": f"198.51.100.{20 + index}"},
+        )
+        statuses.append(response.status_code)
+    assert statuses == [201, 201, 503]
+
+
+@pytest.mark.asyncio
+async def test_pairing_lookup_exposes_requester_address(client: AsyncClient) -> None:
+    tokens = await login(client, "pairing-ip-user")
+    created = await client.post(
+        "/v1/auth/pairing/create",
+        json={"deviceLabel": "New phone"},
+        headers={"X-Forwarded-For": "203.0.113.7"},
+    )
+    assert created.status_code == 201
+    payload = created.json()
+
+    lookup = await client.post(
+        "/v1/auth/pairing/lookup",
+        json={"shortCode": payload["shortCode"]},
+        headers=bearer(tokens),
+    )
+    assert lookup.status_code == 200
+    body = lookup.json()
+    assert body["deviceLabel"] == "New phone"
+    assert body["requesterIp"] == "203.0.113.7"
+
+
+@pytest.mark.asyncio
+async def test_passkey_begin_is_rate_limited(client: AsyncClient) -> None:
+    from app.routers.auth import PASSKEY_OPTIONS_RATE_LIMIT
+
+    last_status = 200
+    for _ in range(PASSKEY_OPTIONS_RATE_LIMIT + 1):
+        response = await client.post(
+            "/v1/auth/passkeys/begin",
+            json={"username": None, "deviceLabel": "Phone"},
+            headers={"X-Forwarded-For": "198.51.100.77"},
+        )
+        last_status = response.status_code
+    assert last_status == 429
+
+
+@pytest.mark.asyncio
+async def test_prune_removes_expired_auth_rows(app) -> None:
+    from app.maintenance import prune_ephemeral_auth_rows
+    from app.models import AuthRateLimit, DevicePairingRequest, WebAuthnChallenge
+
+    now = utc_now()
+    stale = now - timedelta(days=2)
+    async with app.state.database.sessions() as session:
+        async with session.begin():
+            session.add(
+                WebAuthnChallenge(
+                    id="challenge-stale",
+                    challenge="challenge-stale",
+                    flow="registration",
+                    expires_at=stale,
+                )
+            )
+            session.add(
+                DevicePairingRequest(
+                    id="pairing-stale",
+                    short_code="STALE123",
+                    qr_token_hash="a" * 64,
+                    poll_token_hash="b" * 64,
+                    device_label="Old phone",
+                    status="expired",
+                    expires_at=stale,
+                    created_at=stale,
+                )
+            )
+            session.add(
+                AuthRateLimit(
+                    key="pairing_create:1.2.3.4",
+                    window_started_at=stale,
+                    attempts=4,
+                )
+            )
+
+    counts = await prune_ephemeral_auth_rows(app.state.database, now=now)
+    assert counts["webauthn_challenges"] >= 1
+    assert counts["device_pairing_requests"] >= 1
+    assert counts["auth_rate_limits"] >= 1
+
+    async with app.state.database.sessions() as session:
+        leftover_challenge = await session.get(WebAuthnChallenge, "challenge-stale")
+        leftover_pairing = await session.get(DevicePairingRequest, "pairing-stale")
+        leftover_limit = await session.get(AuthRateLimit, "pairing_create:1.2.3.4")
+    assert leftover_challenge is None
+    assert leftover_pairing is None
+    assert leftover_limit is None

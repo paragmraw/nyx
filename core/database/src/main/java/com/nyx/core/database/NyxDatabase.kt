@@ -4,6 +4,7 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import com.nyx.core.database.converter.NyxTypeConverters
+import com.nyx.core.database.dao.AssistantDao
 import com.nyx.core.database.dao.CalendarDao
 import com.nyx.core.database.dao.CountdownDao
 import com.nyx.core.database.dao.FilterMatrixDao
@@ -11,6 +12,8 @@ import com.nyx.core.database.dao.FocusDao
 import com.nyx.core.database.dao.HabitDao
 import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.dao.WidgetConfigDao
+import com.nyx.core.database.entity.AssistantMemoryEntity
+import com.nyx.core.database.entity.AssistantSessionEntity
 import com.nyx.core.database.entity.CalendarDedupOverrideEntity
 import com.nyx.core.database.entity.ChecklistItemEntity
 import com.nyx.core.database.entity.CountdownEntity
@@ -59,9 +62,11 @@ import com.nyx.core.database.entity.WidgetConfigEntity
     ExternalCalendarAccountEntity::class,
     ExternalCalendarEventEntity::class,
     CalendarDedupOverrideEntity::class,
-    WidgetConfigEntity::class
+    WidgetConfigEntity::class,
+    AssistantSessionEntity::class,
+    AssistantMemoryEntity::class
   ],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 @TypeConverters(NyxTypeConverters::class)
@@ -73,6 +78,7 @@ abstract class NyxDatabase : RoomDatabase() {
   abstract fun countdownDao(): CountdownDao
   abstract fun calendarDao(): CalendarDao
   abstract fun widgetConfigDao(): WidgetConfigDao
+  abstract fun assistantDao(): AssistantDao
 
   companion object {
     const val DATABASE_NAME = "nyx_productivity.db"

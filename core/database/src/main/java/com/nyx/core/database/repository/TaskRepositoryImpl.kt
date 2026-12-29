@@ -1,5 +1,7 @@
 package com.nyx.core.database.repository
 
+import androidx.room.withTransaction
+import com.nyx.core.database.NyxDatabase
 import com.nyx.core.database.dao.TaskDao
 import com.nyx.core.database.entity.ChecklistItemEntity
 import com.nyx.core.database.entity.SyncColumns
@@ -10,6 +12,7 @@ import com.nyx.core.database.entity.TaskTagCrossRef
 import com.nyx.core.database.entity.TaskTemplateEntity
 import com.nyx.core.database.mapper.toDomain
 import com.nyx.core.database.mapper.toEntity
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.engine.RecurrenceCalculator
 import com.nyx.core.domain.model.Folder
@@ -25,6 +28,7 @@ import com.nyx.core.domain.repository.WidgetRefreshNotifier
 import com.nyx.core.domain.scheduling.AlarmScheduling
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 import javax.inject.Inject
@@ -33,6 +37,7 @@ import javax.inject.Singleton
 @Singleton
 class TaskRepositoryImpl @Inject constructor(
   private val taskDao: TaskDao,
+  private val database: NyxDatabase,
   private val recurrenceCalculator: RecurrenceCalculator,
   private val widgetRefreshNotifier: WidgetRefreshNotifier,
   private val alarmScheduling: AlarmScheduling
@@ -55,12 +60,17 @@ class TaskRepositoryImpl @Inject constructor(
 
   override fun observeSmartList(type: SmartListType, nowMillis: Long): Flow<List<TaskItem>> {
     val endOfToday = FilterEvaluator.endOfDay(nowMillis)
-    val dayMillis = 86_400_000L
+    // Day windows come from local calendar days, not `endOfToday + 24h`: a literal 24 hours is an
+    // hour off across every DST transition.
+    val todayEpochDay = DayMath.epochDay(nowMillis)
+    val tomorrowStart = DayMath.startOfEpochDay(todayEpochDay + 1)
+    val tomorrowEnd = DayMath.endOfEpochDay(todayEpochDay + 1)
+    val nextWeekEnd = DayMath.endOfEpochDay(todayEpochDay + 7)
     return when (type) {
       SmartListType.INBOX -> taskDao.observeInboxTasks()
       SmartListType.TODAY -> taskDao.observeTasksDueThrough(endOfToday)
-      SmartListType.TOMORROW -> taskDao.observeTasksInRange(endOfToday + 1L, endOfToday + dayMillis)
-      SmartListType.NEXT_7_DAYS -> taskDao.observeTasksDueThrough(endOfToday + 7L * dayMillis)
+      SmartListType.TOMORROW -> taskDao.observeTasksInRange(tomorrowStart, tomorrowEnd)
+      SmartListType.NEXT_7_DAYS -> taskDao.observeTasksDueThrough(nextWeekEnd)
       SmartListType.ALL -> taskDao.observeAllActiveTasks()
       SmartListType.ASSIGNED_TO_ME -> taskDao.observeAllActiveTasks().map { list ->
         list.filter { !it.task.assigneeId.isNullOrBlank() }
@@ -78,8 +88,16 @@ class TaskRepositoryImpl @Inject constructor(
     taskDao.observeTaskById(taskId).map { it?.toDomain() }
 
   override fun searchTasks(query: String): Flow<List<TaskItem>> {
-    val cleaned = query.trim().replace("\"", "")
-    return taskDao.searchTasksFts("$cleaned*").map { list -> list.map { it.toDomain() } }
+    // FTS4 MATCH syntax is brittle: a bare `"` or a trailing operator makes SQLite throw inside
+    // the Flow, which then crashes the collector. Quote every token instead of interpolating raw
+    // input.
+    val tokens = query.trim()
+      .split(WHITESPACE_REGEX)
+      .map { token -> token.replace("\"", "").trim() }
+      .filter { token -> token.isNotEmpty() }
+    if (tokens.isEmpty()) return flowOf(emptyList())
+    val matchExpression = tokens.joinToString(" ") { token -> "\"$token\"*" }
+    return taskDao.searchTasksFts(matchExpression).map { list -> list.map { it.toDomain() } }
   }
 
   override fun observeTemplates(): Flow<List<TaskTemplate>> =
@@ -123,67 +141,79 @@ class TaskRepositoryImpl @Inject constructor(
     widgetRefreshNotifier.notifyDataChanged("TASKS")
   }
 
+  override suspend fun upsertTasks(tasks: List<TaskItem>) {
+    // Nested withTransaction joins the outer transaction, so this is atomic on its own and can
+    // also participate in a wider transaction (e.g. committing an assistant proposal).
+    database.withTransaction {
+      tasks.forEach { upsertTask(it) }
+    }
+  }
+
   override suspend fun upsertTask(task: TaskItem) {
     val now = System.currentTimeMillis()
     val updated = task.copy(sync = task.sync.copy(updatedAtMillis = now))
-    taskDao.upsertTask(updated.toEntity())
+    // One transaction for the whole graph: the clear+reinsert of tags, checklists and reminders
+    // used to be separate writes, so a crash or cancellation in between permanently deleted them.
+    database.withTransaction {
+      taskDao.upsertTask(updated.toEntity())
 
-    // Sync tags
-    taskDao.clearTagsForTask(task.id)
-    if (task.tags.isNotEmpty()) {
-      task.tags.forEach { tag ->
-        taskDao.upsertTag(
-          TagEntity(
-            id = tag.id,
-            name = tag.name,
-            parentTagId = tag.parentTagId,
-            colorHex = tag.colorHex,
-            sortOrder = tag.sortOrder
+      // Sync tags
+      taskDao.clearTagsForTask(task.id)
+      if (task.tags.isNotEmpty()) {
+        task.tags.forEach { tag ->
+          taskDao.upsertTag(
+            TagEntity(
+              id = tag.id,
+              name = tag.name,
+              parentTagId = tag.parentTagId,
+              colorHex = tag.colorHex,
+              sortOrder = tag.sortOrder
+            )
           )
+        }
+        taskDao.insertTaskTags(task.tags.map { TaskTagCrossRef(taskId = task.id, tagId = it.id) })
+      }
+
+      // Sync checklists
+      taskDao.clearChecklistForTask(task.id)
+      if (task.checklist.isNotEmpty()) {
+        taskDao.upsertChecklistItems(
+          task.checklist.mapIndexed { idx, item ->
+            ChecklistItemEntity(
+              id = item.id,
+              taskId = task.id,
+              title = item.title,
+              isChecked = item.isChecked,
+              sortOrder = idx
+            )
+          }
         )
       }
-      taskDao.insertTaskTags(task.tags.map { TaskTagCrossRef(taskId = task.id, tagId = it.id) })
-    }
 
-    // Sync checklists
-    taskDao.clearChecklistForTask(task.id)
-    if (task.checklist.isNotEmpty()) {
-      taskDao.upsertChecklistItems(
-        task.checklist.mapIndexed { idx, item ->
-          ChecklistItemEntity(
-            id = item.id,
-            taskId = task.id,
-            title = item.title,
-            isChecked = item.isChecked,
-            sortOrder = idx
-          )
-        }
-      )
-    }
-
-    // Sync reminders (capped at 5 per task)
-    taskDao.clearRemindersForTask(task.id)
-    if (task.reminders.isNotEmpty()) {
-      taskDao.upsertReminders(
-        task.reminders.take(5).map { r ->
-          TaskReminderEntity(
-            id = r.id,
-            taskId = task.id,
-            type = r.type,
-            triggerAtMillis = r.triggerAtMillis,
-            offsetMinutes = r.offsetMinutes,
-            isConstantNagging = r.isConstantNagging,
-            naggingIntervalMinutes = r.naggingIntervalMinutes,
-            isFullScreenAlarm = r.isFullScreenAlarm,
-            geofenceLatitude = r.geofenceLatitude,
-            geofenceLongitude = r.geofenceLongitude,
-            geofenceRadiusMeters = r.geofenceRadiusMeters,
-            geofenceLocationName = r.geofenceLocationName,
-            geofenceTransition = r.geofenceTransition,
-            isEnabled = r.isEnabled
-          )
-        }
-      )
+      // Sync reminders (capped at 5 per task)
+      taskDao.clearRemindersForTask(task.id)
+      if (task.reminders.isNotEmpty()) {
+        taskDao.upsertReminders(
+          task.reminders.take(5).map { r ->
+            TaskReminderEntity(
+              id = r.id,
+              taskId = task.id,
+              type = r.type,
+              triggerAtMillis = r.triggerAtMillis,
+              offsetMinutes = r.offsetMinutes,
+              isConstantNagging = r.isConstantNagging,
+              naggingIntervalMinutes = r.naggingIntervalMinutes,
+              isFullScreenAlarm = r.isFullScreenAlarm,
+              geofenceLatitude = r.geofenceLatitude,
+              geofenceLongitude = r.geofenceLongitude,
+              geofenceRadiusMeters = r.geofenceRadiusMeters,
+              geofenceLocationName = r.geofenceLocationName,
+              geofenceTransition = r.geofenceTransition,
+              isEnabled = r.isEnabled
+            )
+          }
+        )
+      }
     }
 
     // Arm the OS alarms for the reminders that were just persisted.
@@ -262,5 +292,9 @@ class TaskRepositoryImpl @Inject constructor(
         createdAtMillis = template.createdAtMillis
       )
     )
+  }
+
+  private companion object {
+    val WHITESPACE_REGEX = Regex("\\s+")
   }
 }

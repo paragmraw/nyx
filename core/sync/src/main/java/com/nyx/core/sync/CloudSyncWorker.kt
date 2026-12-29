@@ -16,6 +16,13 @@ class CloudSyncWorker @AssistedInject constructor(
   override suspend fun doWork(): Result = when (syncEngine.syncNow()) {
     is SyncResult.Success, SyncResult.NotAuthenticated, SyncResult.AlreadyRunning -> Result.success()
     SyncResult.Offline -> Result.retry()
-    is SyncResult.Failure -> if (runAttemptCount < 5) Result.retry() else Result.failure()
+    // WorkManager never re-schedules periodic work that returns failure(), so exhausting the
+    // retries (or merely being signed out) silently disabled background sync for good. Give up
+    // politely and let the next period try again.
+    is SyncResult.Failure -> if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
+  }
+
+  private companion object {
+    const val MAX_ATTEMPTS = 5
   }
 }

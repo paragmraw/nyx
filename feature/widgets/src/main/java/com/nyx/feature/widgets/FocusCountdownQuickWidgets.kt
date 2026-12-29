@@ -8,7 +8,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
+
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
@@ -27,6 +27,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.CountdownMode
@@ -94,7 +95,7 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
   }
 }
 
-class FocusLivePomodoroWidgetReceiver : GlanceAppWidgetReceiver() {
+class FocusLivePomodoroWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = FocusLivePomodoroWidget()
 }
 
@@ -128,7 +129,7 @@ class FocusTodaySummaryWidget : GlanceAppWidget() {
   }
 }
 
-class FocusTodaySummaryWidgetReceiver : GlanceAppWidgetReceiver() {
+class FocusTodaySummaryWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = FocusTodaySummaryWidget()
 }
 
@@ -139,11 +140,14 @@ class FocusWeeklyDistributionWidget : GlanceAppWidget() {
     val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
     val now = System.currentTimeMillis()
-    val weekStart = FilterEvaluator.startOfDay(now) - 6 * 86_400_000L
+    // DST-correct local day boundaries: adding a literal 24h to a start-of-day shifted the
+    // buckets by an hour (and dropped the last hour of a 25-hour day) twice a year.
+    val weekStartDay = DayMath.epochDay(now) - 6
+    val weekStart = DayMath.startOfEpochDay(weekStartDay)
     val sessions = ep.focusDao().observeSessionsInRange(weekStart, now).firstOrNull().orEmpty()
     val buckets = (0..6).map { off ->
-      val dStart = weekStart + off * 86_400_000L
-      val dEnd = FilterEvaluator.endOfDay(dStart)
+      val dStart = DayMath.startOfEpochDay(weekStartDay + off)
+      val dEnd = DayMath.endOfEpochDay(weekStartDay + off)
       sessions.filter { it.startMillis in dStart..dEnd }.sumOf { it.actualDurationSeconds + it.overtimeSeconds } / 60
     }
     val maxMin = (buckets.maxOrNull() ?: 30).coerceAtLeast(30)
@@ -173,7 +177,7 @@ class FocusWeeklyDistributionWidget : GlanceAppWidget() {
   }
 }
 
-class FocusWeeklyDistributionWidgetReceiver : GlanceAppWidgetReceiver() {
+class FocusWeeklyDistributionWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = FocusWeeklyDistributionWidget()
 }
 
@@ -200,7 +204,11 @@ class CountdownWidget : GlanceAppWidget() {
           Text("Pin a countdown in Nyx", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize))
         } else {
           pinned.forEach { cd ->
-            val diff = (cd.targetEpochMillis - System.currentTimeMillis()) / 86_400_000L
+            // Ceil: flooring showed "0d" the instant a 1-day countdown was created.
+            val diff = Math.floorDiv(
+              cd.targetEpochMillis - System.currentTimeMillis() + 86_399_999L,
+              86_400_000L
+            )
             val days = if (cd.mode == CountdownMode.COUNT_UP) abs(diff) else diff
             // The tap action cycles displayUnit but the value was hardcoded to days, so tapping
             // appeared to do nothing.
@@ -236,7 +244,7 @@ class CountdownWidget : GlanceAppWidget() {
   }
 }
 
-class CountdownWidgetReceiver : GlanceAppWidgetReceiver() {
+class CountdownWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = CountdownWidget()
 }
 
@@ -282,6 +290,6 @@ class QuickActionsBarWidget : GlanceAppWidget() {
   }
 }
 
-class QuickActionsBarWidgetReceiver : GlanceAppWidgetReceiver() {
+class QuickActionsBarWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = QuickActionsBarWidget()
 }

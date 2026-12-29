@@ -8,10 +8,14 @@ import com.nyx.core.network.realtime.NyxRealtimeClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -30,14 +34,26 @@ class CloudSyncLifecycle @Inject constructor(
 ) : DefaultLifecycleObserver {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var realtimeJob: kotlinx.coroutines.Job? = null
+  private var remoteSyncJob: kotlinx.coroutines.Job? = null
+
+  /** Conflated request signal for peer edits; bursts collapse into one sync pass. */
+  private val remoteChangeSignal = MutableSharedFlow<Unit>(
+    extraBufferCapacity = 1,
+    onBufferOverflow = BufferOverflow.DROP_OLDEST
+  )
 
   fun initialize() {
     scheduler.schedulePeriodic()
     ProcessLifecycleOwner.get().lifecycle.addObserver(this)
   }
 
+  @OptIn(FlowPreview::class)
   override fun onStart(owner: LifecycleOwner) {
     if (realtimeJob?.isActive == true) return
+    remoteSyncJob = scope.launch {
+      // A peer editing 50 rows used to launch 50 concurrent full sync passes.
+      remoteChangeSignal.debounce(1_500).collect { syncEngine.syncNow() }
+    }
     realtimeJob = scope.launch {
       sessionStore.session
         .map { it?.user?.id }
@@ -51,7 +67,7 @@ class CloudSyncLifecycle @Inject constructor(
             try {
               realtimeClient.listen { event ->
                 if (event.originClientId != identityStore.clientId) {
-                  scope.launch { syncEngine.syncNow() }
+                  remoteChangeSignal.tryEmit(Unit)
                 }
               }
             } catch (cancelled: CancellationException) {
@@ -70,5 +86,7 @@ class CloudSyncLifecycle @Inject constructor(
   override fun onStop(owner: LifecycleOwner) {
     realtimeJob?.cancel()
     realtimeJob = null
+    remoteSyncJob?.cancel()
+    remoteSyncJob = null
   }
 }

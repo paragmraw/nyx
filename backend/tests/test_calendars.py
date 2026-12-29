@@ -5,6 +5,7 @@ Alembic migration 0007, and Nyx AI calendar tools & actions.
 from __future__ import annotations
 
 import importlib.util
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from httpx import AsyncClient
 
 from app.config import Settings
@@ -687,6 +689,42 @@ async def test_ics_sync_ssrf_guards_and_mock_fetch(app, client: AsyncClient) -> 
     )
     assert events.status_code == 200
     assert events.json()["events"][0]["primary"]["title"] == "Board Meeting"
+
+
+def test_ics_url_validation_blocks_internal_suffixes_and_single_label_hosts() -> None:
+    from app.routers.calendars import _validate_ics_url
+
+    for bad_url in [
+        "https://postgres.railway.internal/feed.ics",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://intranet/feed.ics",
+        "https://[::ffff:127.0.0.1]/feed.ics",
+    ]:
+        with pytest.raises(HTTPException):
+            _validate_ics_url(bad_url)
+    assert _validate_ics_url("https://calendars.example.com/feed.ics") == (
+        "https://calendars.example.com/feed.ics"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ics_host_resolution_rejects_private_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.routers.calendars import _assert_host_resolves_to_public_address
+
+    loop = asyncio.get_running_loop()
+
+    async def fake_private(host: str, port: int, **kwargs: object) -> list[tuple]:
+        return [(2, 1, 6, "", ("10.0.0.5", port))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_private)
+    with pytest.raises(HTTPException):
+        await _assert_host_resolves_to_public_address("https://rebind.example.com/feed.ics")
+
+    async def fake_public(host: str, port: int, **kwargs: object) -> list[tuple]:
+        return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_public)
+    await _assert_host_resolves_to_public_address("https://calendars.example.com/feed.ics")
 
 
 def test_alembic_0007_migration_chain() -> None:

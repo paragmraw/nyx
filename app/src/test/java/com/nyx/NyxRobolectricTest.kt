@@ -106,7 +106,7 @@ class NyxRobolectricTest {
 
   @Test
   fun `room repository persists tasks, triggers widget refresh, and supports FTS search`() = runBlocking {
-    val taskRepo = TaskRepositoryImpl(db.taskDao(), RecurrenceCalculator(), fakeNotifier, fakeAlarmScheduling)
+    val taskRepo = TaskRepositoryImpl(db.taskDao(), db, RecurrenceCalculator(), fakeNotifier, fakeAlarmScheduling)
     val task = TaskItem(
       id = "task-1",
       title = "Architect offline sync engine",
@@ -147,7 +147,7 @@ class NyxRobolectricTest {
 
   @Test
   fun `backup repository exports JSON, CSV, iCal and restores JSON round-trip`() = runBlocking {
-    val taskRepo = TaskRepositoryImpl(db.taskDao(), RecurrenceCalculator(), fakeNotifier, fakeAlarmScheduling)
+    val taskRepo = TaskRepositoryImpl(db.taskDao(), db, RecurrenceCalculator(), fakeNotifier, fakeAlarmScheduling)
     val habitRepo = HabitRepositoryImpl(db.habitDao(), fakeNotifier)
     val focusRepo = FocusRepositoryImpl(db.focusDao(), fakeNotifier)
     val countdownRepo = CountdownRepositoryImpl(db.countdownDao(), fakeNotifier)

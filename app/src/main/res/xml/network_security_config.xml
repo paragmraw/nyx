@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Nyx only ever talks to the cloud API over HTTPS. Cleartext is refused explicitly so no merged
+  library manifest or build flag can silently downgrade bearer tokens or passkey assertions.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -464,6 +464,7 @@ fun NyxAppShell(
                 onExportCsv = viewModel::exportBackupCsv,
                 onExportICal = viewModel::exportBackupICal,
                 onImportJson = viewModel::importBackupJson,
+                onBackupMessage = viewModel::reportBackupStatus,
                 onOpenCalendar = {
                   planView = PlanView.CALENDAR
                   navigateToTab(PlanRoute)

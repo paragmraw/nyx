@@ -47,6 +47,16 @@ interface TaskRepository {
   suspend fun upsertSection(section: TaskSection)
   suspend fun upsertTag(tag: Tag)
   suspend fun upsertTask(task: TaskItem)
+
+  /**
+   * Persists several tasks as one unit. The default loops so simple fakes stay valid; the Room
+   * implementation wraps the batch in a single transaction, which is what makes approving an
+   * assistant proposal all-or-nothing instead of leaving half the tasks behind on failure.
+   */
+  suspend fun upsertTasks(tasks: List<TaskItem>) {
+    tasks.forEach { upsertTask(it) }
+  }
+
   suspend fun updateTaskStatus(taskId: String, status: TaskStatus)
   suspend fun deleteTaskPermanently(taskId: String)
   suspend fun saveTemplate(template: TaskTemplate)

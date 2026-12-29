@@ -8,7 +8,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
+
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
@@ -27,6 +27,8 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import com.nyx.core.domain.engine.DayMath
+import com.nyx.core.domain.engine.HabitScheduling
 import com.nyx.core.domain.model.HabitGoalType
 import com.nyx.core.domain.model.WidgetType
 import kotlinx.coroutines.flow.firstOrNull
@@ -37,8 +39,11 @@ class HabitsTodayWidget : GlanceAppWidget() {
     val config = loadWidgetConfig(context, id, WidgetType.HABITS_TODAY)
     val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
-    val today = System.currentTimeMillis() / 86_400_000L
-    val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty().take(5)
+    val today = DayMath.todayEpochDay()
+    val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty()
+      // Respect the day-of-week mask: a Mon/Wed/Fri habit should not sit on a Sunday widget.
+      .filter { HabitScheduling.isScheduledOn(it, today) }
+      .take(5)
     val logs = ep.habitRepository().observeLogsForDateRange(today, today).firstOrNull().orEmpty().associateBy { it.habitId }
 
     provideContent {
@@ -86,7 +91,7 @@ class HabitsTodayWidget : GlanceAppWidget() {
   }
 }
 
-class HabitsTodayWidgetReceiver : GlanceAppWidgetReceiver() {
+class HabitsTodayWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = HabitsTodayWidget()
 }
 
@@ -96,7 +101,7 @@ class HabitsWeeklyWidget : GlanceAppWidget() {
     val config = loadWidgetConfig(context, id, WidgetType.HABITS_WEEKLY)
     val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
-    val today = System.currentTimeMillis() / 86_400_000L
+    val today = DayMath.todayEpochDay()
     val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty().take(4)
     val logs = ep.habitRepository().observeLogsForDateRange(today - 6L, today).firstOrNull().orEmpty()
 
@@ -131,7 +136,7 @@ class HabitsWeeklyWidget : GlanceAppWidget() {
   }
 }
 
-class HabitsWeeklyWidgetReceiver : GlanceAppWidgetReceiver() {
+class HabitsWeeklyWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = HabitsWeeklyWidget()
 }
 
@@ -141,7 +146,7 @@ class HabitsMonthlyHeatmapWidget : GlanceAppWidget() {
     val config = loadWidgetConfig(context, id, WidgetType.HABITS_MONTHLY_HEATMAP)
     val style = resolveWidgetStyle(config, context.isSystemDark())
     val ep = widgetEntryPoint(context)
-    val today = System.currentTimeMillis() / 86_400_000L
+    val today = DayMath.todayEpochDay()
     val habits = ep.habitRepository().observeActiveHabits().firstOrNull().orEmpty()
     val logs = ep.habitRepository().observeLogsForDateRange(today - 27L, today).firstOrNull().orEmpty()
     val total = habits.size.coerceAtLeast(1)
@@ -179,6 +184,6 @@ class HabitsMonthlyHeatmapWidget : GlanceAppWidget() {
   }
 }
 
-class HabitsMonthlyHeatmapWidgetReceiver : GlanceAppWidgetReceiver() {
+class HabitsMonthlyHeatmapWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = HabitsMonthlyHeatmapWidget()
 }
