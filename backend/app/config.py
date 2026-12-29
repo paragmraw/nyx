@@ -1,6 +1,7 @@
 import base64
 import re
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -49,6 +50,9 @@ class Settings(BaseSettings):
     webauthn_allowed_origins: str = ""
     assetlinks_package_name: str = "tech.parag.nyx"
     assetlinks_sha256_fingerprints: str = _DEFAULT_ASSETLINKS_FINGERPRINTS
+    apk_download_url: str = (
+        "https://github.com/paragmraw/nyx/releases/latest/download/nyx-release.apk"
+    )
     webauthn_challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
     pairing_ttl_seconds: int = Field(default=150, ge=60, le=300)
     max_users: int = Field(default=3, ge=0, le=100)
@@ -89,6 +93,7 @@ class Settings(BaseSettings):
         "webauthn_rp_name",
         "webauthn_allowed_origins",
         "assetlinks_package_name",
+        "apk_download_url",
         "ollama_base_url",
         "ollama_model",
         "google_oauth_client_id",
@@ -105,6 +110,16 @@ class Settings(BaseSettings):
     def validate_non_empty_auth_setting(cls, value: str) -> str:
         if not value:
             raise ValueError("WebAuthn/AssetLinks setting must not be empty")
+        return value
+
+    @field_validator("apk_download_url")
+    @classmethod
+    def validate_apk_download_url(cls, value: str) -> str:
+        if not value:
+            return ""
+        parsed = urlparse(value)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("APK_DOWNLOAD_URL must be an https:// URL")
         return value
 
     @field_validator("assetlinks_sha256_fingerprints", mode="before")

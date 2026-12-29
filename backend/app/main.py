@@ -25,7 +25,7 @@ from app.middleware import (
     body_limit_exception_handler,
 )
 from app.realtime import ConnectionHub, RealtimeRouter
-from app.routers import assistant, auth, calendars, sync, well_known, ws
+from app.routers import assistant, auth, calendars, download, sync, well_known, ws
 from app.schemas import HealthResponse
 from app.services.ollama_client import OllamaClient
 
@@ -119,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for exc_type in DATABASE_UNAVAILABLE_EXCEPTIONS:
         app.add_exception_handler(exc_type, database_unavailable_exception_handler)
     app.include_router(well_known.router)
+    app.include_router(download.router)
     app.include_router(auth.router)
     app.include_router(sync.router)
     app.include_router(calendars.router)

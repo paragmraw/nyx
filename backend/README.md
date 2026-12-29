@@ -59,6 +59,7 @@ pytest
 | `WEBAUTHN_ALLOWED_ORIGINS` | No | Comma-separated extra WebAuthn origins (in addition to `https://<WEBAUTHN_RP_ID>` and derived `android:apk-key-hash:...` origins). |
 | `ASSETLINKS_PACKAGE_NAME` | No | `tech.parag.nyx`; Android `package_name` served in `/.well-known/assetlinks.json`. |
 | `ASSETLINKS_SHA256_FINGERPRINTS` | No | Comma-separated uppercase colon-hex SHA-256 signing certificate fingerprints (defaults to workspace debug and upload keys). |
+| `APK_DOWNLOAD_URL` | No | `https://github.com/paragmraw/nyx/releases/latest/download/nyx-release.apk`; HTTPS redirect target for `GET`/`HEAD /download` (empty string disables with `503`). |
 | `WEBAUTHN_CHALLENGE_TTL_SECONDS` | No | `300` (30..900); TTL for WebAuthn registration/authentication challenges. |
 | `PAIRING_TTL_SECONDS` | No | `150` (60..300); TTL for QR/code device linking requests. |
 | `MAX_USERS` | No | `3` (0..100, `0` = unlimited); maximum number of registered user accounts. |
@@ -74,6 +75,7 @@ All request and response JSON field names are lower camel case. Validation failu
 - `GET /health/live` is public and does not touch the database. It returns `{"status":"ok"}` and is Railway's deploy healthcheck.
 - `GET /health` is public readiness. Success: `{"status":"ok","database":"ready"}`. Database failure: HTTP 503 with `{"status":"degraded","database":"unavailable"}`; internals are not exposed.
 - `GET /.well-known/assetlinks.json` is public and returns Digital Asset Links entries for `ASSETLINKS_PACKAGE_NAME` and `ASSETLINKS_SHA256_FINGERPRINTS` (`delegate_permission/common.handle_all_urls` and `delegate_permission/common.get_login_creds`).
+- `GET /download` and `HEAD /download` are public and return a `302` redirect (with `Cache-Control: no-store`) to `APK_DOWNLOAD_URL` for the latest signed Android release APK, or `503` when `APK_DOWNLOAD_URL` is blank.
 - `POST /v1/auth/passkeys/register/options` starts passkey registration. Unauthenticated calls require `username` (3-32 chars `[A-Za-z0-9._-]`) and enforce `MAX_USERS` (`403 registration_closed`) and username uniqueness (`409 username_taken`). Authenticated calls add a passkey to the signed-in account and populate `excludeCredentials`.
 - `POST /v1/auth/passkeys/register/verify` consumes the single-use `WebAuthnChallenge`, verifies the WebAuthn attestation response (`py_webauthn`) with user verification required, persists `PasskeyCredential`, and returns `201` with a token pair + `passkey`.
 - `POST /v1/auth/passkeys/authenticate/options` starts passkey sign-in (optional `username`; unknown usernames return empty `allowCredentials` to avoid enumeration).
