@@ -32,7 +32,7 @@ async def test_assetlinks_json_returns_expected_relations_package_and_fingerprin
     ]
     assert statement["target"] == {
         "namespace": "android_app",
-        "package_name": "com.nyx",
+        "package_name": "tech.parag.nyx",
         "sha256_cert_fingerprints": [DEBUG_SHA256, UPLOAD_SHA256],
     }
 

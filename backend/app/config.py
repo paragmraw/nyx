@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     webauthn_rp_id: str = "nyx.parag.tech"
     webauthn_rp_name: str = "Nyx"
     webauthn_allowed_origins: str = ""
-    assetlinks_package_name: str = "com.nyx"
+    assetlinks_package_name: str = "tech.parag.nyx"
     assetlinks_sha256_fingerprints: str = _DEFAULT_ASSETLINKS_FINGERPRINTS
     webauthn_challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
     pairing_ttl_seconds: int = Field(default=150, ge=60, le=300)

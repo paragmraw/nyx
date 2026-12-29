@@ -57,7 +57,7 @@ pytest
 | `WEBAUTHN_RP_ID` | No | `nyx.parag.tech`; WebAuthn Relying Party ID. |
 | `WEBAUTHN_RP_NAME` | No | `Nyx`; WebAuthn Relying Party display name. |
 | `WEBAUTHN_ALLOWED_ORIGINS` | No | Comma-separated extra WebAuthn origins (in addition to `https://<WEBAUTHN_RP_ID>` and derived `android:apk-key-hash:...` origins). |
-| `ASSETLINKS_PACKAGE_NAME` | No | `com.nyx`; Android `package_name` served in `/.well-known/assetlinks.json`. |
+| `ASSETLINKS_PACKAGE_NAME` | No | `tech.parag.nyx`; Android `package_name` served in `/.well-known/assetlinks.json`. |
 | `ASSETLINKS_SHA256_FINGERPRINTS` | No | Comma-separated uppercase colon-hex SHA-256 signing certificate fingerprints (defaults to workspace debug and upload keys). |
 | `WEBAUTHN_CHALLENGE_TTL_SECONDS` | No | `300` (30..900); TTL for WebAuthn registration/authentication challenges. |
 | `PAIRING_TTL_SECONDS` | No | `150` (60..300); TTL for QR/code device linking requests. |

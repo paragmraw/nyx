@@ -75,7 +75,7 @@ android {
   compileSdk { version = release(37) }
 
   defaultConfig {
-    applicationId = "com.nyx"
+    applicationId = "tech.parag.nyx"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
