@@ -56,7 +56,12 @@ async def fetch_manifest(url: str) -> AppReleaseManifest | None:
 
 @dataclass
 class AppReleaseCache:
-    """Last successfully fetched manifest plus the monotonic time it arrived."""
+    """Last successfully fetched manifest plus the wall-clock time it arrived.
+
+    Keyed on `time.time()`, not `time.monotonic()`: Railway runs this service serverless, and a
+    suspended-then-resumed container can leave CLOCK_MONOTONIC barely advanced, so `now -
+    fetched_at` never reached the TTL and the endpoint served its first-ever manifest forever.
+    """
 
     manifest: AppReleaseManifest | None = None
     fetched_at: float = 0.0
@@ -79,7 +84,7 @@ async def resolve_manifest(
     now: float | None = None,
 ) -> AppReleaseManifest | None:
     """Returns the freshest manifest available, preferring a cached one over no answer."""
-    current = time.monotonic() if now is None else now
+    current = time.time() if now is None else now
     if not cache.is_stale(settings.app_release_cache_seconds, current):
         return cache.manifest
     if not settings.app_release_manifest_url:

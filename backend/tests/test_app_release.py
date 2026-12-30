@@ -26,8 +26,7 @@ SAMPLE_MANIFEST = AppReleaseManifest(
 )
 
 # Ageing the cache by a fixed offset instead of zeroing it: AppReleaseCache is keyed on
-# time.monotonic(), and a CI runner boots fresh for every job, so monotonic() can be smaller
-# than the 300s default TTL and `now - 0.0` would still look fresh.
+# time.time(), and a zero timestamp only looks stale if the wall clock is past the TTL.
 STALE_BY_SECONDS = 10_000
 
 
@@ -85,12 +84,27 @@ async def test_latest_release_caches_within_ttl(app, client: AsyncClient) -> Non
 
 
 @pytest.mark.asyncio
+async def test_release_cache_timestamp_is_wall_clock(app, client: AsyncClient) -> None:
+    """Regression: fetched_at was time.monotonic().
+
+    Railway runs this service serverless, and a suspended-then-resumed container can leave
+    CLOCK_MONOTONIC barely advanced — the TTL never elapsed and /v1/app/latest served its
+    first-ever manifest while newer releases piled up behind it.
+    """
+    app.state.app_release_fetcher = recording_fetcher(SAMPLE_MANIFEST, [])
+
+    await client.get("/v1/app/latest")
+
+    assert app.state.app_release_cache.fetched_at == pytest.approx(time.time(), abs=60)
+
+
+@pytest.mark.asyncio
 async def test_latest_release_refetches_once_cache_is_stale(app, client: AsyncClient) -> None:
     calls: list[str] = []
     app.state.app_release_fetcher = recording_fetcher(SAMPLE_MANIFEST, calls)
 
     await client.get("/v1/app/latest")
-    app.state.app_release_cache.fetched_at = time.monotonic() - STALE_BY_SECONDS
+    app.state.app_release_cache.fetched_at = time.time() - STALE_BY_SECONDS
     await client.get("/v1/app/latest")
 
     assert len(calls) == 2
@@ -118,7 +132,7 @@ async def test_latest_release_keeps_last_good_manifest_when_a_later_fetch_fails(
     app.state.app_release_fetcher = recording_fetcher(SAMPLE_MANIFEST, [])
     await client.get("/v1/app/latest")
 
-    app.state.app_release_cache.fetched_at = time.monotonic() - STALE_BY_SECONDS
+    app.state.app_release_cache.fetched_at = time.time() - STALE_BY_SECONDS
     app.state.app_release_fetcher = recording_fetcher(None, [])
 
     response = await client.get("/v1/app/latest")
