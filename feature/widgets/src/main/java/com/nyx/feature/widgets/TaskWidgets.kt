@@ -1,7 +1,6 @@
 package com.nyx.feature.widgets
 
 import android.content.Context
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -24,7 +23,10 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -56,22 +58,33 @@ class TasksStandardListWidget : GlanceAppWidget() {
           .padding(12.dp)
       ) {
         Row(
-          modifier = GlanceModifier.fillMaxWidth().padding(bottom = 8.dp),
+          // The tap target is the whole header, not just the title text: the empty half of the row
+          // looked tappable and was not.
+          modifier = GlanceModifier.fillMaxWidth().clickable(deepLinkAppAction(context, "TASKS")),
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
             text = "Nyx • ${SmartListType.entries.firstOrNull { it.name == config.sourceId }?.displayName ?: "Tasks"}",
             style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold),
-            modifier = GlanceModifier.defaultWeight().clickable(deepLinkAppAction(context, "TASKS"))
+            modifier = GlanceModifier.defaultWeight()
           )
           Box(
             modifier = GlanceModifier
-              .cornerRadius(style.chipCorner)
-              .background(style.accentColor)
-              .padding(horizontal = 10.dp, vertical = 4.dp)
-              .clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD"))
+              .size(style.minTouchTarget)
+              .semantics { contentDescription = "Quick add task" }
+              .clickable(deepLinkAppAction(context, "TASKS", "QUICK_ADD")),
+            contentAlignment = Alignment.Center
           ) {
-            Text("+", style = TextStyle(color = ColorProvider(style.onAccent), fontWeight = FontWeight.Bold, fontSize = style.bodySize))
+            // The pill is ~24dp tall; the 48dp box around it is what is tappable, and the space it
+            // already provides is why the header no longer needs a bottom padding of its own.
+            Box(
+              modifier = GlanceModifier
+                .cornerRadius(style.chipCorner)
+                .background(style.accentColor)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+              Text("+", style = TextStyle(color = ColorProvider(style.onAccent), fontWeight = FontWeight.Bold, fontSize = style.bodySize))
+            }
           }
         }
         if (tasks.isEmpty()) {
@@ -81,10 +94,13 @@ class TasksStandardListWidget : GlanceAppWidget() {
         } else {
           LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
             items(tasks.take(15), itemId = { it.id.hashCode().toLong() }) { task ->
+              val completed = task.status == TaskStatus.COMPLETED
               val pColor = when (task.priority) {
-                TaskPriority.HIGH -> Color(0xFFEF4444)
-                TaskPriority.MEDIUM -> Color(0xFFF59E0B)
-                TaskPriority.LOW -> Color(0xFF3B82F6)
+                // Theme-aware priority ramps shared with the app: the old literals put "medium"
+                // (#F59E0B) at about 2.1:1 on the light card.
+                TaskPriority.HIGH -> style.priorityHigh
+                TaskPriority.MEDIUM -> style.priorityMedium
+                TaskPriority.LOW -> style.priorityLow
                 TaskPriority.NONE -> style.mutedTextColor
               }
               Row(
@@ -93,16 +109,29 @@ class TasksStandardListWidget : GlanceAppWidget() {
                   .padding(vertical = style.rowPadding / 2)
                   .cornerRadius(style.chipCorner)
                   .background(style.cardColor)
-                  .padding(horizontal = 10.dp, vertical = style.rowPadding),
+                  // Half the old vertical padding: the 48dp toggle below sets the row height now,
+                  // so the extra 8dp only pushed the next task off the widget.
+                  .padding(horizontal = 10.dp, vertical = style.rowPadding / 2),
                 verticalAlignment = Alignment.CenterVertically
               ) {
-                Text(
-                  text = if (task.status == TaskStatus.COMPLETED) "☑" else "☐",
-                  style = TextStyle(color = ColorProvider(pColor), fontSize = style.titleSize),
-                  modifier = GlanceModifier.clickable(
-                    actionRunCallback<ToggleTaskCompleteAction>(actionParametersOf(TaskIdParamKey to task.id))
+                // The glyph used to be the entire tap target — about 18dp square and labelled
+                // "☐" — so completing a task meant hitting a checkbox-sized dot.
+                Box(
+                  modifier = GlanceModifier
+                    .size(style.minTouchTarget)
+                    .semantics {
+                      contentDescription = if (completed) "Reopen ${task.title}" else "Complete ${task.title}"
+                    }
+                    .clickable(
+                      actionRunCallback<ToggleTaskCompleteAction>(actionParametersOf(TaskIdParamKey to task.id))
+                    ),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Text(
+                    text = if (completed) "☑" else "☐",
+                    style = TextStyle(color = ColorProvider(pColor), fontSize = style.titleSize)
                   )
-                )
+                }
                 Spacer(GlanceModifier.width(8.dp))
                 Column(modifier = GlanceModifier.defaultWeight().clickable(deepLinkAppAction(context, "TASKS"))) {
                   Text(
@@ -152,21 +181,29 @@ class TasksCompactMinimalWidget : GlanceAppWidget() {
         Spacer(GlanceModifier.height(4.dp))
         tasks.forEach { task ->
           Row(
-            modifier = GlanceModifier.fillMaxWidth().padding(vertical = 2.dp),
+            // The whole row completes the task. The target used to be the "•" alone — about 10dp
+            // square, which cannot be hit — and the 48dp row replaces the old 2dp row padding.
+            modifier = GlanceModifier
+              .fillMaxWidth()
+              .height(style.minTouchTarget)
+              .semantics { contentDescription = "Complete ${task.title}" }
+              .clickable(
+                actionRunCallback<ToggleTaskCompleteAction>(actionParametersOf(TaskIdParamKey to task.id))
+              ),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Text(
               text = "• ",
-              style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.bodySize),
-              modifier = GlanceModifier.clickable(
-                actionRunCallback<ToggleTaskCompleteAction>(actionParametersOf(TaskIdParamKey to task.id))
-              )
+              style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.bodySize)
             )
             Text(
               text = task.title,
               style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize),
               maxLines = 1,
-              modifier = GlanceModifier.clickable(deepLinkAppAction(context, "TASKS"))
+              // Weighted so the title is measured against the leftover width instead of growing
+              // past the row: Glance's Text exposes `maxLines` but no `overflow`, so this is what
+              // stops a long title pushing the bullet off-screen.
+              modifier = GlanceModifier.defaultWeight().clickable(deepLinkAppAction(context, "TASKS"))
             )
           }
         }
@@ -258,7 +295,7 @@ class TasksCompletionStatsWidget : GlanceAppWidget() {
         Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           Text("$pct%", style = TextStyle(color = ColorProvider(style.accentColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
           Spacer(GlanceModifier.width(10.dp))
-          Column {
+          Column(modifier = GlanceModifier.defaultWeight()) {
             Text("$todayDone done today", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize))
             Text("$thirtyDayDone in last 30 days", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize))
           }

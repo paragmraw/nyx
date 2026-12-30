@@ -78,6 +78,9 @@ internal fun Context.isSystemDark(): Boolean =
   (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
     android.content.res.Configuration.UI_MODE_NIGHT_YES
 
+/** The one touch-target size every widget control uses: Material's 48dp minimum. */
+internal val MinWidgetTouchTarget: Dp = 48.dp
+
 internal data class ResolvedWidgetStyle(
   val bgColor: Color,
   val cardColor: Color,
@@ -96,7 +99,33 @@ internal data class ResolvedWidgetStyle(
   /** Radius for badges and pill-shaped controls. */
   val chipCorner: Dp,
   /** Radius for heatmap cells and chart bar caps. */
-  val cellCorner: Dp
+  val cellCorner: Dp,
+  /** Which theme the tokens below were resolved for, so a caller can pick a matching backdrop. */
+  val isDark: Boolean,
+  /**
+   * Priority accents, using the same light/dark pairs as `NyxSemanticColors` so a dot in a widget
+   * matches the same dot in the app. The widgets hard-coded #EF4444 / #F59E0B / #3B82F6, and
+   * "medium" — #F59E0B on the white card — sat at about 2.1:1.
+   */
+  val priorityHigh: Color,
+  val priorityMedium: Color,
+  val priorityLow: Color,
+  /**
+   * "Done" green, taken from the design system's `tertiary` role, which stays in the green family
+   * across every accent palette. The hard-coded #10B981 that painted a completed habit sat at
+   * about 2.3:1 on a white card and belonged to no palette.
+   */
+  val doneColor: Color,
+  /** Near-black / near-white pair for content drawn straight onto [bgColor]. */
+  val onSurface: Color,
+  val onSurfaceVariant: Color,
+  /** Hairline that separates a fill from the surface behind it, on either theme. */
+  val hairlineColor: Color,
+  /**
+   * Minimum edge of any tappable control. One number for every widget, so a glyph-sized target
+   * (the "•" that used to be the only way to complete a task) cannot creep back in.
+   */
+  val minTouchTarget: Dp = MinWidgetTouchTarget
 )
 
 /**
@@ -109,6 +138,30 @@ internal data class ResolvedWidgetStyle(
  */
 internal fun contentColorOn(background: Color): Color =
   if (background.luminance() > 0.179f) Color(0xFF15171B) else Color(0xFFF5F5F3)
+
+/**
+ * Approximate rendered width of [chars] characters at this style's caption size, in dp.
+ *
+ * Glance cannot measure the view it is about to emit: there is no `widthIn`/`heightIn` modifier
+ * and `LocalSize` is not supplied to the app-widget surface, so "does this label still fit in its
+ * column" has to be calculated from the declared widget width, the caption size and the
+ * launcher's font scale rather than measured. 0.6em is the average advance width of the app's
+ * typeface for mixed-case text.
+ */
+internal fun ResolvedWidgetStyle.captionWidthDp(chars: Int, fontScale: Float): Float =
+  captionSize.value * fontScale * chars * 0.6f
+
+/**
+ * True while [chars] of caption text still fit in one of [columns] columns of a [widgetWidthDp]
+ * wide widget. Used by the chart widgets to drop per-column labels instead of letting them clip.
+ */
+internal fun ResolvedWidgetStyle.captionFits(
+  chars: Int,
+  fontScale: Float,
+  widgetWidthDp: Float = 250f,
+  columns: Int = 7,
+  gutterDp: Float = 24f
+): Boolean = captionWidthDp(chars, fontScale) <= (widgetWidthDp - gutterDp) / columns
 
 internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = false): ResolvedWidgetStyle {
   val accent = runCatching { Color(android.graphics.Color.parseColor(config.accentColorHex)) }
@@ -164,7 +217,20 @@ internal fun resolveWidgetStyle(config: WidgetConfig, systemDark: Boolean = fals
     // outer shell responded — the widget looked less consistent the further the slider moved.
     rowCorner = concentricRadius(radius, 8.dp),
     chipCorner = concentricRadius(radius, 6.dp),
-    cellCorner = concentricRadius(radius, 10.dp)
+    cellCorner = concentricRadius(radius, 10.dp),
+    isDark = isDark,
+    priorityHigh = if (isDark) Color(0xFFF87171) else Color(0xFFB91C1C),
+    priorityMedium = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309),
+    priorityLow = if (isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8),
+    // The tertiary role. It stays green in every accent ramp, so "done" keeps its meaning no
+    // matter which accent the user picks.
+    doneColor = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
+    // The very pair the widget already paints with, aliased so the tokens and the rendered text
+    // cannot drift apart. CUSTOM_ACCENT derives its text from the accent's own luminance.
+    onSurface = text,
+    onSurfaceVariant = muted,
+    // Matches `NyxSemanticColors.cardBorder`: a visible boundary on white and on true black.
+    hairlineColor = if (isDark) Color(0x24FFFFFF) else Color(0xFFE1DED4)
   )
 }
 

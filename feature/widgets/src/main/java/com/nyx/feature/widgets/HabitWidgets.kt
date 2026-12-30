@@ -1,7 +1,6 @@
 package com.nyx.feature.widgets
 
 import android.content.Context
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -22,7 +21,9 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
-import androidx.glance.layout.width
+import androidx.glance.layout.size
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -60,35 +61,55 @@ class HabitsTodayWidget : GlanceAppWidget() {
           modifier = GlanceModifier.clickable(deepLinkAppAction(context, "HABITS"))
         )
         Spacer(GlanceModifier.height(6.dp))
+        if (habits.isEmpty()) {
+          // A day with nothing scheduled used to render the heading and then a blank card.
+          Text(
+            text = "No habits scheduled today",
+            style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.bodySize)
+          )
+        }
         habits.forEach { habit ->
           val done = logs[habit.id]?.isCompleted == true
           Row(
             modifier = GlanceModifier
               .fillMaxWidth()
-              .padding(vertical = 3.dp)
+              .padding(vertical = 2.dp)
               .cornerRadius(style.rowCorner)
               .background(style.cardColor)
-              .padding(horizontal = 8.dp, vertical = 6.dp),
+              // Trimmed from 6dp: the 48dp check-in target below sets the row height now, and the
+              // padding on top of it only cost the widget a habit's worth of space.
+              .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Text(habit.name, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.bodySize), modifier = GlanceModifier.defaultWeight(), maxLines = 1)
             Box(
               modifier = GlanceModifier
-                .cornerRadius(style.rowCorner)
-                .background(if (done) Color(0xFF10B981) else style.accentColor)
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-                .clickable(actionRunCallback<CheckInHabitAction>(actionParametersOf(HabitIdParamKey to habit.id)))
+                .size(style.minTouchTarget)
+                .semantics { contentDescription = "Check in ${habit.name}" }
+                .clickable(actionRunCallback<CheckInHabitAction>(actionParametersOf(HabitIdParamKey to habit.id))),
+              contentAlignment = Alignment.Center
             ) {
-              Text(
-                text = if (done) "✓" else if (habit.goalType == HabitGoalType.NUMERIC) "+1" else "Go",
-                // Derived from the fill instead of a hard-coded white: a pale custom accent, or
-                // the bright "done" green, left this label at ~2.6:1.
-                style = TextStyle(
-                  color = ColorProvider(if (done) contentColorOn(Color(0xFF10B981)) else style.onAccent),
-                  fontSize = style.captionSize,
-                  fontWeight = FontWeight.Bold
+              // The pill is ~22dp tall and its label ("Go" / "+1" / "✓") names nothing, so the
+              // 48dp box is the target and the description above is the label.
+              Box(
+                modifier = GlanceModifier
+                  .cornerRadius(style.rowCorner)
+                  // The design system's "done" role, not a hard-coded #10B981: emerald on a white
+                  // card sat at about 2.3:1 and belonged to no accent palette.
+                  .background(if (done) style.doneColor else style.accentColor)
+                  .padding(horizontal = 8.dp, vertical = 3.dp)
+              ) {
+                Text(
+                  text = if (done) "✓" else if (habit.goalType == HabitGoalType.NUMERIC) "+1" else "Go",
+                  // Derived from the fill instead of a hard-coded white: a pale custom accent, or
+                  // the bright "done" green, left this label at ~2.6:1.
+                  style = TextStyle(
+                    color = ColorProvider(if (done) contentColorOn(style.doneColor) else style.onAccent),
+                    fontSize = style.captionSize,
+                    fontWeight = FontWeight.Bold
+                  )
                 )
-              )
+              }
             }
           }
         }
@@ -122,17 +143,34 @@ class HabitsWeeklyWidget : GlanceAppWidget() {
       ) {
         Text("Weekly Habits", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
         Spacer(GlanceModifier.height(6.dp))
+        if (habits.isEmpty()) {
+          // Same as the Today widget: a bare heading was all an unscheduled day produced.
+          Text(
+            text = "No habits scheduled today",
+            style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.bodySize)
+          )
+        }
         habits.forEach { habit ->
           Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(habit.name, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.captionSize), modifier = GlanceModifier.width(90.dp), maxLines = 1)
-            (0..6).forEach { off ->
-              val d = today - (6 - off)
-              val completed = logs.any { it.habitId == habit.id && it.epochDay == d && it.isCompleted }
-              Box(modifier = GlanceModifier.defaultWeight(), contentAlignment = Alignment.Center) {
-                Text(
-                  text = if (completed) "●" else "○",
-                  style = TextStyle(color = ColorProvider(if (completed) Color(0xFF10B981) else style.mutedTextColor), fontSize = style.bodySize)
-                )
+            // The name was a fixed 90dp column. In a 250dp widget that left about 19dp per day at
+            // Large scale, so the dots clipped and the name fitted about five characters. Two
+            // weighted halves — the name, then the seven dots — scale with the widget instead.
+            Text(
+              habit.name,
+              style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.captionSize),
+              modifier = GlanceModifier.defaultWeight().padding(end = 4.dp),
+              maxLines = 1
+            )
+            Row(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
+              (0..6).forEach { off ->
+                val d = today - (6 - off)
+                val completed = logs.any { it.habitId == habit.id && it.epochDay == d && it.isCompleted }
+                Box(modifier = GlanceModifier.defaultWeight(), contentAlignment = Alignment.Center) {
+                  Text(
+                    text = if (completed) "●" else "○",
+                    style = TextStyle(color = ColorProvider(if (completed) style.doneColor else style.mutedTextColor), fontSize = style.bodySize)
+                  )
+                }
               }
             }
           }
@@ -169,19 +207,54 @@ class HabitsMonthlyHeatmapWidget : GlanceAppWidget() {
         Text("Habit Heatmap (28d)", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
         Spacer(GlanceModifier.height(6.dp))
         (0..27).chunked(7).forEach { week ->
-          Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 2.dp)) {
+          // 1dp instead of 2dp: the cells grew from 16dp to 20dp so the tick below fits, and the
+          // tighter row keeps all four weeks inside the declared 140dp widget height.
+          Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 1.dp)) {
             week.forEach { idx ->
               val d = today - (27 - idx)
               val done = logs.count { it.epochDay == d && it.isCompleted }
-              val alpha = if (done == 0) 0.14f else (0.3f + (done.toFloat() / total) * 0.7f).coerceIn(0.3f, 1f)
+              // Three discrete levels instead of one continuous ramp. Alpha carried the entire
+              // value, and the 0.14 "empty" cell was invisible on both backgrounds. An empty day
+              // now floors at 0.25 alpha behind a hairline ring and a full day is opaque with a
+              // tick, so the level survives a greyscale or low-vision reading.
+              val level = when {
+                done == 0 -> 0
+                done >= total -> 2
+                else -> 1
+              }
+              val fill = when (level) {
+                0 -> style.doneColor.copy(alpha = 0.25f)
+                1 -> style.doneColor.copy(alpha = 0.6f)
+                else -> style.doneColor
+              }
+              // Glance has no border modifier, so the hairline is a 1dp ring: an outer box in the
+              // ring colour with the fill inset by the ring width. A full cell uses its own
+              // colour for the ring, so the solid block reads as one shape.
               Box(
                 modifier = GlanceModifier
                   .defaultWeight()
-                  .height(16.dp)
+                  .height(20.dp)
                   .padding(2.dp)
                   .cornerRadius(style.cellCorner)
-                  .background(Color(0xFF10B981).copy(alpha = alpha))
-              ) {}
+                  .background(if (level == 2) style.doneColor else style.hairlineColor)
+                  .padding(1.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Box(
+                  modifier = GlanceModifier
+                    .fillMaxSize()
+                    .cornerRadius(style.cellCorner)
+                    .background(fill),
+                  contentAlignment = Alignment.Center
+                ) {
+                  if (level == 2) {
+                    Text(
+                      text = "✓",
+                      style = TextStyle(color = ColorProvider(contentColorOn(style.doneColor)), fontSize = style.captionSize)
+                    )
+                  }
+                }
+              }
             }
           }
         }

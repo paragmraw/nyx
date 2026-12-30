@@ -22,17 +22,21 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.nyx.core.domain.engine.DayMath
 import com.nyx.core.domain.engine.FilterEvaluator
+import com.nyx.core.domain.engine.HabitScheduling
 import com.nyx.core.domain.model.CountdownDisplayUnit
 import com.nyx.core.domain.model.CountdownMode
 import com.nyx.core.domain.model.WidgetType
 import kotlinx.coroutines.flow.firstOrNull
 import kotlin.math.abs
+import kotlin.math.round
 
 // 13. Focus — Live Pomodoro Timer Widget
 class FocusLivePomodoroWidget : GlanceAppWidget() {
@@ -42,6 +46,10 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
     // Reads the live session published by FocusTimerController. This used to be a literal
     // "25:00", so the widget advertised a timer it never actually displayed.
     val snapshot = widgetEntryPoint(context).focusWidgetSnapshotStore().snapshot.value
+    // A Chronometer has no readable text of its own for a screen reader to summarise, so the
+    // widget supplies the label that is announced in place of the ticking digits.
+    val timerLabel = "Pomodoro timer, ${snapshot.statusLabel.lowercase()}, " +
+      "%d:%02d remaining".format(snapshot.remainingSeconds / 60, snapshot.remainingSeconds % 60)
 
     provideContent {
       Column(
@@ -49,7 +57,10 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
           .fillMaxSize()
           .cornerRadius(style.cornerRadius)
           .background(style.bgColor)
-          .padding(12.dp),
+          // Vertical padding trimmed from 12dp: caption + chronometer + caption + a 48dp pill
+          // needs ~106dp, and the widget's declared height is 110dp. Raising minHeight instead
+          // would round up to a third launcher row while targetCellHeight is 2.
+          .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically
       ) {
@@ -57,14 +68,15 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
           text = "POMODORO · ${snapshot.statusLabel}",
           style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
         )
-        Spacer(GlanceModifier.height(4.dp))
+        Spacer(GlanceModifier.height(2.dp))
         // Ticks inside the launcher from a base timestamp, so the remaining time is correct at
         // every instant instead of only at the moment the service last pushed a snapshot.
         GlanceLiveTimer(
           remainingSeconds = snapshot.remainingSeconds,
           running = snapshot.isRunning && !snapshot.isPaused,
           color = style.accentColor,
-          textSizeSp = style.titleSize.value
+          textSizeSp = style.titleSize.value,
+          contentDescription = timerLabel
         )
         if (snapshot.linkedTaskTitle.isNotBlank()) {
           Spacer(GlanceModifier.height(2.dp))
@@ -74,17 +86,25 @@ class FocusLivePomodoroWidget : GlanceAppWidget() {
             maxLines = 1
           )
         }
-        Spacer(GlanceModifier.height(8.dp))
+        Spacer(GlanceModifier.height(4.dp))
         Row {
           Box(
             modifier = GlanceModifier
+              // The pill was ~25dp tall and its "Start / Control" label was about 130dp wide at
+              // Large scale — wider than the widget's 110dp minimum resize width. It is now a
+              // 48dp target labelled with the verb alone, and the description says what it does.
+              .height(style.minTouchTarget)
               .cornerRadius(style.chipCorner)
               .background(style.accentColor)
-              .padding(horizontal = 12.dp, vertical = 6.dp)
-              .clickable(deepLinkAppAction(context, "FOCUS", "START_FOCUS"))
+              .padding(horizontal = 16.dp)
+              .semantics {
+                contentDescription = if (snapshot.isRunning) "Open the running focus session" else "Start a focus session"
+              }
+              .clickable(deepLinkAppAction(context, "FOCUS", "START_FOCUS")),
+            contentAlignment = Alignment.Center
           ) {
             Text(
-              text = if (snapshot.isRunning) "Open" else "Start / Control",
+              text = if (snapshot.isRunning) "Open" else "Start",
               style = TextStyle(color = ColorProvider(style.onAccent), fontSize = style.captionSize, fontWeight = FontWeight.Bold)
             )
           }
@@ -144,12 +164,22 @@ class FocusWeeklyDistributionWidget : GlanceAppWidget() {
     val weekStartDay = DayMath.epochDay(now) - 6
     val weekStart = DayMath.startOfEpochDay(weekStartDay)
     val sessions = ep.focusDao().observeSessionsInRange(weekStart, now).firstOrNull().orEmpty()
+    // Day initials so each bar can be read without guessing, and so a bar can be announced as
+    // "T: 40 minutes" rather than as a number with no context. 0 = Monday, the same week the
+    // habit widgets use.
+    val dayInitials = listOf("M", "T", "W", "T", "F", "S", "S")
     val buckets = (0..6).map { off ->
-      val dStart = DayMath.startOfEpochDay(weekStartDay + off)
-      val dEnd = DayMath.endOfEpochDay(weekStartDay + off)
-      sessions.filter { it.startMillis in dStart..dEnd }.sumOf { it.actualDurationSeconds + it.overtimeSeconds } / 60
+      val day = weekStartDay + off
+      val dStart = DayMath.startOfEpochDay(day)
+      val dEnd = DayMath.endOfEpochDay(day)
+      val mins = sessions.filter { it.startMillis in dStart..dEnd }.sumOf { it.actualDurationSeconds + it.overtimeSeconds } / 60
+      dayInitials[HabitScheduling.mondayBasedDayOfWeek(day)] to mins
     }
-    val maxMin = (buckets.maxOrNull() ?: 30).coerceAtLeast(30)
+    val maxMin = (buckets.maxOfOrNull { it.second } ?: 30).coerceAtLeast(30)
+    // "120m" in one of seven 33dp columns wraps at Large scale. Glance cannot measure the view it
+    // is emitting (there is no widthIn, and LocalSize is not supplied to app widgets), so the fit
+    // is calculated from the caption size and the launcher's font scale.
+    val valueLabelsFit = style.captionFits(chars = 4, fontScale = context.resources.configuration.fontScale)
 
     provideContent {
       Column(
@@ -160,14 +190,30 @@ class FocusWeeklyDistributionWidget : GlanceAppWidget() {
           .padding(12.dp)
           .clickable(deepLinkAppAction(context, "FOCUS"))
       ) {
-        Text("Weekly Focus (${buckets.sum()}m)", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
+        Text("Weekly Focus (${buckets.sumOf { it.second }}m)", style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.titleSize, fontWeight = FontWeight.Bold))
         Spacer(GlanceModifier.height(8.dp))
         Row(modifier = GlanceModifier.fillMaxSize(), verticalAlignment = Alignment.Bottom) {
-          buckets.forEach { mins ->
-            val barH = ((mins.toFloat() / maxMin) * 52f).toInt().coerceIn(6, 52)
-            Column(modifier = GlanceModifier.defaultWeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-              Box(modifier = GlanceModifier.width(14.dp).height(barH.dp).cornerRadius(style.cellCorner).background(style.accentColor)) {}
-              Text("${mins}m", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize))
+          buckets.forEach { (dayInitial, mins) ->
+            // A 0-minute day used to draw a visible 6dp bar, which was indistinguishable from a
+            // day with a couple of minutes. It now draws a 2dp track that reads as "nothing".
+            val barH = if (mins <= 0) 2 else ((mins.toFloat() / maxMin) * 52f).toInt().coerceIn(6, 52)
+            Column(
+              modifier = GlanceModifier.defaultWeight().semantics {
+                contentDescription = "$dayInitial: $mins minutes focused"
+              },
+              horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+              Box(
+                modifier = GlanceModifier
+                  .width(14.dp)
+                  .height(barH.dp)
+                  .cornerRadius(style.cellCorner)
+                  .background(if (mins <= 0) style.hairlineColor else style.accentColor)
+              ) {}
+              Text(dayInitial, style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize))
+              if (valueLabelsFit) {
+                Text("${mins}m", style = TextStyle(color = ColorProvider(style.mutedTextColor), fontSize = style.captionSize), maxLines = 1)
+              }
             }
           }
         }
@@ -211,11 +257,12 @@ class CountdownWidget : GlanceAppWidget() {
             val days = if (cd.mode == CountdownMode.COUNT_UP) abs(diff) else diff
             // The tap action cycles displayUnit but the value was hardcoded to days, so tapping
             // appeared to do nothing.
+            // Integer division showed "0mo" for a 29-day countdown and "0w" for 6 days.
             val amount = when (cd.displayUnit) {
               CountdownDisplayUnit.DAYS -> days
-              CountdownDisplayUnit.WEEKS -> days / 7
-              CountdownDisplayUnit.MONTHS -> days / 30
-              CountdownDisplayUnit.YEARS -> days / 365
+              CountdownDisplayUnit.WEEKS -> roundedCountdownUnit(days, 7)
+              CountdownDisplayUnit.MONTHS -> roundedCountdownUnit(days, 30)
+              CountdownDisplayUnit.YEARS -> roundedCountdownUnit(days, 365)
             }
             val suffix = when (cd.displayUnit) {
               CountdownDisplayUnit.DAYS -> "d"
@@ -252,13 +299,15 @@ class QuickActionsBarWidget : GlanceAppWidget() {
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val config = loadWidgetConfig(context, id, WidgetType.QUICK_ACTIONS_BAR)
     val style = resolveWidgetStyle(config, context.isSystemDark())
+    // Six buttons in a 250dp bar gave each about 35dp: below the 48dp target and narrow enough
+    // that "Habits" clipped. Four keeps every target at 55dp at the widget's declared minimum
+    // width. The module ships no icon drawables, so each button keeps a short label and carries
+    // its meaning in a semantics description instead.
     val buttons = listOf(
-      Triple("+Task", "TASKS", "QUICK_ADD"),
-      Triple("Voice", "TASKS", "VOICE_ADD"),
-      Triple("Focus", "FOCUS", "START_FOCUS"),
-      Triple("Habits", "HABITS", null),
-      Triple("Days", "COUNTDOWN", null),
-      Triple("AI", "ASSISTANT", null)
+      QuickActionBarItem("Task", "Add a task", "TASKS", "QUICK_ADD"),
+      QuickActionBarItem("Voice", "Add a task by voice", "TASKS", "VOICE_ADD"),
+      QuickActionBarItem("Focus", "Start a focus session", "FOCUS", "START_FOCUS"),
+      QuickActionBarItem("Habits", "Open today's habits", "HABITS", null)
     )
 
     provideContent {
@@ -270,7 +319,7 @@ class QuickActionsBarWidget : GlanceAppWidget() {
           .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        buttons.forEach { (label, route, action) ->
+        buttons.forEach { item ->
           Box(
             modifier = GlanceModifier
               .defaultWeight()
@@ -278,10 +327,11 @@ class QuickActionsBarWidget : GlanceAppWidget() {
               .padding(horizontal = 2.dp)
               .cornerRadius(style.chipCorner)
               .background(style.cardColor)
-              .clickable(deepLinkAppAction(context, route, action)),
+              .semantics { contentDescription = item.description }
+              .clickable(deepLinkAppAction(context, item.route, item.action)),
             contentAlignment = Alignment.Center
           ) {
-            Text(label, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold), maxLines = 1)
+            Text(item.label, style = TextStyle(color = ColorProvider(style.textColor), fontSize = style.captionSize, fontWeight = FontWeight.Bold), maxLines = 1)
           }
         }
       }
@@ -291,4 +341,23 @@ class QuickActionsBarWidget : GlanceAppWidget() {
 
 class QuickActionsBarWidgetReceiver : NyxGlanceAppWidgetReceiver() {
   override val glanceAppWidget: GlanceAppWidget = QuickActionsBarWidget()
+}
+
+/** One button in the quick-actions bar: what it says, what it means, and where it goes. */
+private data class QuickActionBarItem(
+  val label: String,
+  val description: String,
+  val route: String,
+  val action: String?
+)
+
+/**
+ * Converts a day count to a coarser display unit.
+ *
+ * The plain integer division reported "0mo" for a 29-day countdown and "0w" for six days, so the
+ * value is rounded to the nearest unit and never collapses to zero while days remain.
+ */
+private fun roundedCountdownUnit(days: Long, daysPerUnit: Int): Long {
+  val units = round(days / daysPerUnit.toFloat()).toLong()
+  return if (days > 0L) units.coerceAtLeast(1L) else units
 }

@@ -34,16 +34,26 @@ internal fun GlanceLiveTimer(
   remainingSeconds: Int,
   running: Boolean,
   color: Color,
-  textSizeSp: Float
+  textSizeSp: Float,
+  /** Announced by a screen reader in place of the ticking digits, which it cannot summarise. */
+  contentDescription: String
 ) {
   val context = LocalContext.current
-  val views = remember(remainingSeconds, running, color, textSizeSp) {
+  // Only the countdown inputs may move `base`. Keying the RemoteViews on colour or size re-derived
+  // the base from "now" whenever the user changed either, which briefly reset the visible time.
+  val base = remember(remainingSeconds, running) {
+    SystemClock.elapsedRealtime() + remainingSeconds * 1000L
+  }
+  // The style keys stay on the views so a colour or size change is still applied — it just no
+  // longer recomputes the base it is applied to.
+  val views = remember(base, running, color, textSizeSp, contentDescription) {
     RemoteViews(context.packageName, R.layout.widget_chronometer).apply {
-      val base = SystemClock.elapsedRealtime() + remainingSeconds * 1000L
       setChronometer(R.id.widget_chronometer, base, "%s", running)
       setChronometerCountDown(R.id.widget_chronometer, true)
       setTextColor(R.id.widget_chronometer, color.toArgb())
       setTextViewTextSize(R.id.widget_chronometer, TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+      // A Chronometer carries no text of its own, so it was announced as an unlabelled view.
+      setContentDescription(R.id.widget_chronometer, contentDescription)
     }
   }
   AndroidRemoteViews(views)

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -76,10 +75,13 @@ fun WidgetsFeatureRoute(
   val context = LocalContext.current
 
   LazyColumn(
+    // fillMaxSize() first made the width tight, so the wrapContentWidth(Center) below received a
+    // fixed width and could do nothing: the 640dp cap never centred. Ordering the fill, the cap
+    // and the centring the other way round leaves the cap with something to centre against.
     modifier = modifier
-      .fillMaxSize()
-      .wrapContentWidth(Alignment.CenterHorizontally)
-      .widthIn(max = 640.dp),
+      .fillMaxWidth()
+      .widthIn(max = 640.dp)
+      .wrapContentWidth(Alignment.CenterHorizontally),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
@@ -165,7 +167,9 @@ fun WidgetsFeatureRoute(
               }
               Icon(
                 Icons.Outlined.Tune,
-                contentDescription = "Customise",
+                // This card pins the widget to the home screen; it does not open any settings, so
+                // announcing "Customise" sent people looking for a screen that does not exist.
+                contentDescription = "Add to home screen",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
               )
             }
