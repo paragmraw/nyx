@@ -88,8 +88,9 @@ class AppUpdateRepository @Inject constructor(
   }
 
   /**
-   * Launch-time check, throttled by remote config. Both the toggle and the interval are served
-   * from `/v1/app/config`, so the cadence can be changed by pushing to main with no new APK.
+   * Throttled check, run on cold start and again whenever the app returns to the foreground.
+   * Both the toggle and the interval come from `/v1/app/config`, so the cadence can be changed
+   * by pushing to main with no new APK. A resume within the interval is a no-op.
    */
   suspend fun maybeCheckOnLaunch() {
     val config = remoteConfig.config.value

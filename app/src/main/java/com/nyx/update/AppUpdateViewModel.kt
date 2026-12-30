@@ -39,6 +39,14 @@ class AppUpdateViewModel @Inject constructor(
     viewModelScope.launch { repository.checkForUpdates() }
   }
 
+  /**
+   * Re-runs the throttled check when the app comes back to the foreground. A daily-driver app can
+   * stay warm for days, so a cold-start-only check would never fire again.
+   */
+  fun checkIfStale() {
+    viewModelScope.launch { repository.maybeCheckOnLaunch() }
+  }
+
   fun downloadAndInstall() {
     viewModelScope.launch { repository.downloadAndInstall() }
   }

@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -226,6 +227,14 @@ fun NyxAppShell(
       }
     }
     if (deepLinkAction != null) onDeepLinkActionConsumed()
+  }
+
+  // The launch check only fires on a cold start, and a daily-driver app can stay warm for days.
+  // Re-running the same throttled check on resume is what lets an available build surface
+  // without the process ever restarting. Inside the interval it is a no-op.
+  LifecycleResumeEffect(Unit) {
+    appUpdateViewModel.checkIfStale()
+    onPauseOrDispose { }
   }
 
   NyxAmbientBackground(modifier = Modifier.fillMaxSize()) {
