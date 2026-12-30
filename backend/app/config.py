@@ -53,6 +53,15 @@ class Settings(BaseSettings):
     apk_download_url: str = (
         "https://github.com/paragmraw/nyx/releases/latest/download/nyx-release.apk"
     )
+    # Rolling update channel. .github/workflows/android-rolling-release.yml publishes a prerelease
+    # tagged rolling-main on every push to main; version.json sits next to the APK and is what the
+    # phone reads to decide whether an update exists. A blank manifest URL disables the fetch and
+    # /v1/app/latest then serves the plain download link with versionCode 0 ("unknown").
+    app_update_channel: str = "main"
+    app_release_manifest_url: str = (
+        "https://github.com/paragmraw/nyx/releases/download/rolling-main/version.json"
+    )
+    app_release_cache_seconds: int = Field(default=300, ge=30, le=86_400)
     webauthn_challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
     pairing_ttl_seconds: int = Field(default=150, ge=60, le=300)
     max_users: int = Field(default=3, ge=0, le=100)
@@ -94,6 +103,8 @@ class Settings(BaseSettings):
         "webauthn_allowed_origins",
         "assetlinks_package_name",
         "apk_download_url",
+        "app_update_channel",
+        "app_release_manifest_url",
         "ollama_base_url",
         "ollama_model",
         "google_oauth_client_id",
@@ -120,6 +131,16 @@ class Settings(BaseSettings):
         parsed = urlparse(value)
         if parsed.scheme != "https" or not parsed.netloc:
             raise ValueError("APK_DOWNLOAD_URL must be an https:// URL")
+        return value
+
+    @field_validator("app_release_manifest_url")
+    @classmethod
+    def validate_app_release_manifest_url(cls, value: str) -> str:
+        if not value:
+            return ""
+        parsed = urlparse(value)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("APP_RELEASE_MANIFEST_URL must be an https:// URL")
         return value
 
     @field_validator("assetlinks_sha256_fingerprints", mode="before")

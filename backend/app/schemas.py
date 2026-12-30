@@ -650,3 +650,31 @@ class CalendarEventsResponse(ApiModel):
     duplicates_cancelled: int
     duplicate_groups: list[dict[str, Any]]
     conflicts: list[dict[str, Any]]
+
+
+class AppReleaseManifest(ApiModel):
+    """The version.json asset published next to the APK by the rolling release workflow.
+
+    Missing fields are tolerated: an older manifest that predates a field must still parse, and
+    `version_code: 0` is the sentinel the client reads as "no update information".
+    """
+
+    version_code: int = Field(default=0, ge=0)
+    version_name: str = ""
+    download_url: str = ""
+    sha256: str | None = None
+    size_bytes: int | None = Field(default=None, ge=0)
+    commit: str | None = None
+    built_at: str | None = None
+
+
+class AppReleaseResponse(AppReleaseManifest):
+    channel: str = "main"
+
+
+class AppConfigResponse(ApiModel):
+    """Remote app configuration. Edit app_config.json and push to main to ship a change."""
+
+    config_version: int = Field(default=0, ge=0)
+    flags: dict[str, bool] = Field(default_factory=dict)
+    values: dict[str, Any] = Field(default_factory=dict)

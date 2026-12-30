@@ -2,6 +2,10 @@ package com.nyx.core.network.di
 
 import com.nyx.core.network.api.CloudApi
 import com.nyx.core.network.api.KtorCloudApi
+import com.nyx.core.network.app.AppReleaseApi
+import com.nyx.core.network.app.AppReleaseDownloader
+import com.nyx.core.network.app.KtorAppReleaseApi
+import com.nyx.core.network.app.KtorAppReleaseDownloader
 import com.nyx.core.network.assistant.AssistantApi
 import com.nyx.core.network.assistant.KtorAssistantApi
 import com.nyx.core.network.auth.EncryptedSessionStore
@@ -55,6 +59,30 @@ object NetworkModule {
 
   @Provides
   @Singleton
+  @Named("download")
+  fun provideDownloadHttpClient(): HttpClient = HttpClient(OkHttp) {
+    engine {
+      config {
+        connectTimeout(30, TimeUnit.SECONDS)
+        readTimeout(60, TimeUnit.SECONDS)
+        // An APK is several megabytes over whatever network the phone happens to be on. The
+        // app-wide 30s request timeout would abort a perfectly healthy slow download.
+        callTimeout(0, TimeUnit.SECONDS)
+        retryOnConnectionFailure(true)
+      }
+    }
+    install(HttpTimeout) {
+      requestTimeoutMillis = DOWNLOAD_REQUEST_TIMEOUT_MILLIS
+      connectTimeoutMillis = 30_000
+      socketTimeoutMillis = 60_000
+    }
+    expectSuccess = false
+  }
+
+  private const val DOWNLOAD_REQUEST_TIMEOUT_MILLIS = 15 * 60 * 1000L
+
+  @Provides
+  @Singleton
   @Named("ics")
   fun provideIcsHttpClient(): HttpClient = HttpClient(OkHttp) {
     engine {
@@ -79,6 +107,9 @@ object NetworkModule {
 @InstallIn(SingletonComponent::class)
 abstract class NetworkBindingsModule {
   @Binds @Singleton abstract fun bindCloudApi(impl: KtorCloudApi): CloudApi
+  @Binds @Singleton abstract fun bindAppReleaseApi(impl: KtorAppReleaseApi): AppReleaseApi
+  @Binds @Singleton
+  abstract fun bindAppReleaseDownloader(impl: KtorAppReleaseDownloader): AppReleaseDownloader
   @Binds @Singleton abstract fun bindSessionStore(impl: EncryptedSessionStore): SessionStore
   @Binds @Singleton abstract fun bindAssistantApi(impl: KtorAssistantApi): AssistantApi
   @Binds @Singleton abstract fun bindCalendarSyncApi(impl: KtorCalendarSyncApi): CalendarSyncApi

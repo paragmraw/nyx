@@ -1,0 +1,9 @@
+{
+  "configVersion": 1,
+  "flags": {
+    "appUpdateCheckEnabled": true
+  },
+  "values": {
+    "updateCheckIntervalHours": 24
+  }
+}

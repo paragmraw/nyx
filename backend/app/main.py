@@ -25,8 +25,10 @@ from app.middleware import (
     body_limit_exception_handler,
 )
 from app.realtime import ConnectionHub, RealtimeRouter
-from app.routers import assistant, auth, calendars, download, sync, well_known, ws
+from app.remote_config import load_app_config
+from app.routers import app_release, assistant, auth, calendars, download, sync, well_known, ws
 from app.schemas import HealthResponse
+from app.services.app_release import AppReleaseCache, fetch_manifest
 from app.services.ollama_client import OllamaClient
 
 logger = logging.getLogger("nyx.health")
@@ -104,6 +106,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.hub = ConnectionHub()
     app.state.realtime = RealtimeRouter(settings, app.state.hub, app.state.database)
     app.state.pairing_attempts = {}
+    # In-app updater: the cached rollout manifest plus a swappable fetcher so tests never reach
+    # GitHub, and the committed remote config served at /v1/app/config.
+    app.state.app_release_cache = AppReleaseCache()
+    app.state.app_release_fetcher = fetch_manifest
+    app.state.app_config = load_app_config()
     app.state.ollama_client = OllamaClient(
         base_url=settings.ollama_base_url,
         default_model=settings.ollama_model,
@@ -120,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_exception_handler(exc_type, database_unavailable_exception_handler)
     app.include_router(well_known.router)
     app.include_router(download.router)
+    app.include_router(app_release.router)
     app.include_router(auth.router)
     app.include_router(sync.router)
     app.include_router(calendars.router)

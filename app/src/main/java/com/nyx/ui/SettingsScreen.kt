@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.domain.model.AccentPalette
@@ -80,9 +81,12 @@ import com.nyx.core.network.api.LinkedDeviceSummary
 import com.nyx.core.network.api.PairingCreateResponse
 import com.nyx.core.network.api.PairingLookupResponse
 import com.nyx.core.network.api.PasskeyCredentialSummary
+import com.nyx.core.network.app.AppReleaseInfo
 import com.nyx.core.network.auth.AuthState
 import com.nyx.core.platform.ExactAlarmPermission
+import com.nyx.core.platform.InstallUnknownAppsPermission
 import com.nyx.core.platform.NotificationPermission
+import com.nyx.update.AppUpdateState
 import com.nyx.core.sync.CloudSyncState
 import com.nyx.core.sync.CloudSyncStatus
 import java.text.DateFormat
@@ -126,6 +130,13 @@ fun SettingsScreen(
   linkedDevices: List<LinkedDeviceSummary> = emptyList(),
   isLoadingDevices: Boolean = false,
   deviceManagementError: String? = null,
+  appUpdateState: AppUpdateState = AppUpdateState.Idle,
+  pendingAppRelease: AppReleaseInfo? = null,
+  installedVersionName: String = "",
+  installedVersionCode: Int = 0,
+  remoteConfigVersion: Int = 0,
+  onCheckForAppUpdate: () -> Unit = {},
+  onDownloadAndInstallUpdate: () -> Unit = {},
   onSignInWithPasskey: () -> Unit = {},
   onRegisterWithPasskey: (String) -> Unit = {},
   onContinueWithPasskey: (String?) -> Unit = { username ->
@@ -788,6 +799,26 @@ fun SettingsScreen(
         }
       }
     }
+
+    // App Updates
+    item {
+      NyxSectionHeader(
+        title = "App Updates",
+        subtitle = "Push to main, update from inside Nyx"
+      )
+      Spacer(Modifier.height(10.dp))
+      NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        AppUpdateCard(
+          state = appUpdateState,
+          pendingRelease = pendingAppRelease,
+          installedVersionName = installedVersionName,
+          installedVersionCode = installedVersionCode,
+          remoteConfigVersion = remoteConfigVersion,
+          onCheckForUpdate = onCheckForAppUpdate,
+          onDownloadAndInstall = onDownloadAndInstallUpdate
+        )
+      }
+    }
   }
 
   if (showSignOutConfirm) {
@@ -859,6 +890,99 @@ fun SettingsScreen(
     )
   }
 
+}
+
+@Composable
+private fun AppUpdateCard(
+  state: AppUpdateState,
+  pendingRelease: AppReleaseInfo?,
+  installedVersionName: String,
+  installedVersionCode: Int,
+  remoteConfigVersion: Int,
+  onCheckForUpdate: () -> Unit,
+  onDownloadAndInstall: () -> Unit
+) {
+  val context = LocalContext.current
+  var installAllowed by remember {
+    mutableStateOf(InstallUnknownAppsPermission.isGranted(context))
+  }
+  // The grant is given on a system screen, so re-read it when the user comes back from it.
+  LifecycleResumeEffect(Unit) {
+    installAllowed = InstallUnknownAppsPermission.isGranted(context)
+    onPauseOrDispose { }
+  }
+
+  val busy = state is AppUpdateState.Checking ||
+    state is AppUpdateState.Downloading ||
+    state is AppUpdateState.Installing
+
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(8.dp)
+  ) {
+    VersionRow("Installed build", "$installedVersionName ($installedVersionCode)")
+    VersionRow("Remote config", "v$remoteConfigVersion")
+    Text(
+      text = appUpdateStatusLine(state),
+      style = MaterialTheme.typography.bodySmall,
+      color = if (state is AppUpdateState.Failed) {
+        MaterialTheme.colorScheme.error
+      } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+      },
+      modifier = Modifier.testTag("app_update_status")
+    )
+    Spacer(Modifier.height(4.dp))
+    when {
+      pendingRelease != null && !installAllowed -> Button(
+        onClick = {
+          runCatching {
+            context.startActivity(InstallUnknownAppsPermission.settingsIntent(context))
+          }
+        },
+        modifier = Modifier.testTag("app_update_allow_installs_button")
+      ) { Text("Allow installs for Nyx") }
+
+      pendingRelease != null -> Button(
+        onClick = onDownloadAndInstall,
+        enabled = !busy,
+        modifier = Modifier.testTag("app_update_install_button")
+      ) { Text("Download & install ${pendingRelease.versionName}") }
+
+      else -> OutlinedButton(
+        onClick = onCheckForUpdate,
+        enabled = !busy,
+        modifier = Modifier.testTag("app_update_check_button")
+      ) { Text(if (busy) "Checking…" else "Check for updates") }
+    }
+  }
+}
+
+@Composable
+private fun VersionRow(label: String, value: String) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Text(text = value, style = MaterialTheme.typography.bodyMedium)
+  }
+}
+
+private fun appUpdateStatusLine(state: AppUpdateState): String = when (state) {
+  AppUpdateState.Idle -> "Not checked yet."
+  AppUpdateState.Checking -> "Checking for updates…"
+  is AppUpdateState.UpToDate -> "You are on the latest build."
+  is AppUpdateState.Available -> "Version ${state.release.versionName} is available."
+  is AppUpdateState.Downloading ->
+    state.percent?.let { "Downloading… $it%" } ?: "Downloading…"
+  AppUpdateState.Installing -> "Waiting for the system installer…"
+  is AppUpdateState.Failed -> state.message
 }
 
 @Composable

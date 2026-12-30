@@ -73,3 +73,24 @@ object ExactAlarmPermission {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }
+
+/**
+ * REQUEST_INSTALL_PACKAGES is a special permission, not a runtime one: from Android 8 the user
+ * grants it per-app through a system screen, and there is no dialog to request it with.
+ *
+ * The in-app updater needs it before PackageInstaller will show its confirmation prompt.
+ */
+object InstallUnknownAppsPermission {
+
+  fun isRequired(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+  fun isGranted(context: Context): Boolean =
+    !isRequired() || context.packageManager.canRequestPackageInstalls()
+
+  /** Intent that opens the "Install unknown apps" screen scoped to Nyx. */
+  fun settingsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+      data = Uri.parse("package:${context.packageName}")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+}

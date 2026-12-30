@@ -63,6 +63,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -90,6 +91,7 @@ import com.nyx.navigation.PlanRoute
 import com.nyx.navigation.SearchRoute
 import com.nyx.navigation.SettingsRoute
 import com.nyx.navigation.WidgetsRoute
+import com.nyx.update.AppUpdateViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -421,6 +423,13 @@ fun NyxAppShell(
               )
             }
             composable<SettingsRoute> {
+              // Scoped to this destination: the update card is the only consumer, so the shell's
+              // own view model and every test that builds it stay untouched.
+              val appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
+              val appUpdateState by appUpdateViewModel.state.collectAsStateWithLifecycle()
+              val pendingAppRelease by
+                appUpdateViewModel.pendingRelease.collectAsStateWithLifecycle()
+              val remoteConfigVersion by appUpdateViewModel.configVersion.collectAsStateWithLifecycle()
               SettingsScreen(
                 preferences = preferences,
                 backupStatus = backupStatus,
@@ -434,6 +443,13 @@ fun NyxAppShell(
                 linkedDevices = linkedDevices,
                 isLoadingDevices = isLoadingDevices,
                 deviceManagementError = deviceManagementError,
+                appUpdateState = appUpdateState,
+                pendingAppRelease = pendingAppRelease,
+                installedVersionName = appUpdateViewModel.currentVersionName,
+                installedVersionCode = appUpdateViewModel.currentVersionCode,
+                remoteConfigVersion = remoteConfigVersion,
+                onCheckForAppUpdate = appUpdateViewModel::checkForUpdates,
+                onDownloadAndInstallUpdate = appUpdateViewModel::downloadAndInstall,
                 onContinueWithPasskey = { username ->
                   viewModel.continueWithPasskey(passkeyClient, username)
                 },

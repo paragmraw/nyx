@@ -70,6 +70,26 @@ val releaseSigningProblems = buildList {
   if (releaseKeyPassword.isEmpty()) add("KEY_PASSWORD is not set")
 }
 
+// Versioning comes from git so every build is monotonically installable: the in-app updater only
+// offers an update when the release's versionCode is strictly greater than the installed one, and
+// PackageInstaller rejects anything lower. The rolling release workflow exports these same two
+// values into version.json, so the manifest the phone reads and the APK it downloads can never
+// disagree. NYX_VERSION_CODE / NYX_VERSION_NAME win when present (property, env, local.properties).
+val gitCommitCount: Int = runCatching {
+  providers.exec {
+    commandLine("git", "rev-list", "--count", "HEAD")
+    workingDir = rootDir
+    isIgnoreExitValue = true
+  }.standardOutput.asText.get().trim().toIntOrNull() ?: 0
+}.getOrDefault(0)
+
+val appVersionCode: Int =
+  configuredValue("NYX_VERSION_CODE").toIntOrNull()?.takeIf { it > 0 }
+    ?: gitCommitCount.takeIf { it > 0 }
+    ?: 1
+val appVersionName: String =
+  configuredValue("NYX_VERSION_NAME").ifBlank { "1.0.$appVersionCode" }
+
 android {
   namespace = "com.nyx"
   compileSdk { version = release(37) }
@@ -78,8 +98,8 @@ android {
     applicationId = "tech.parag.nyx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "API_BASE_URL", buildConfigString(cloudApiBaseUrl))

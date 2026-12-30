@@ -25,6 +25,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # The commit count IS the versionCode (see app/build.gradle.kts). A shallow clone would
+          # report 1 and the tag build would not install over the rolling channel.
+          fetch-depth: 0
 
       - name: Set up JDK 25 (matches gradle/gradle-daemon-jvm.properties)
         uses: actions/setup-java@v4

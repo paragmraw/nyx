@@ -1,0 +1,182 @@
+name: Android Rolling Release
+
+# Every push to main publishes a signed build the app can install over its own install, so
+# "push to main" is the whole release action. Stable v* tags keep using android-release.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "core/**"
+      - "feature/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - "gradle/**"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/workflows/android-rolling-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-rolling-release
+  cancel-in-progress: true
+
+env:
+  ROLLING_TAG: rolling-main
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # The commit count IS the versionCode. A shallow clone reports 1 for every build, which
+          # would make PackageInstaller reject every update as a downgrade.
+          fetch-depth: 0
+
+      - name: Set up JDK 25 (matches gradle/gradle-daemon-jvm.properties)
+        uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: "25"
+
+      - name: Validate required secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          NYX_API_ORIGIN: ${{ secrets.NYX_API_ORIGIN }}
+        run: |
+          missing=()
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "$ANDROID_STORE_PASSWORD" ] && missing+=("ANDROID_STORE_PASSWORD")
+          [ -z "$ANDROID_KEY_PASSWORD" ] && missing+=("ANDROID_KEY_PASSWORD")
+          [ -z "$NYX_API_ORIGIN" ] && missing+=("NYX_API_ORIGIN")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required GitHub secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Compute version
+        run: |
+          set -euo pipefail
+          CODE="$(git rev-list --count HEAD)"
+          [ "$CODE" -gt 0 ] || CODE=1
+          NAME="1.0.$CODE"
+          # Exported for Gradle (app/build.gradle.kts reads these before falling back to git) and
+          # for the version.json written below, so the manifest and the APK can never disagree.
+          {
+            echo "NYX_VERSION_CODE=$CODE"
+            echo "NYX_VERSION_NAME=$NAME"
+            echo "ROLLING_VERSION_CODE=$CODE"
+            echo "ROLLING_VERSION_NAME=$NAME"
+          } >> "$GITHUB_ENV"
+          echo "Rolling build: $NAME ($CODE)"
+
+      - name: Prepare signing keystores
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA -keysize 2048 -validity 10000
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
+          chmod 600 "$RUNNER_TEMP/release-keystore.jks"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and assemble signed release APK
+        env:
+          API_BASE_URL: ${{ secrets.NYX_API_ORIGIN }}
+          KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'upload' }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --stacktrace \
+            :core:domain:test \
+            :core:network:testDebugUnitTest \
+            :core:sync:testDebugUnitTest \
+            :app:testDebugUnitTest \
+            :app:assembleRelease
+
+      - name: Verify APK signature and package name
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_PATH"
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK_PATH")"
+          printf '%s\n' "$BADGING" | head -n 5
+          if ! grep -Fq "package: name='tech.parag.nyx'" <<< "$BADGING"; then
+            echo "::error::Expected package name tech.parag.nyx in APK badging"
+            exit 1
+          fi
+
+      - name: Stage release assets
+        run: |
+          set -euo pipefail
+          ASSETS_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$ASSETS_DIR"
+          APK="$ASSETS_DIR/nyx-release.apk"
+          cp "app/build/outputs/apk/release/app-release.apk" "$APK"
+          SHA256="$(sha256sum "$APK" | cut -d' ' -f1)"
+          SIZE="$(stat -c%s "$APK")"
+          printf '%s  nyx-release.apk\n' "$SHA256" > "$ASSETS_DIR/nyx-release.apk.sha256"
+          cat > "$ASSETS_DIR/version.json" <<JSON
+          {
+            "versionCode": $ROLLING_VERSION_CODE,
+            "versionName": "$ROLLING_VERSION_NAME",
+            "downloadUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${ROLLING_TAG}/nyx-release.apk",
+            "sha256": "$SHA256",
+            "sizeBytes": $SIZE,
+            "commit": "${GITHUB_SHA}",
+            "builtAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          JSON
+          cat "$ASSETS_DIR/version.json"
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-keystore.jks"
+
+      - name: Publish or update the rolling prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ASSETS_DIR="$RUNNER_TEMP/release-assets"
+          if gh release view "$ROLLING_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$ROLLING_TAG" \
+              "$ASSETS_DIR/nyx-release.apk" \
+              "$ASSETS_DIR/nyx-release.apk.sha256" \
+              "$ASSETS_DIR/version.json" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$ROLLING_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Nyx rolling build (main)" \
+              --notes "Automated build of \`main\` at ${GITHUB_SHA}, version ${ROLLING_VERSION_NAME}." \
+              --prerelease
+          else
+            gh release create "$ROLLING_TAG" \
+              "$ASSETS_DIR/nyx-release.apk" \
+              "$ASSETS_DIR/nyx-release.apk.sha256" \
+              "$ASSETS_DIR/version.json" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Nyx rolling build (main)" \
+              --notes "Automated build of \`main\`, updated on every push. Not a stable release." \
+              --prerelease
+          fi

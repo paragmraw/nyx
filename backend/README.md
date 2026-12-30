@@ -60,6 +60,9 @@ pytest
 | `ASSETLINKS_PACKAGE_NAME` | No | `tech.parag.nyx`; Android `package_name` served in `/.well-known/assetlinks.json`. |
 | `ASSETLINKS_SHA256_FINGERPRINTS` | No | Comma-separated uppercase colon-hex SHA-256 signing certificate fingerprints (defaults to workspace debug and upload keys). |
 | `APK_DOWNLOAD_URL` | No | `https://github.com/paragmraw/nyx/releases/latest/download/nyx-release.apk`; HTTPS redirect target for `GET`/`HEAD /download` (empty string disables with `503`). |
+| `APP_UPDATE_CHANNEL` | No | `main`; channel name reported by `GET /v1/app/latest`. |
+| `APP_RELEASE_MANIFEST_URL` | No | `https://github.com/paragmraw/nyx/releases/download/rolling-main/version.json`; manifest read by `GET /v1/app/latest` (empty string disables the fetch, leaving `versionCode` 0). |
+| `APP_RELEASE_CACHE_SECONDS` | No | `300` (30..86400); how long a fetched manifest is reused before refetching. |
 | `WEBAUTHN_CHALLENGE_TTL_SECONDS` | No | `300` (30..900); TTL for WebAuthn registration/authentication challenges. |
 | `PAIRING_TTL_SECONDS` | No | `150` (60..300); TTL for QR/code device linking requests. |
 | `MAX_USERS` | No | `3` (0..100, `0` = unlimited); maximum number of registered user accounts. |
@@ -76,6 +79,8 @@ All request and response JSON field names are lower camel case. Validation failu
 - `GET /health` is public readiness. Success: `{"status":"ok","database":"ready"}`. Database failure: HTTP 503 with `{"status":"degraded","database":"unavailable"}`; internals are not exposed.
 - `GET /.well-known/assetlinks.json` is public and returns Digital Asset Links entries for `ASSETLINKS_PACKAGE_NAME` and `ASSETLINKS_SHA256_FINGERPRINTS` (`delegate_permission/common.handle_all_urls` and `delegate_permission/common.get_login_creds`).
 - `GET /download` and `HEAD /download` are public and return a `302` redirect (with `Cache-Control: no-store`) to `APK_DOWNLOAD_URL` for the latest signed Android release APK, or `503` when `APK_DOWNLOAD_URL` is blank.
+- `GET /v1/app/latest` is public and DB-free. It returns the cached rollout manifest (`channel`, `versionCode`, `versionName`, `downloadUrl`, `sha256`, `sizeBytes`, `commit`, `builtAt`) with `Cache-Control: public, max-age=60`. When `APP_RELEASE_MANIFEST_URL` is blank or unreachable it falls back to `APK_DOWNLOAD_URL` with `versionCode: 0`, which the client reads as "no update information" rather than as a downgrade. A previously fetched manifest is kept and served when a later refetch fails.
+- `GET /v1/app/config` is public and DB-free. It serves the committed `app/app_config.json` (`configVersion`, `flags`, `values`). Editing that file and pushing to `main` is the whole release process for these values: Railway redeploys and clients pick the new config up on their next refresh, with no APK involved.
 - `POST /v1/auth/passkeys/register/options` starts passkey registration. Unauthenticated calls require `username` (3-32 chars `[A-Za-z0-9._-]`) and enforce `MAX_USERS` (`403 registration_closed`) and username uniqueness (`409 username_taken`). Authenticated calls add a passkey to the signed-in account and populate `excludeCredentials`.
 - `POST /v1/auth/passkeys/register/verify` consumes the single-use `WebAuthnChallenge`, verifies the WebAuthn attestation response (`py_webauthn`) with user verification required, persists `PasskeyCredential`, and returns `201` with a token pair + `passkey`.
 - `POST /v1/auth/passkeys/authenticate/options` starts passkey sign-in (optional `username`; unknown usernames return empty `allowCredentials` to avoid enumeration).

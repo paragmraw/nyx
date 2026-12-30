@@ -16,6 +16,8 @@
     <!-- Focus Timer & Ambient Audio Foreground Service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Calendar sync runs as a data-sync foreground job so a long import survives leaving Nyx -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Device calendar import, camera QR scanner & biometric app lock -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
@@ -24,6 +26,13 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <!-- In-app self-update. PackageInstaller will not stage a session without it, and the user
+         grants it once through "Install unknown apps" for Nyx. Sideloaded distribution only:
+         a Play-distributed build would not need or be allowed this. -->
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:ignore="RequestInstallPackages" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -92,6 +101,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- WorkManager promotes long-running workers (calendar sync) to a foreground service. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <receiver
             android:name=".system.ReminderBroadcastReceiver"
             android:exported="false">
@@ -102,6 +117,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Receives the outcome of the in-app self-update install session. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
 
         <!-- ==================== 17 JETPACK GLANCE WIDGET PROVIDERS ==================== -->
 
