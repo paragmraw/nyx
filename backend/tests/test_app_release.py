@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 from httpx import AsyncClient
@@ -23,6 +24,11 @@ SAMPLE_MANIFEST = AppReleaseManifest(
     commit="deadbee",
     built_at="2026-01-01T00:00:00Z",
 )
+
+# Ageing the cache by a fixed offset instead of zeroing it: AppReleaseCache is keyed on
+# time.monotonic(), and a CI runner boots fresh for every job, so monotonic() can be smaller
+# than the 300s default TTL and `now - 0.0` would still look fresh.
+STALE_BY_SECONDS = 10_000
 
 
 def recording_fetcher(result, calls: list[str]):
@@ -84,7 +90,7 @@ async def test_latest_release_refetches_once_cache_is_stale(app, client: AsyncCl
     app.state.app_release_fetcher = recording_fetcher(SAMPLE_MANIFEST, calls)
 
     await client.get("/v1/app/latest")
-    app.state.app_release_cache.fetched_at = 0.0
+    app.state.app_release_cache.fetched_at = time.monotonic() - STALE_BY_SECONDS
     await client.get("/v1/app/latest")
 
     assert len(calls) == 2
@@ -112,7 +118,7 @@ async def test_latest_release_keeps_last_good_manifest_when_a_later_fetch_fails(
     app.state.app_release_fetcher = recording_fetcher(SAMPLE_MANIFEST, [])
     await client.get("/v1/app/latest")
 
-    app.state.app_release_cache.fetched_at = 0.0
+    app.state.app_release_cache.fetched_at = time.monotonic() - STALE_BY_SECONDS
     app.state.app_release_fetcher = recording_fetcher(None, [])
 
     response = await client.get("/v1/app/latest")
