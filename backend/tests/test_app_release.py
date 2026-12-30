@@ -168,13 +168,18 @@ async def test_latest_release_blank_manifest_url_never_calls_the_fetcher(
 
 @pytest.mark.asyncio
 async def test_app_config_serves_the_committed_file(client: AsyncClient) -> None:
+    expected = load_app_config()
+
     response = await client.get("/v1/app/config")
 
     assert response.status_code == 200
     body = response.json()
+    # Compared against the file, not against today's numbers: app_config.json exists to be edited
+    # and pushed, so pinning a value here fails every deliberate bump for no reason.
+    assert body["configVersion"] == expected.config_version
+    assert body["flags"] == expected.flags
+    assert body["values"] == expected.values
     assert body["configVersion"] >= 1
-    assert body["flags"]["appUpdateCheckEnabled"] is True
-    assert body["values"]["updateCheckIntervalHours"] == 24
 
 
 def test_remote_config_missing_file_degrades_to_defaults(tmp_path) -> None:
