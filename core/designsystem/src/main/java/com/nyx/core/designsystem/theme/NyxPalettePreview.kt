@@ -3,12 +3,14 @@ package com.nyx.core.designsystem.theme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,7 +41,11 @@ private fun PaletteRow(palette: AccentPalette, scheme: ColorScheme) {
       color = scheme.onBackground
     )
     Spacer(Modifier.height(6.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // FlowRow, not Row: four unweighted chips at 200% text ran past 411dp and cut the last one off.
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
       RoleChip("Primary", scheme.primary, scheme.onPrimary)
       RoleChip("Container", scheme.primaryContainer, scheme.onPrimaryContainer)
       RoleChip("Secondary", scheme.secondary, scheme.onSecondary)
@@ -57,7 +63,15 @@ private fun RoleChip(label: String, background: Color, content: Color) {
       .background(background)
       .padding(horizontal = 12.dp, vertical = 10.dp)
   ) {
-    Text(text = label, style = MaterialTheme.typography.labelSmall, color = content)
+    // One line so every chip in a row is the same height — unequal heights made the contrast
+    // comparison the sheet exists for unreliable.
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = content,
+      maxLines = 1,
+      softWrap = false
+    )
     Text(text = "Aa", style = MaterialTheme.typography.titleMedium, color = content)
   }
 }
@@ -67,6 +81,8 @@ private fun ProofSheet(isDark: Boolean) {
   Column(
     modifier = Modifier
       .fillMaxWidth()
+      // Five palettes overflow a phone at 200% text with no way to reach the last two.
+      .verticalScroll(rememberScrollState())
       .padding(16.dp)
   ) {
     AccentPalette.entries.forEach { palette ->
@@ -76,7 +92,13 @@ private fun ProofSheet(isDark: Boolean) {
   }
 }
 
-@Preview(name = "Curated palettes (Light)", device = Devices.PIXEL_7, showBackground = true)
+@Preview(name = "Curated palettes (Light)", device = Devices.PIXEL_9, showBackground = true)
+@Preview(
+  name = "Curated palettes (Light, 200% text)",
+  device = Devices.PIXEL_9,
+  fontScale = 2.0f,
+  showBackground = true
+)
 @Composable
 fun NyxPaletteProofLight() {
   NyxTheme(themeMode = AppThemeMode.LIGHT) {
@@ -84,7 +106,13 @@ fun NyxPaletteProofLight() {
   }
 }
 
-@Preview(name = "Curated palettes (Dark)", device = Devices.PIXEL_7, showBackground = true)
+@Preview(name = "Curated palettes (Dark)", device = Devices.PIXEL_9, showBackground = true)
+@Preview(
+  name = "Curated palettes (Dark, 200% text)",
+  device = Devices.PIXEL_9,
+  fontScale = 2.0f,
+  showBackground = true
+)
 @Composable
 fun NyxPaletteProofDark() {
   NyxTheme(themeMode = AppThemeMode.DARK) {

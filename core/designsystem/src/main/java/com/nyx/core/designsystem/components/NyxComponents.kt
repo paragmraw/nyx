@@ -2,7 +2,6 @@ package com.nyx.core.designsystem.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,10 +32,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.theme.LocalNyxColors
-import com.nyx.core.designsystem.theme.NyxMonoFont
+import com.nyx.core.designsystem.theme.NyxNumericMono
 import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.domain.model.TaskPriority
 
@@ -49,34 +51,46 @@ fun NyxSurfaceCard(
   content: @Composable ColumnScope.() -> Unit
 ) {
   val semantic = LocalNyxColors.current
-  val baseModifier = modifier
-    .clip(shape)
-    .then(
-      if (onClick != null) {
-        Modifier.clickable(role = Role.Button, onClick = onClick)
-      } else {
-        Modifier
-      }
-    )
+  val border = BorderStroke(1.dp, semantic.cardBorder)
+  // Cards previously had no shadow and only a 1px border against a near-identical
+  // background. A soft lift in light theme separates the card from the page.
+  val elevation = if (semantic.isDark) 0.dp else 2.dp
 
-  Surface(
-    modifier = baseModifier,
-    shape = shape,
-    color = semantic.cardSurface,
-    // The card fill is a semantic token, not a scheme role, so Material cannot derive a
-    // matching content colour for it. Stating it keeps text legible wherever the card is
-    // hosted (inside a Scaffold, a dialog, or a bare Box).
-    contentColor = MaterialTheme.colorScheme.onSurface,
-    border = BorderStroke(1.dp, semantic.cardBorder),
-    // Cards previously had no shadow and only a 1px border against a near-identical
-    // background. A soft lift in light theme separates the card from the page.
-    shadowElevation = if (semantic.isDark) 0.dp else 2.dp,
-    tonalElevation = 0.dp
-  ) {
+  // The card fill is a semantic token, not a scheme role, so Material cannot derive a
+  // matching content colour for it. Stating it keeps text legible wherever the card is
+  // hosted (inside a Scaffold, a dialog, or a bare Box).
+  val body: @Composable () -> Unit = {
     Column(
       modifier = Modifier.padding(contentPadding),
       content = content
     )
+  }
+
+  if (onClick != null) {
+    // The clickable had to move inside Surface. Applying Modifier.clickable to the modifier
+    // *before* Surface painted its own background put the ripple underneath the card fill, so
+    // every clickable card in the app had no visible press feedback. Surface(onClick) appends
+    // the indication after `surface()`, which is the order that makes it visible.
+    Surface(
+      onClick = onClick,
+      modifier = modifier.semantics { role = Role.Button },
+      shape = shape,
+      color = semantic.cardSurface,
+      contentColor = MaterialTheme.colorScheme.onSurface,
+      border = border,
+      shadowElevation = elevation,
+      tonalElevation = 0.dp
+    ) { body() }
+  } else {
+    Surface(
+      modifier = modifier,
+      shape = shape,
+      color = semantic.cardSurface,
+      contentColor = MaterialTheme.colorScheme.onSurface,
+      border = border,
+      shadowElevation = elevation,
+      tonalElevation = 0.dp
+    ) { body() }
   }
 }
 
@@ -145,7 +159,11 @@ fun PriorityBadge(
     Text(
       text = priority.displayName,
       style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      // Two lines rather than an ellipsis: the badge sits inline with a task title, and at 200%
+      // text it used to wrap against the pill's 3dp vertical padding with nothing to stop it.
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis
     )
   }
 }
@@ -179,16 +197,22 @@ fun NyxMetricPill(
         )
       }
       Spacer(Modifier.width(10.dp))
-      Column {
+      // No weight meant the value/label column could not shrink: at 200% text it measured at its
+      // intrinsic width and overflowed the card instead of wrapping.
+      Column(modifier = Modifier.weight(1f)) {
         Text(
           text = value,
-          style = MaterialTheme.typography.titleMedium.copy(fontFamily = NyxMonoFont),
-          color = MaterialTheme.colorScheme.onSurface
+          style = NyxNumericMono,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
         Text(
           text = label,
           style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis
         )
       }
     }

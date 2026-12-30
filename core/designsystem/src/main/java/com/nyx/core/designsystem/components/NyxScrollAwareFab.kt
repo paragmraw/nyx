@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -12,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.nyx.core.designsystem.theme.NyxMotion
+import com.nyx.core.designsystem.theme.rememberReducedMotion
 
 /**
  * A floating action button that steps out of the way once the user is reading.
@@ -34,16 +36,36 @@ fun NyxScrollAwareFab(
   modifier: Modifier = Modifier,
   content: @Composable () -> Unit
 ) {
+  // Counts a partial item as "past" too. With tall rows, index alone kept the FAB parked over
+  // most of the visible list while the user was already deep into it.
   val scrolledPast = remember(listState) {
-    derivedStateOf { listState.firstVisibleItemIndex > 2 }
+    derivedStateOf {
+      listState.firstVisibleItemIndex > HideAfterItems ||
+        (listState.firstVisibleItemIndex == HideAfterItems &&
+          listState.firstVisibleItemScrollOffset > 0)
+    }
   }
+  val reducedMotion = rememberReducedMotion()
 
   AnimatedVisibility(
     visible = !scrolledPast.value,
-    modifier = modifier,
-    enter = scaleIn(NyxMotion.fastSpatial(), initialScale = 0.92f) + fadeIn(NyxMotion.fastEffects()),
-    exit = scaleOut(NyxMotion.fastSpatial(), targetScale = 0.92f) + fadeOut(NyxMotion.fastEffects())
+    // The FAB hosts itself in whatever window region the host leaves it; without this it sat
+    // directly under the gesture bar on an edge-to-edge window.
+    modifier = modifier.navigationBarsPadding(),
+    // Fade only when the user has asked for reduced motion — the scale is decoration.
+    enter = if (reducedMotion) {
+      fadeIn(NyxMotion.fastEffects())
+    } else {
+      scaleIn(NyxMotion.fastSpatial(), initialScale = 0.92f) + fadeIn(NyxMotion.fastEffects())
+    },
+    exit = if (reducedMotion) {
+      fadeOut(NyxMotion.fastEffects())
+    } else {
+      scaleOut(NyxMotion.fastSpatial(), targetScale = 0.92f) + fadeOut(NyxMotion.fastEffects())
+    }
   ) {
     content()
   }
 }
+
+private const val HideAfterItems = 2

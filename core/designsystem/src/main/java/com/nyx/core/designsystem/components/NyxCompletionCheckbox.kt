@@ -11,12 +11,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.nyx.core.designsystem.theme.NyxMotion
+import com.nyx.core.designsystem.theme.rememberReducedMotion
 
 /**
  * A checkbox that acknowledges being checked.
@@ -38,24 +40,30 @@ fun NyxCompletionCheckbox(
 ) {
   val scale = remember { Animatable(1f) }
   val haptics = LocalHapticFeedback.current
-  // Skip the very first emission: that is the initial value, not a user action.
-  var initialised by remember { mutableStateOf(false) }
+  val reducedMotion = rememberReducedMotion()
+  // Skip the very first emission: that is the initial value, not a user action. Saved, so a
+  // rotation does not make the next real check read as the first one and lose its haptic.
+  var initialised by rememberSaveable { mutableStateOf(false) }
 
-  LaunchedEffect(checked) {
+  LaunchedEffect(checked, reducedMotion) {
     if (!initialised) {
       initialised = true
       return@LaunchedEffect
     }
     if (checked) {
       haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-      // Two legs, both tweens with zero overshoot: a short lift, then a settle. A spring that
-      // starts and ends at the same value cannot overshoot anyway, and wobble is deliberately
-      // absent here — completion should read as a switch closing.
-      scale.animateTo(
-        targetValue = 1.07f,
-        animationSpec = tween(durationMillis = 70, easing = LinearOutSlowInEasing)
-      )
-      scale.animateTo(targetValue = 1f, animationSpec = NyxMotion.confirm())
+      if (reducedMotion) {
+        scale.snapTo(1f)
+      } else {
+        // Two legs, both tweens with zero overshoot: a short lift, then a settle. A spring that
+        // starts and ends at the same value cannot overshoot anyway, and wobble is deliberately
+        // absent here — completion should read as a switch closing.
+        scale.animateTo(
+          targetValue = 1.07f,
+          animationSpec = tween(durationMillis = 70, easing = LinearOutSlowInEasing)
+        )
+        scale.animateTo(targetValue = 1f, animationSpec = NyxMotion.confirm())
+      }
     } else {
       scale.animateTo(targetValue = 1f, animationSpec = NyxMotion.fastSpatial())
     }
@@ -64,7 +72,12 @@ fun NyxCompletionCheckbox(
   Checkbox(
     checked = checked,
     onCheckedChange = onCheckedChange,
-    modifier = modifier.scale(scale.value),
+    // Graphics-layer scale rather than Modifier.scale: reading the animatable during composition
+    // recomposed the whole hosting row on every frame of the acknowledgement.
+    modifier = modifier.graphicsLayer {
+      scaleX = scale.value
+      scaleY = scale.value
+    },
     colors = CheckboxDefaults.colors(
       checkedColor = MaterialTheme.colorScheme.tertiary,
       checkmarkColor = MaterialTheme.colorScheme.onTertiary

@@ -1,5 +1,8 @@
 package com.nyx.core.designsystem.theme
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -10,8 +13,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 
 /**
@@ -115,15 +124,44 @@ object NyxMotion {
  */
 @Composable
 fun rememberReducedMotion(): Boolean {
-  val context = LocalContext.current
-  return remember(context) {
-    Settings.Global.getFloat(
-      context.contentResolver,
-      Settings.Global.ANIMATOR_DURATION_SCALE,
-      1f
-    ) == 0f
+  val resolver = LocalContext.current.contentResolver
+  var reduced by remember(resolver) {
+    mutableStateOf(resolver.animationsDisabled())
   }
+  // The setting used to be read once and remembered for the life of the composition, so turning
+  // "Remove animations" on (or off) while Nyx was alive had no effect until the Activity was
+  // recreated — which made the reduced-motion contract this file documents untrue. Observing the
+  // URI is the only way to stay honest about a system-wide preference the user can flip in
+  // another window.
+  DisposableEffect(resolver) {
+    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+      override fun onChange(selfChange: Boolean) {
+        reduced = resolver.animationsDisabled()
+      }
+    }
+    resolver.registerContentObserver(
+      Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+      false,
+      observer
+    )
+    onDispose { resolver.unregisterContentObserver(observer) }
+  }
+  return reduced
 }
+
+private fun android.content.ContentResolver.animationsDisabled(): Boolean =
+  Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+/**
+ * The system font scale, clamped to [max].
+ *
+ * A hero numeral lives inside a fixed-size dial, so letting it follow 200% text would push the
+ * value outside the geometry that gives it meaning. Capping is a deliberate accessibility
+ * trade-off: the component keeps its shape, and the same value stays reachable through
+ * semantics. Everything that is not geometry-bound must still scale freely — only pass a cap
+ * here when the container genuinely cannot grow.
+ */
+fun cappedFontScale(fontScale: Float, max: Float): Float = fontScale.coerceAtMost(max)
 
 /**
  * A 0..1 factor for growing a chart out of its baseline on first appearance.
@@ -134,7 +172,7 @@ fun rememberReducedMotion(): Boolean {
  * animatable is remembered, so scrolling away and back does not replay it.
  */
 @Composable
-fun rememberGrowProgress(): Float {
+fun rememberGrowProgress(): State<Float> {
   // Decorative-ish entries are the first thing to drop when the user has asked the system to
   // remove animations: show the final bars immediately rather than playing the growth in one
   // frame.
@@ -147,5 +185,10 @@ fun rememberGrowProgress(): Float {
       progress.animateTo(1f, NyxMotion.slowSpatial())
     }
   }
-  return progress.value.takeIf { !reducedMotion } ?: 1f
+  // Returned as State rather than a plain Float: reading `.value` during composition made every
+  // frame of the 200-stiffness spring recompose the whole chart card. Callers now read it inside
+  // drawBehind / graphicsLayer, where a changing value costs a redraw and nothing else.
+  return remember(reducedMotion, progress) {
+    derivedStateOf { if (reducedMotion) 1f else progress.value }
+  }
 }

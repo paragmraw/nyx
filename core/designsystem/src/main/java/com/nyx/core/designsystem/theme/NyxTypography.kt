@@ -43,6 +43,15 @@ val NyxTypography = Typography(
     lineHeight = 40.sp,
     letterSpacing = (-0.25).sp
   ),
+  // Referenced by the analytics level score. It was missing here, so Material fell back to its
+  // own default — Roboto 36sp — and the one place the product shouts its progress read off-brand.
+  displaySmall = TextStyle(
+    fontFamily = NyxDisplayFont,
+    fontWeight = FontWeight.Bold,
+    fontSize = 36.sp,
+    lineHeight = 42.sp,
+    letterSpacing = (-0.4).sp
+  ),
   headlineLarge = TextStyle(
     fontFamily = NyxDisplayFont,
     fontWeight = FontWeight.Bold,
@@ -121,4 +130,34 @@ val NyxTypography = Typography(
     lineHeight = 16.sp,
     letterSpacing = 0.3.sp
   )
+)
+
+/**
+ * The hero numeral of a running timer.
+ *
+ * It used to be spelled `displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 56.sp)` at the
+ * call site — which inherited displayLarge's `lineHeight = 50.sp`. A 56sp glyph in a 50sp line
+ * box is already clipped at fontScale 1.0 and badly clipped at 2.0. A named role keeps the line
+ * box derived from the size it actually sets.
+ */
+val NyxTimerDisplay = TextStyle(
+  fontFamily = NyxMonoFont,
+  fontWeight = FontWeight.Bold,
+  fontSize = 56.sp,
+  lineHeight = 62.sp,
+  letterSpacing = 0.sp
+)
+
+/**
+ * Monospaced figures at body size: metric pill values, counters, durations.
+ *
+ * Replaces `titleMedium.copy(fontFamily = NyxMonoFont)`, which inherited titleMedium's
+ * SemiBold — a weight [NyxMonoFont] does not ship, so the platform synthesised it.
+ */
+val NyxNumericMono = TextStyle(
+  fontFamily = NyxMonoFont,
+  fontWeight = FontWeight.Medium,
+  fontSize = 15.sp,
+  lineHeight = 21.sp,
+  letterSpacing = 0.1.sp
 )
