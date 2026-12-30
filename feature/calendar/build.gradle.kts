@@ -24,6 +24,8 @@ dependencies {
   implementation(project(":core:domain"))
   implementation(project(":core:database"))
   implementation(project(":core:designsystem"))
+  // Calendar sync runs through WorkManager in core:sync; the screen only observes its progress.
+  implementation(project(":core:sync"))
 
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.lifecycle.runtime.compose)

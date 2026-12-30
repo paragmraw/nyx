@@ -54,6 +54,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -87,6 +88,7 @@ import com.nyx.core.domain.model.CalendarProviderType
 import com.nyx.core.domain.model.ExternalCalendarAccount
 import com.nyx.core.domain.model.FreeTimeSlot
 import com.nyx.core.domain.model.MergedCalendarEvent
+import com.nyx.core.sync.calendar.CalendarSyncProgress
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -653,6 +655,7 @@ internal fun CalendarSourcesSheet(
   accounts: List<ExternalCalendarAccount>,
   hideDeclinedEvents: Boolean,
   isSyncing: Boolean,
+  syncProgress: CalendarSyncProgress? = null,
   onToggleHideDeclined: () -> Unit,
   onToggleAccountEnabled: (String, Boolean) -> Unit,
   onDeleteAccount: (String) -> Unit,
@@ -701,6 +704,50 @@ internal fun CalendarSourcesSheet(
             Icon(Icons.Outlined.AddLink, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Add ICS Link")
+          }
+        }
+      }
+
+      if (syncProgress != null) {
+        item {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("calendar_sources_sync_progress"),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(
+                text = syncProgress.headline,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f)
+              )
+              Text(
+                text = "${syncProgress.percent}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+            if (syncProgress.isRunning) {
+              LinearProgressIndicator(
+                progress = { syncProgress.fraction },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(4.dp)
+                  .clip(RoundedCornerShape(2.dp))
+              )
+            }
+            if (syncProgress.detail.isNotBlank()) {
+              Text(
+                text = syncProgress.detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
           }
         }
       }

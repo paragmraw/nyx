@@ -49,6 +49,7 @@ class DeviceCalendarSyncService internal constructor(
   private val context: Context,
   private val sessionStore: SessionStore?,
   private val taskRepository: TaskRepository? = null,
+  private val progressReporter: CalendarSyncProgressReporter? = null,
   private val clockMillis: () -> Long
 ) {
 
@@ -58,6 +59,7 @@ class DeviceCalendarSyncService internal constructor(
     calendarSyncApi: CalendarSyncApi,
     sessionStore: SessionStore,
     taskRepository: TaskRepository,
+    progressReporter: CalendarSyncProgressReporter,
     @ApplicationContext context: Context
   ) : this(
     calendarRepository = calendarRepository,
@@ -65,6 +67,7 @@ class DeviceCalendarSyncService internal constructor(
     context = context,
     sessionStore = sessionStore,
     taskRepository = taskRepository,
+    progressReporter = progressReporter,
     clockMillis = System::currentTimeMillis
   )
 
@@ -86,10 +89,17 @@ class DeviceCalendarSyncService internal constructor(
     val windowStartMillis = nowMillis - THIRTY_DAYS_MS
     val windowEndMillis = nowMillis + NINETY_DAYS_MS
     val errors = mutableListOf<String>()
+    val emitter = CalendarSyncProgressEmitter(
+      startedAtMillis = nowMillis,
+      nowMillis = clockMillis,
+      sink = { snapshot -> progressReporter?.publish(snapshot) }
+    )
 
     var accountsDiscovered = 0
     var eventsImported = 0
     var icsFeedsSynced = 0
+
+    emitter.enterStage(CalendarSyncStage.DISCOVERING_CALENDARS)
 
     val existingAccountsById = calendarRepository.observeExternalAccounts()
       .first()
@@ -102,15 +112,21 @@ class DeviceCalendarSyncService internal constructor(
 
     if (!hasPermission) {
       errors += "Calendar permission (READ_CALENDAR) not granted; skipped device calendar import."
+      emitter.noteError()
     } else {
       try {
         val discoveredAccounts = queryDeviceCalendars(existingAccountsById, nowMillis)
         accountsDiscovered = discoveredAccounts.size
+        emitter.enterStage(
+          CalendarSyncStage.IMPORTING_DEVICE_CALENDARS,
+          itemCount = discoveredAccounts.count { it.isEnabled }
+        )
 
         for (account in discoveredAccounts) {
           calendarRepository.upsertAccount(account)
-          val externalCalId = account.externalCalendarId?.toLongOrNull() ?: continue
           if (!account.isEnabled) continue
+          val externalCalId = account.externalCalendarId?.toLongOrNull() ?: continue
+          emitter.itemStarted(account.displayName)
           try {
             val events = queryInstancesForCalendar(
               calendarId = externalCalId,
@@ -133,6 +149,7 @@ class DeviceCalendarSyncService internal constructor(
                 syncStatusMessage = "Synced ${reconciled.size} events"
               )
             )
+            emitter.itemFinished(eventsDelta = reconciled.size)
           } catch (cancelled: CancellationException) {
             throw cancelled
           } catch (error: Throwable) {
@@ -141,6 +158,7 @@ class DeviceCalendarSyncService internal constructor(
             calendarRepository.upsertAccount(
               account.copy(syncStatusMessage = msg)
             )
+            emitter.itemFinished(failed = true)
           }
         }
 
@@ -154,19 +172,22 @@ class DeviceCalendarSyncService internal constructor(
         throw cancelled
       } catch (error: Throwable) {
         errors += "Device calendar discovery failed: ${error.message ?: error::class.simpleName}"
+        emitter.noteError()
       }
     }
 
     val allAccounts = calendarRepository.observeExternalAccounts().first()
     val icsAccounts = allAccounts.filter { it.isEnabled && !it.subscriptionUrl.isNullOrBlank() }
+    emitter.enterStage(CalendarSyncStage.SYNCING_ICS_FEEDS, itemCount = icsAccounts.size)
     for (account in icsAccounts) {
       val url = account.subscriptionUrl?.trim().orEmpty()
-      if (url.isEmpty()) continue
       val api = calendarSyncApi
+      emitter.itemStarted(account.displayName)
       if (api == null) {
         val msg = "ICS sync unavailable for ${account.displayName}: network API not configured."
         errors += msg
         calendarRepository.upsertAccount(account.copy(syncStatusMessage = msg))
+        emitter.itemFinished(failed = true)
         continue
       }
       try {
@@ -194,19 +215,23 @@ class DeviceCalendarSyncService internal constructor(
             syncStatusMessage = "Synced ${reconciled.size} events"
           )
         )
+        emitter.itemFinished(eventsDelta = reconciled.size)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (error: Throwable) {
         val msg = "ICS sync failed for ${account.displayName}: ${error.message ?: error::class.simpleName}"
         errors += msg
         calendarRepository.upsertAccount(account.copy(syncStatusMessage = msg))
+        emitter.itemFinished(failed = true)
       }
     }
 
+    emitter.enterStage(CalendarSyncStage.MERGING_DUPLICATES)
     val dedupResult = calendarRepository.observeMergedEvents(windowStartMillis, windowEndMillis).first()
     val duplicatesCancelled = dedupResult.suppressedCount
 
     if (pushToCloud && calendarSyncApi != null) {
+      emitter.enterStage(CalendarSyncStage.PUSHING_TO_CLOUD)
       val isSignedIn = if (sessionStore != null) {
         runCatching { sessionStore.readTokens() != null }.getOrDefault(false)
       } else {
@@ -234,13 +259,15 @@ class DeviceCalendarSyncService internal constructor(
       }
     }
 
-    CalendarSyncSummary(
+    val summary = CalendarSyncSummary(
       accountsDiscovered = accountsDiscovered,
       eventsImported = eventsImported,
       icsFeedsSynced = icsFeedsSynced,
       duplicatesCancelled = duplicatesCancelled,
       errors = errors
     )
+    emitter.finish(summary)
+    summary
   }
 
   private fun queryDeviceCalendars(

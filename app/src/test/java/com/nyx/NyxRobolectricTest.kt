@@ -99,7 +99,14 @@ class NyxRobolectricTest {
     NyxNotificationChannels.ensureCreated(context)
 
     assertEquals(
-      setOf("nyx_reminders", "nyx_alarms", "nyx_focus", "nyx_briefings"),
+      setOf(
+        "nyx_reminders",
+        "nyx_alarms",
+        "nyx_focus",
+        "nyx_briefings",
+        // Owned by core:sync so the calendar sync worker can report its progress in the shade.
+        "nyx_calendar_sync"
+      ),
       manager.notificationChannels.map { it.id }.toSet()
     )
   }

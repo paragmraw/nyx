@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import com.nyx.core.sync.calendar.CalendarSyncNotifier
 
 object NyxNotificationChannels {
   const val CHANNEL_REMINDERS = "nyx_reminders"
@@ -14,6 +15,9 @@ object NyxNotificationChannels {
 
   fun ensureCreated(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    // The calendar sync channel is owned by core:sync so the worker can post progress even when
+    // the app has not finished bootstrapping its own channels yet.
+    CalendarSyncNotifier.ensureChannel(context)
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     val channels = listOf(

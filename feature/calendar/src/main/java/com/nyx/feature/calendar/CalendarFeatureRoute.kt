@@ -2,6 +2,7 @@ package com.nyx.feature.calendar
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -52,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,10 +83,14 @@ import com.nyx.core.domain.model.CalendarViewMode
 import com.nyx.core.domain.model.Habit
 import com.nyx.core.domain.model.MergedCalendarEvent
 import com.nyx.core.domain.model.TaskItem
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+/** How long the finished-sync summary stays visible before it clears itself. */
+private const val SYNC_SUMMARY_VISIBLE_MILLIS = 8_000L
 
 private sealed interface AgendaEntry {
   val sortMillis: Long
@@ -133,13 +139,23 @@ fun CalendarFeatureRoute(
       context,
       Manifest.permission.WRITE_CALENDAR
     ) == PackageManager.PERMISSION_GRANTED
-    if (readGranted && writeGranted) {
+    val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+      ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS
+      ) == PackageManager.PERMISSION_GRANTED
+    if (readGranted && writeGranted && notificationsGranted) {
       viewModel.syncFromAndroidCalendarProvider(context)
     } else {
       // Ask for write access at the same time: rescheduling a device event now writes back to
-      // CalendarContract and silently fails with read-only access.
+      // CalendarContract and silently fails with read-only access. Notifications are requested too
+      // so a sync that keeps running in the background can still show its stage and percent.
       calendarPermLauncher.launch(
-        arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+        arrayOf(
+          Manifest.permission.READ_CALENDAR,
+          Manifest.permission.WRITE_CALENDAR,
+          Manifest.permission.POST_NOTIFICATIONS
+        )
       )
     }
   }
@@ -295,6 +311,19 @@ fun CalendarFeatureRoute(
     }
 
     ConflictAlertBanner(conflicts = state.conflictsForSelectedDay)
+
+    state.syncProgress?.let { progress ->
+      CalendarSyncProgressCard(progress = progress, onDismiss = viewModel::dismissSyncProgress)
+    }
+
+    // The finished summary behaves like a snackbar and clears itself; a running sync stays put.
+    val finishedSyncAt = state.syncProgress?.takeIf { !it.isRunning }?.updatedAtMillis
+    LaunchedEffect(finishedSyncAt) {
+      if (finishedSyncAt != null) {
+        delay(SYNC_SUMMARY_VISIBLE_MILLIS)
+        viewModel.dismissSyncProgress()
+      }
+    }
 
     when (state.viewMode) {
       CalendarViewMode.MONTHLY -> {
@@ -468,6 +497,7 @@ fun CalendarFeatureRoute(
       accounts = state.accounts,
       hideDeclinedEvents = state.hideDeclinedEvents,
       isSyncing = state.isSyncing,
+      syncProgress = state.syncProgress,
       onToggleHideDeclined = viewModel::toggleHideDeclined,
       onToggleAccountEnabled = viewModel::toggleAccountEnabled,
       onDeleteAccount = viewModel::deleteAccount,

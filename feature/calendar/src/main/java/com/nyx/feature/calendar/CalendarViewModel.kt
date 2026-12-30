@@ -1,4 +1,4 @@
-package com.nyx.feature.calendar
+﻿package com.nyx.feature.calendar
 
 import android.Manifest
 import android.content.ContentUris
@@ -9,7 +9,6 @@ import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.nyx.core.domain.engine.CalendarDeduplicationEngine
 import com.nyx.core.domain.engine.CalendarEventClassifier
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.engine.FreeSlotCalculator
@@ -34,6 +33,9 @@ import com.nyx.core.domain.repository.CalendarRepository
 import com.nyx.core.domain.repository.CountdownRepository
 import com.nyx.core.domain.repository.HabitRepository
 import com.nyx.core.domain.repository.TaskRepository
+import com.nyx.core.sync.calendar.CalendarSyncProgress
+import com.nyx.core.sync.calendar.CalendarSyncProgressReporter
+import com.nyx.core.sync.calendar.CalendarSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -47,7 +49,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
-import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
@@ -69,7 +70,8 @@ data class CalendarUiState(
   val isSyncing: Boolean = false,
   val externalEvents: List<ExternalCalendarEvent> = emptyList(),
   val syncedAccountCount: Int = 0,
-  val syncBanner: String? = null
+  val syncBanner: String? = null,
+  val syncProgress: CalendarSyncProgress? = null
 )
 
 @HiltViewModel
@@ -78,6 +80,8 @@ class CalendarViewModel @Inject constructor(
   private val habitRepository: HabitRepository,
   private val countdownRepository: CountdownRepository,
   private val calendarRepository: CalendarRepository,
+  private val calendarSyncScheduler: CalendarSyncScheduler,
+  private val calendarSyncProgress: CalendarSyncProgressReporter,
   @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
@@ -110,15 +114,22 @@ class CalendarViewModel @Inject constructor(
     _selectedDateMillis,
     _hideDeclinedEvents,
     _suppressBlockerMirrors,
-    combine(_isSyncing, _syncBanner) { syncing, banner -> syncing to banner }
-  ) { mode, selectedDate, hideDeclined, suppressBlockers, syncPair ->
+    combine(_isSyncing, _syncBanner, calendarSyncProgress.progress) { syncing, banner, progress ->
+      SyncFlags(
+        isSyncing = syncing || progress?.isRunning == true,
+        banner = banner,
+        progress = progress
+      )
+    }
+  ) { mode, selectedDate, hideDeclined, suppressBlockers, syncFlags ->
     UiFlags(
       viewMode = mode,
       selectedDateMillis = selectedDate,
       hideDeclinedEvents = hideDeclined,
       suppressBlockerMirrors = suppressBlockers,
-      isSyncing = syncPair.first,
-      syncBanner = syncPair.second
+      isSyncing = syncFlags.isSyncing,
+      syncBanner = syncFlags.banner,
+      syncProgress = syncFlags.progress
     )
   }
 
@@ -175,7 +186,8 @@ class CalendarViewModel @Inject constructor(
       isSyncing = flags.isSyncing,
       externalEvents = visibleMerged.map { it.primary },
       syncedAccountCount = bundle.calendarData.accounts.size,
-      syncBanner = flags.syncBanner
+      syncBanner = flags.syncBanner,
+      syncProgress = flags.syncProgress
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarUiState())
 
@@ -183,6 +195,7 @@ class CalendarViewModel @Inject constructor(
   fun selectDate(dayStartMillis: Long) { _selectedDateMillis.value = FilterEvaluator.startOfDay(dayStartMillis) }
   fun toggleHideDeclined() { _hideDeclinedEvents.value = !_hideDeclinedEvents.value }
   fun dismissSyncBanner() { _syncBanner.value = null }
+  fun dismissSyncProgress() { calendarSyncProgress.clear() }
 
   fun shiftPeriod(delta: Int) {
     val cal = Calendar.getInstance().apply { timeInMillis = _selectedDateMillis.value }
@@ -361,7 +374,7 @@ class CalendarViewModel @Inject constructor(
     }
   }
 
-  /** Local midnight → the UTC midnight CalendarContract expects for all-day spans. */
+  /** Local midnight â†’ the UTC midnight CalendarContract expects for all-day spans. */
   private fun localDayToUtcMidnight(localMillis: Long): Long {
     val local = Calendar.getInstance().apply { timeInMillis = localMillis }
     val utc = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
@@ -592,313 +605,10 @@ class CalendarViewModel @Inject constructor(
       _syncBanner.value = "Calendar permission required to sync device calendars"
       return
     }
-    viewModelScope.launch {
-      _isSyncing.value = true
-      try {
-        val summary = withContext(Dispatchers.IO) {
-          val now = System.currentTimeMillis()
-          val windowStart = now - 30L * DAY_MILLIS
-          val windowEnd = now + 90L * DAY_MILLIS
-
-          val existingById = calendarRepository.observeExternalAccounts()
-            .firstOrNull()
-            .orEmpty()
-            .associateBy { it.id }
-
-          val discoveredAccounts = LinkedHashMap<String, ExternalCalendarAccount>()
-          val providerCalIdToAccountId = HashMap<Long, String>()
-
-          val calProjection = arrayOf(
-            CalendarContract.Calendars._ID,
-            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
-            CalendarContract.Calendars.ACCOUNT_NAME,
-            CalendarContract.Calendars.ACCOUNT_TYPE,
-            CalendarContract.Calendars.CALENDAR_COLOR,
-            CalendarContract.Calendars.IS_PRIMARY
-          )
-
-          runCatching {
-            context.contentResolver.query(
-              CalendarContract.Calendars.CONTENT_URI,
-              calProjection,
-              null,
-              null,
-              null
-            )?.use { cursor ->
-              while (cursor.moveToNext()) {
-                val calId = cursor.getLong(0)
-                val displayName = cursor.getString(1)?.takeIf { it.isNotBlank() } ?: "Calendar $calId"
-                val accountName = cursor.getString(2).orEmpty()
-                val accountType = cursor.getString(3).orEmpty()
-                val colorInt = if (!cursor.isNull(4)) cursor.getInt(4) else null
-                val isPrimary = !cursor.isNull(5) && cursor.getInt(5) == 1
-
-                val providerType = classifyProviderType(accountType, accountName)
-                val accountId = "device_$calId"
-                val existing = existingById[accountId] ?: existingById["android_cal_$calId"]
-                val colorHex = colorInt?.let { String.format(Locale.US, "#%06X", 0xFFFFFF and it) }
-                  ?: existing?.colorHex
-                  ?: defaultProviderColor(providerType)
-
-                val account = ExternalCalendarAccount(
-                  id = accountId,
-                  providerType = providerType,
-                  displayName = displayName,
-                  accountIdentifier = accountName.ifBlank { accountId },
-                  colorHex = colorHex,
-                  isTwoWaySync = false,
-                  isEnabled = existing?.isEnabled ?: true,
-                  lastSyncedMillis = now,
-                  externalCalendarId = calId.toString(),
-                  accountEmail = accountName.takeIf { it.contains("@") },
-                  isPrimary = isPrimary,
-                  syncStatusMessage = "Synced from device"
-                )
-                discoveredAccounts[accountId] = account
-                providerCalIdToAccountId[calId] = accountId
-                calendarRepository.upsertAccount(account)
-              }
-            }
-          }
-
-          val eventsByAccount = HashMap<String, MutableList<ExternalCalendarEvent>>()
-          discoveredAccounts.keys.forEach { eventsByAccount[it] = mutableListOf() }
-
-          val instancesBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-          ContentUris.appendId(instancesBuilder, windowStart)
-          ContentUris.appendId(instancesBuilder, windowEnd)
-
-          val instancesProjection = arrayOf(
-            CalendarContract.Instances.CALENDAR_ID,
-            CalendarContract.Instances.EVENT_ID,
-            CalendarContract.Instances.TITLE,
-            CalendarContract.Instances.DESCRIPTION,
-            CalendarContract.Instances.EVENT_LOCATION,
-            CalendarContract.Instances.BEGIN,
-            CalendarContract.Instances.END,
-            CalendarContract.Instances.ALL_DAY,
-            CalendarContract.Instances.UID_2445,
-            CalendarContract.Instances.ORGANIZER,
-            CalendarContract.Instances.AVAILABILITY,
-            CalendarContract.Instances.SELF_ATTENDEE_STATUS,
-            CalendarContract.Instances.DISPLAY_COLOR
-          )
-
-          var totalSynced = 0
-          runCatching {
-            context.contentResolver.query(
-              instancesBuilder.build(),
-              instancesProjection,
-              null,
-              null,
-              "${CalendarContract.Instances.BEGIN} ASC"
-            )?.use { cursor ->
-              while (cursor.moveToNext() && totalSynced < MAX_IMPORTED_INSTANCES) {
-                val calId = cursor.getLong(0)
-                val accountId = providerCalIdToAccountId[calId] ?: continue
-                val account = discoveredAccounts[accountId]
-                val eventId = cursor.getString(1) ?: UUID.randomUUID().toString()
-                val title = cursor.getString(2)?.takeIf { it.isNotBlank() } ?: "(No title)"
-                val desc = cursor.getString(3).orEmpty()
-                val loc = cursor.getString(4).orEmpty()
-                val begin = cursor.getLong(5)
-                val rawEnd = cursor.getLong(6)
-                val allDay = !cursor.isNull(7) && cursor.getInt(7) == 1
-                val iCalUid = if (!cursor.isNull(8)) cursor.getString(8)?.takeIf { it.isNotBlank() } else null
-                val organizer = if (!cursor.isNull(9)) cursor.getString(9)?.takeIf { it.isNotBlank() } else null
-                val availabilityRaw = if (!cursor.isNull(10)) cursor.getInt(10) else CalendarContract.Events.AVAILABILITY_BUSY
-                val responseRaw = if (!cursor.isNull(11)) cursor.getInt(11) else CalendarContract.Attendees.ATTENDEE_STATUS_NONE
-                val displayColor = if (!cursor.isNull(12)) {
-                  String.format(Locale.US, "#%06X", 0xFFFFFF and cursor.getInt(12))
-                } else {
-                  account?.colorHex ?: "#6366F1"
-                }
-
-                val effectiveEnd = if (rawEnd > begin) rawEnd else if (allDay) begin + DAY_MILLIS else begin + 3_600_000L
-                val (startMillis, endMillis) = if (allDay) {
-                  val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-                    timeInMillis = begin
-                  }
-                  val year = utcCal.get(Calendar.YEAR)
-                  val month = utcCal.get(Calendar.MONTH)
-                  val dayOfMonth = utcCal.get(Calendar.DAY_OF_MONTH)
-                  val daySpan = (((effectiveEnd - begin).coerceAtLeast(DAY_MILLIS) + DAY_MILLIS / 2L) / DAY_MILLIS)
-                    .toInt()
-                    .coerceAtLeast(1)
-                  val localStart = Calendar.getInstance().apply {
-                    clear()
-                    set(year, month, dayOfMonth, 0, 0, 0)
-                    set(Calendar.MILLISECOND, 0)
-                  }.timeInMillis
-                  val localEnd = Calendar.getInstance().apply {
-                    clear()
-                    set(year, month, dayOfMonth + daySpan - 1, 23, 59, 59)
-                    set(Calendar.MILLISECOND, 999)
-                  }.timeInMillis
-                  localStart to localEnd
-                } else {
-                  begin to effectiveEnd
-                }
-                val classification = CalendarEventClassifier.classify(
-                  title = title,
-                  description = desc,
-                  location = loc,
-                  isAllDay = allDay,
-                  organizerEmail = organizer
-                )
-
-                val mappedEvent = ExternalCalendarEvent(
-                  id = "${accountId}_${eventId}_$startMillis",
-                  accountId = accountId,
-                  externalEventId = eventId,
-                  title = title,
-                  description = desc,
-                  location = loc,
-                  startMillis = startMillis,
-                  endMillis = endMillis,
-                  isAllDay = allDay,
-                  colorHex = displayColor,
-                  isReadOnly = true,
-                  iCalUid = iCalUid,
-                  organizerEmail = organizer,
-                  conferenceUrl = classification.conferenceUrl,
-                  category = classification.category,
-                  responseStatus = mapResponseStatus(responseRaw),
-                  availability = mapAvailability(availabilityRaw),
-                  isActionableCandidate = classification.isActionableCandidate,
-                  updatedAtMillis = now
-                )
-                eventsByAccount.getOrPut(accountId) { mutableListOf() }.add(mappedEvent)
-                totalSynced += 1
-              }
-            }
-          }
-
-          val existingLinkedEvents = calendarRepository.observeExternalEvents(0L, Long.MAX_VALUE)
-            .firstOrNull()
-            .orEmpty()
-            .filter { !it.linkedTaskId.isNullOrBlank() }
-
-          eventsByAccount.forEach { (accountId, events) ->
-            val prevForAccount = existingLinkedEvents.filter { it.accountId == accountId }
-            val byExternalId = HashMap<String, String>()
-            val byUid = HashMap<String, String>()
-            for (prev in prevForAccount) {
-              val tid = prev.linkedTaskId ?: continue
-              if (prev.externalEventId.isNotBlank()) byExternalId[prev.externalEventId] = tid
-              prev.iCalUid?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }?.let { byUid[it] = tid }
-            }
-            val reconciled = events.map { ev ->
-              val tid = byExternalId[ev.externalEventId]
-                ?: ev.iCalUid?.trim()?.lowercase(Locale.US)?.let { byUid[it] }
-              if (tid == null) {
-                ev
-              } else {
-                val task = taskRepository.observeTaskById(tid).firstOrNull()
-                if (task != null && task.status == TaskStatus.ACTIVE) {
-                  val nextDur = if (ev.isAllDay) null else {
-                    ((ev.endMillis - ev.startMillis) / 60_000L).toInt().coerceAtLeast(15)
-                  }
-                  if (
-                    task.startMillis != ev.startMillis ||
-                    task.dueMillis != ev.endMillis ||
-                    task.isAllDay != ev.isAllDay ||
-                    task.title != ev.title
-                  ) {
-                    taskRepository.upsertTask(
-                      task.copy(
-                        title = ev.title,
-                        startMillis = ev.startMillis,
-                        dueMillis = ev.endMillis,
-                        durationMinutes = nextDur,
-                        isAllDay = ev.isAllDay
-                      )
-                    )
-                  }
-                }
-                ev.copy(linkedTaskId = tid)
-              }
-            }
-            calendarRepository.replaceEventsForAccount(accountId, reconciled)
-          }
-
-          // Retire legacy/duplicate device calendar accounts so events are not stored twice.
-          existingById.keys
-            .filter { id -> id == "android_local_calendar" || id.startsWith("android_cal_") }
-            .forEach { legacyId ->
-              runCatching { calendarRepository.deleteAccount(legacyId) }
-            }
-
-          runCatching { calendarRepository.syncExternalCalendars(_viewMode.value) }
-
-          val allImportedEvents = eventsByAccount.values.flatten()
-          val dedupCount = runCatching {
-            calendarRepository.observeMergedEvents(windowStart, windowEnd).firstOrNull()?.suppressedCount
-          }.getOrNull() ?: CalendarDeduplicationEngine.deduplicate(
-            events = allImportedEvents,
-            accountsById = discoveredAccounts
-          ).suppressedCount
-
-          SyncSummary(
-            syncedEvents = totalSynced,
-            calendarCount = discoveredAccounts.size,
-            deduplicatedCount = dedupCount
-          )
-        }
-
-        _syncBanner.value = buildString {
-          append("Synced ${summary.syncedEvents} events across ${summary.calendarCount} calendar(s)")
-          if (summary.deduplicatedCount > 0) {
-            append(" (${summary.deduplicatedCount} duplicates merged)")
-          }
-        }
-      } finally {
-        _isSyncing.value = false
-      }
-    }
+    // The import runs in CalendarSyncWorker, not here: it survives the user leaving this screen and
+    // reports its stage and percent complete through CalendarSyncProgressReporter.
+    calendarSyncScheduler.requestImmediate()
   }
-
-  private fun classifyProviderType(accountType: String, accountName: String): CalendarProviderType {
-    val typeLower = accountType.lowercase(Locale.US)
-    val nameLower = accountName.lowercase(Locale.US)
-    return when {
-      // Check Exchange/Outlook/ActiveSync before Google so com.google.android.gm.exchange maps to OUTLOOK.
-      typeLower.contains("exchange") ||
-        typeLower.contains("outlook") ||
-        typeLower.contains("microsoft") ||
-        typeLower.contains("office") ||
-        typeLower.contains("hotmail") ||
-        typeLower.contains("activesync") ||
-        typeLower.contains("eas") ||
-        nameLower.endsWith("@outlook.com") ||
-        nameLower.endsWith("@hotmail.com") ||
-        nameLower.endsWith("@live.com") ->
-        CalendarProviderType.OUTLOOK
-      typeLower.contains("google") || nameLower.endsWith("@gmail.com") || nameLower.endsWith("@googlemail.com") ->
-        CalendarProviderType.GOOGLE_CALENDAR
-      else -> CalendarProviderType.LOCAL_ANDROID_PROVIDER
-    }
-  }
-
-  private fun mapAvailability(raw: Int): CalendarAvailability = when (raw) {
-    CalendarContract.Events.AVAILABILITY_FREE -> CalendarAvailability.FREE
-    CalendarContract.Events.AVAILABILITY_TENTATIVE -> CalendarAvailability.TENTATIVE
-    else -> CalendarAvailability.BUSY
-  }
-
-  private fun mapResponseStatus(raw: Int): CalendarResponseStatus = when (raw) {
-    CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED -> CalendarResponseStatus.ACCEPTED
-    CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED -> CalendarResponseStatus.DECLINED
-    CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE -> CalendarResponseStatus.TENTATIVE
-    CalendarContract.Attendees.ATTENDEE_STATUS_INVITED -> CalendarResponseStatus.NEEDS_ACTION
-    else -> CalendarResponseStatus.NONE
-  }
-
-  private data class SyncSummary(
-    val syncedEvents: Int,
-    val calendarCount: Int,
-    val deduplicatedCount: Int
-  )
 
   private data class CalendarDataBundle(
     val dedupResult: CalendarDeduplicationResult,
@@ -919,13 +629,18 @@ class CalendarViewModel @Inject constructor(
     val hideDeclinedEvents: Boolean,
     val suppressBlockerMirrors: Boolean,
     val isSyncing: Boolean,
-    val syncBanner: String?
+    val syncBanner: String?,
+    val syncProgress: CalendarSyncProgress?
+  )
+
+  private data class SyncFlags(
+    val isSyncing: Boolean,
+    val banner: String?,
+    val progress: CalendarSyncProgress?
   )
 
   companion object {
     const val LOCAL_EVENTS_ACCOUNT_ID = "nyx_local_events"
-    private const val DAY_MILLIS = 86_400_000L
-    private const val MAX_IMPORTED_INSTANCES = 500
 
     fun defaultProviderColor(providerType: CalendarProviderType): String = when (providerType) {
       CalendarProviderType.GOOGLE_CALENDAR -> "#4285F4"
