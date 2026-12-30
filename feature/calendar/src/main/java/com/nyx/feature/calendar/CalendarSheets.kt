@@ -12,14 +12,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +41,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.AddTask
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Link
@@ -54,7 +53,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -69,13 +67,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,9 +132,14 @@ internal fun ConflictAlertBanner(
     modifier = modifier
       .fillMaxWidth()
       .padding(horizontal = 16.dp, vertical = 4.dp)
+      // The overlap list changes while the screen is open; a polite live region means a
+      // screen-reader user hears about a newly detected conflict without losing their place.
+      .semantics { liveRegion = LiveRegionMode.Polite }
       .testTag("calendar_conflict_banner"),
     shape = RoundedCornerShape(NyxRadius.control),
-    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+    // Solid container. At 0.72 alpha the ambient gradient bled through and the
+    // onErrorContainer contrast guarantee no longer held; the border does the separating now.
+    color = MaterialTheme.colorScheme.errorContainer,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
   ) {
     Row(
@@ -153,7 +167,9 @@ internal fun ConflictAlertBanner(
           text = "${first.eventA.primary.title} overlaps with ${first.eventB.primary.title}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
-          maxLines = 1,
+          // Two lines rather than one: event titles are user-authored and at 200% text a single
+          // line ellipsised both titles down to a few characters, hiding what actually overlaps.
+          maxLines = 2,
           overflow = TextOverflow.Ellipsis
         )
       }
@@ -173,6 +189,9 @@ internal fun FreeSlotsBar(
       .fillMaxWidth()
       .horizontalScroll(rememberScrollState())
       .padding(horizontal = 16.dp, vertical = 4.dp)
+      // Free slots are recomputed as the day fills up; announcing them politely keeps a
+      // screen-reader user in step without interrupting what they are reading.
+      .semantics { liveRegion = LiveRegionMode.Polite }
       .testTag("calendar_free_slots_bar"),
     horizontalArrangement = Arrangement.spacedBy(6.dp),
     verticalAlignment = Alignment.CenterVertically
@@ -185,7 +204,9 @@ internal fun FreeSlotsBar(
       }
       Surface(
         shape = RoundedCornerShape(NyxRadius.chip),
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+        // Solid container: 0.6 alpha over the ambient gradient broke the onTertiaryContainer
+        // contrast guarantee. The border still separates the chip from the page.
+        color = MaterialTheme.colorScheme.tertiaryContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f))
       ) {
         Row(
@@ -234,91 +255,119 @@ internal fun CalendarEventCard(
       .joinToString(" + ")
   }
 
+  // The title is allowed three lines now, so long event names are readable in place. The
+  // toggle below only appears when the layout actually ellipsised.
+  var titleExpanded by remember { mutableStateOf(false) }
+  var titleTruncated by remember { mutableStateOf(false) }
+
   Surface(
     onClick = onClick,
     modifier = modifier
       .fillMaxWidth()
       .testTag("calendar_event_card_${event.id}"),
     shape = RoundedCornerShape(NyxRadius.control),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+    // Solid container: at 0.92 alpha over the ambient gradient the onSurface text lost the
+    // guarantee it gets from the token, and the border was already doing the separating.
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
     border = BorderStroke(1.dp, stripeColor.copy(alpha = 0.35f))
   ) {
-    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-      Box(
-        modifier = Modifier
-          .width(4.dp)
-          .fillMaxHeight()
-          .background(stripeColor)
-      )
-      Column(
-        modifier = Modifier
-          .weight(1f)
-          .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        // The 4dp source stripe used to be a sibling Box in a Row measured with
+        // IntrinsicSize.Min, which cost a second measure pass on every card in a LazyColumn.
+        // Drawing it behind the content needs no layout node and no intrinsics; the 16dp
+        // start padding keeps the text where the 4dp stripe plus 12dp inset put it.
+        .drawBehind {
+          drawRect(color = stripeColor, size = Size(4.dp.toPx(), size.height))
+        }
+        .padding(
+          start = 16.dp,
+          end = 12.dp,
+          top = if (compact) 8.dp else 10.dp,
+          bottom = if (compact) 8.dp else 10.dp
+        ),
+      verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-          Text(
-            text = event.title,
-            style = if (compact) MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-            else MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-          )
-          if (hasConference || hasLocation) {
-            Spacer(Modifier.width(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              if (hasConference) {
-                Icon(
-                  imageVector = Icons.Outlined.Videocam,
-                  contentDescription = "Video meeting",
-                  tint = stripeColor,
-                  modifier = Modifier.size(16.dp)
-                )
-              }
-              if (hasLocation) {
-                Icon(
-                  imageVector = Icons.Outlined.LocationOn,
-                  contentDescription = "Has location",
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(16.dp)
-                )
-              }
+        Text(
+          text = event.title,
+          style = if (compact) MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+          else MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = if (titleExpanded) Int.MAX_VALUE else 3,
+          overflow = TextOverflow.Ellipsis,
+          onTextLayout = { result ->
+            // Only a title that really ellipsised earns the expand affordance. Ignored while
+            // expanded, otherwise the toggle would hide itself the moment it was used.
+            if (!titleExpanded) titleTruncated = result.hasVisualOverflow
+          },
+          modifier = Modifier.weight(1f)
+        )
+        if (hasConference || hasLocation) {
+          Spacer(Modifier.width(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (hasConference) {
+              Icon(
+                imageVector = Icons.Outlined.Videocam,
+                contentDescription = "Video meeting",
+                tint = stripeColor,
+                modifier = Modifier.size(16.dp)
+              )
+            }
+            if (hasLocation) {
+              Icon(
+                imageVector = Icons.Outlined.LocationOn,
+                contentDescription = "Has location",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+              )
             }
           }
         }
+      }
 
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-          itemVerticalAlignment = Alignment.CenterVertically
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = timeLabel,
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = NyxMonoFont),
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SmallPill(
+          text = event.category.displayName,
+          color = stripeColor
+        )
+        if (merged.sources.size > 1) {
+          SmallPill(
+            text = mergedProvidersLabel,
+            color = MaterialTheme.colorScheme.primary
+          )
+        }
+        if (event.linkedTaskId != null) {
+          SmallPill(
+            text = "Task linked",
+            color = MaterialTheme.colorScheme.tertiary
+          )
+        }
+      }
+
+      if (titleTruncated || titleExpanded) {
+        TextButton(
+          onClick = { titleExpanded = !titleExpanded },
+          contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
         ) {
           Text(
-            text = timeLabel,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = NyxMonoFont),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            text = if (titleExpanded) "Show less" else "Show more",
+            style = MaterialTheme.typography.labelSmall
           )
-          SmallPill(
-            text = event.category.displayName,
-            color = stripeColor
-          )
-          if (merged.sources.size > 1) {
-            SmallPill(
-              text = mergedProvidersLabel,
-              color = MaterialTheme.colorScheme.primary
-            )
-          }
-          if (event.linkedTaskId != null) {
-            SmallPill(
-              text = "Task linked",
-              color = MaterialTheme.colorScheme.tertiary
-            )
-          }
         }
       }
     }
@@ -330,16 +379,28 @@ private fun SmallPill(
   text: String,
   color: Color
 ) {
-  Box(
+  Row(
     modifier = Modifier
       .clip(RoundedCornerShape(NyxRadius.chip))
       .background(color.copy(alpha = 0.14f))
-      .padding(horizontal = 7.dp, vertical = 2.dp)
+      .padding(horizontal = 7.dp, vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(5.dp)
   ) {
+    // Colour is carried by the dot, not by the label. Callers hand in raw provider hex through
+    // parseCalendarColor, and that hue as text on its own 14% wash measured ~1.9:1 for #F59E0B
+    // and ~3.2:1 for #4285F4 — both below AA. The label uses the on-surface tone instead, which
+    // is the same treatment PriorityBadge uses.
+    Box(
+      modifier = Modifier
+        .size(6.dp)
+        .clip(CircleShape)
+        .background(color)
+    )
     Text(
       text = text,
       style = MaterialTheme.typography.labelSmall,
-      color = color,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
       maxLines = 1
     )
   }
@@ -371,6 +432,10 @@ internal fun EventDetailSheet(
       modifier = Modifier
         .fillMaxWidth()
         .navigationBarsPadding()
+        // The sheet is opened with skipPartiallyExpanded = true, so it is full height, but
+        // without a scroll the Promote/Join/Reschedule/Keep Separate buttons sat past the
+        // bottom edge at 200% text and were completely unreachable.
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 8.dp)
         .testTag("calendar_event_detail_sheet"),
       verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -495,7 +560,9 @@ internal fun EventDetailSheet(
                 Text(
                   text = "${CalendarViewModel.providerLabel(source.providerType)} · ${source.displayName}",
                   style = MaterialTheme.typography.labelSmall,
-                  maxLines = 1,
+                  // Two lines: the chip carries the provider plus the full account name, which
+                  // at 200% did not fit on one line and lost the account name entirely.
+                  maxLines = 2,
                   overflow = TextOverflow.Ellipsis
                 )
               }
@@ -587,7 +654,12 @@ internal fun EventDetailSheet(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Text("Day", style = MaterialTheme.typography.titleSmall)
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          // FlowRow: three chips in a plain Row were borderline at 100% and overflowed the
+          // dialog width at 200%.
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
             listOf(-1 to "-1d", 0 to "Same", 1 to "+1d").forEach { (off, label) ->
               FilterChip(
                 selected = dayOffset == off,
@@ -616,7 +688,11 @@ internal fun EventDetailSheet(
               }
             }
             Text("Duration: ${pickedDuration}m", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Four fixed-width chips overflowed the dialog at 200% text in a plain Row.
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
               listOf(30, 60, 90, 120).forEach { dur ->
                 FilterChip(
                   selected = pickedDuration == dur,
@@ -661,6 +737,7 @@ internal fun CalendarSourcesSheet(
   onDeleteAccount: (String) -> Unit,
   onSyncDevice: () -> Unit,
   onAddIcsClick: () -> Unit,
+  onDismissSyncProgress: () -> Unit,
   onDismiss: () -> Unit
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -672,9 +749,11 @@ internal fun CalendarSourcesSheet(
     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
   ) {
     LazyColumn(
+      // No hardcoded height cap any more: 540dp was arbitrary and did not follow the font
+      // scale. The sheet already bounds its content to the space it is given, so the list
+      // wraps short content and scrolls once it runs out of room.
       modifier = Modifier
         .fillMaxWidth()
-        .heightIn(max = 540.dp)
         .navigationBarsPadding()
         .testTag("calendar_sources_sheet"),
       contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
@@ -709,45 +788,16 @@ internal fun CalendarSourcesSheet(
       }
 
       if (syncProgress != null) {
-        item {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("calendar_sources_sync_progress"),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Text(
-                text = syncProgress.headline,
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.weight(1f)
-              )
-              Text(
-                text = "${syncProgress.percent}%",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            if (syncProgress.isRunning) {
-              LinearProgressIndicator(
-                progress = { syncProgress.fraction },
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(4.dp)
-                  .clip(RoundedCornerShape(2.dp))
-              )
-            }
-            if (syncProgress.detail.isNotBlank()) {
-              Text(
-                text = syncProgress.detail,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
+        item(key = "sources_sync_progress") {
+          // This used to be a second, slightly different progress block (its own percent row,
+          // its own bar, no semantics). Reusing the shared card keeps one hierarchy, one shape
+          // and one set of accessibility labels, and the sheet's 20dp inset replaces the
+          // screen gutter the card used to hardcode.
+          Box(modifier = Modifier.testTag("calendar_sources_sync_progress")) {
+            CalendarSyncProgressCard(
+              progress = syncProgress,
+              onDismiss = onDismissSyncProgress
+            )
           }
         }
       }
@@ -864,6 +914,15 @@ internal fun AddIcsAccountDialog(
   var icsUrl by remember { mutableStateOf("") }
   var providerType by remember { mutableStateOf(CalendarProviderType.GOOGLE_CALENDAR) }
   val colorChoices = listOf("#4285F4", "#0078D4", "#8B5CF6", "#10B981", "#F59E0B", "#E11D48")
+  // The swatches carry their colour in the fill alone, so each one needs a spoken name.
+  val colorNames = mapOf(
+    "#4285F4" to "Blue",
+    "#0078D4" to "Azure blue",
+    "#8B5CF6" to "Purple",
+    "#10B981" to "Green",
+    "#F59E0B" to "Amber",
+    "#E11D48" to "Crimson"
+  )
   var colorHex by remember { mutableStateOf(colorChoices.first()) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -872,7 +931,13 @@ internal fun AddIcsAccountDialog(
     title = { Text("Add ICS Calendar Link") },
     text = {
       Column(
-        modifier = Modifier.testTag("calendar_add_ics_dialog"),
+        // A dialog lives in its own window, so it does not inherit the app shell's IME inset
+        // handling and needs its own imePadding. Without the scroll as well, the .ics URL field
+        // and the colour row sat below the dialog window at 200% text and could not be reached.
+        modifier = Modifier
+          .verticalScroll(rememberScrollState())
+          .imePadding()
+          .testTag("calendar_add_ics_dialog"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         OutlinedTextField(
@@ -922,20 +987,48 @@ internal fun AddIcsAccountDialog(
           modifier = Modifier.fillMaxWidth()
         )
         Text("Color", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 28dp circles whose only selection cue was a 2.5dp border: below the 48dp
+        // touch-target minimum, colour-only, and announced as six anonymous buttons. Now a
+        // 48dp target around a 44dp swatch, named, and checked when selected.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
           colorChoices.forEach { hex ->
-            val selected = colorHex == hex
+            val isSelected = colorHex == hex
+            val swatchColor = parseCalendarColor(hex, MaterialTheme.colorScheme.primary)
             Box(
               modifier = Modifier
-                .size(28.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(parseCalendarColor(hex, MaterialTheme.colorScheme.primary))
-                .then(
-                  if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                  else Modifier
-                )
                 .clickable { colorHex = hex }
-            )
+                .semantics {
+                  role = Role.RadioButton
+                  selected = isSelected
+                  contentDescription = colorNames[hex] ?: hex
+                },
+              contentAlignment = Alignment.Center
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(44.dp)
+                  .clip(CircleShape)
+                  .background(swatchColor)
+                  .then(
+                    if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                    else Modifier
+                  ),
+                contentAlignment = Alignment.Center
+              ) {
+                if (isSelected) {
+                  Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    // A white glyph fails on the pale fills (#F59E0B, #10B981), so the tick
+                    // flips to black over a light swatch.
+                    tint = if (swatchColor.luminance() > 0.5f) Color.Black else Color.White,
+                    modifier = Modifier.size(20.dp)
+                  )
+                }
+              }
+            }
           }
         }
       }
@@ -978,9 +1071,10 @@ internal fun DeduplicationInspectorSheet(
     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
   ) {
     LazyColumn(
+      // Same as the sources sheet: the arbitrary 520dp cap ignored the font scale. The sheet
+      // bounds its own content, so short lists wrap and long ones scroll.
       modifier = Modifier
         .fillMaxWidth()
-        .heightIn(max = 520.dp)
         .navigationBarsPadding()
         .testTag("calendar_dedup_sheet"),
       contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
@@ -1093,13 +1187,16 @@ internal fun CreateCalendarEventDialog(
     notes: String
   ) -> Unit
 ) {
-  var title by remember { mutableStateOf("") }
+  // The three free-text fields survive an activity recreation (rotation, split-screen resize)
+  // instead of being silently cleared. The pickers stay in `remember`: they are cheap to
+  // re-pick and the dialog re-opens on the same day anyway.
+  var title by rememberSaveable { mutableStateOf("") }
   var isAllDay by remember { mutableStateOf(false) }
   var pickedHour by remember { mutableIntStateOf(10) }
   var pickedDuration by remember { mutableIntStateOf(60) }
   var category by remember { mutableStateOf(CalendarEventCategory.MEETING) }
-  var location by remember { mutableStateOf("") }
-  var notes by remember { mutableStateOf("") }
+  var location by rememberSaveable { mutableStateOf("") }
+  var notes by rememberSaveable { mutableStateOf("") }
 
   val categoryOptions = listOf(
     CalendarEventCategory.MEETING to "Meeting",
@@ -1117,6 +1214,10 @@ internal fun CreateCalendarEventDialog(
         modifier = Modifier
           .fillMaxWidth()
           .verticalScroll(rememberScrollState())
+          // The body already scrolled, but without imePadding the field being typed into stayed
+          // under the keyboard: a dialog has its own window and does not inherit the shell's
+          // IME inset handling.
+          .imePadding()
           .testTag("calendar_create_event_dialog"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
@@ -1152,7 +1253,12 @@ internal fun CreateCalendarEventDialog(
             }
           }
           Text("Duration", style = MaterialTheme.typography.labelLarge)
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          // verticalArrangement: the FlowRow only spaced its items horizontally, so a second row
+          // of chips at a large font scale sat flush against the first one.
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
             listOf(30, 60, 90, 120).forEach { dur ->
               FilterChip(
                 selected = pickedDuration == dur,

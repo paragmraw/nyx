@@ -42,23 +42,31 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -73,8 +81,9 @@ import com.nyx.core.designsystem.components.NyxProgressRing
 import com.nyx.core.designsystem.components.NyxRollingDigits
 import com.nyx.core.designsystem.components.NyxSectionHeader
 import com.nyx.core.designsystem.components.NyxSurfaceCard
-import com.nyx.core.designsystem.theme.NyxMonoFont
 import com.nyx.core.designsystem.theme.NyxRadius
+import com.nyx.core.designsystem.theme.NyxTimerDisplay
+import com.nyx.core.designsystem.theme.cappedFontScale
 import com.nyx.core.designsystem.theme.rememberGrowProgress
 import com.nyx.core.designsystem.theme.rememberPaperShape
 import com.nyx.core.domain.engine.FilterEvaluator
@@ -95,6 +104,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
@@ -172,8 +184,10 @@ fun FocusFeatureRoute(
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
-  var flipClockMode by remember { mutableStateOf(false) }
-  var showManualDialog by remember { mutableStateOf(false) }
+  // Saveable so a rotation in the middle of a flip-clock session or a manual log does not throw
+  // the user back to the timer.
+  var flipClockMode by rememberSaveable { mutableStateOf(false) }
+  var showManualDialog by rememberSaveable { mutableStateOf(false) }
 
   // Starting a session without POST_NOTIFICATIONS leaves the foreground notification invisible,
   // so the user gets no timer in the shade and no reminder delivery. Ask at the point of use.
@@ -232,10 +246,20 @@ fun FocusFeatureRoute(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center
     ) {
+      // displayLarge.copy(fontSize = 84.sp) kept displayLarge's 50sp line box under 84sp glyphs, so
+      // the timer's descenders collided with the title below it. NyxTimerDisplay is the mono timer
+      // role: overriding both numbers from it keeps the line box derived from the size actually
+      // drawn (84sp glyphs, 92sp line).
+      // Deliberately NOT capped. Measured on device: a 56sp numeral grows only ~9% when the
+      // system font scale doubles, because Android 14+ scales text non-linearly and damps the
+      // biggest sizes for us. Applying our own cap on top (fontScale ≤ 1.25) divided the base
+      // size down and shrank the digits by a quarter — worse for the user than leaving the
+      // platform to it. The only real defect here was the line box, which NyxTimerDisplay fixes.
       Text(
         text = timerText,
-        style = MaterialTheme.typography.displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 84.sp),
-        color = MaterialTheme.colorScheme.primary
+        style = NyxTimerDisplay.copy(fontSize = 84.sp, lineHeight = 92.sp),
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1
       )
       Spacer(Modifier.height(12.dp))
       Text(live.linkedTaskTitle.ifBlank { "Deep Focus • Screen Kept On" }, style = MaterialTheme.typography.titleMedium)
@@ -251,20 +275,43 @@ fun FocusFeatureRoute(
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
     item {
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        NyxMetricPill(
-          label = "Today Focus",
-          value = "${state.todayMinutes}m",
-          icon = Icons.Outlined.Timer,
-          modifier = Modifier.weight(1f)
-        )
-        NyxMetricPill(
-          label = "Distractions",
-          value = live.distractionCount.toString(),
-          icon = Icons.Outlined.GraphicEq,
-          modifier = Modifier.weight(1f),
-          accentColor = MaterialTheme.colorScheme.tertiary
-        )
+      // Two weighted pills on a 411dp phone leave ~183dp each, which at 200% wrapped
+      // "Distractions" mid-word as "Distracti / ons". Stack them once the text is enlarged.
+      if (LocalDensity.current.fontScale > 1.3f) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          NyxMetricPill(
+            label = "Today Focus",
+            value = "${state.todayMinutes}m",
+            icon = Icons.Outlined.Timer,
+            modifier = Modifier.fillMaxWidth()
+          )
+          NyxMetricPill(
+            label = "Distractions",
+            value = live.distractionCount.toString(),
+            icon = Icons.Outlined.GraphicEq,
+            modifier = Modifier.fillMaxWidth(),
+            accentColor = MaterialTheme.colorScheme.tertiary
+          )
+        }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          NyxMetricPill(
+            label = "Today Focus",
+            value = "${state.todayMinutes}m",
+            icon = Icons.Outlined.Timer,
+            modifier = Modifier.weight(1f)
+          )
+          NyxMetricPill(
+            label = "Distractions",
+            value = live.distractionCount.toString(),
+            icon = Icons.Outlined.GraphicEq,
+            modifier = Modifier.weight(1f),
+            accentColor = MaterialTheme.colorScheme.tertiary
+          )
+        }
       }
     }
 
@@ -348,7 +395,9 @@ fun FocusFeatureRoute(
               // seconds' digits actually differ, so only those animate.
               NyxRollingDigits(
                 text = timerText,
-                style = MaterialTheme.typography.displayLarge.copy(fontFamily = NyxMonoFont, fontSize = 56.sp),
+                // The named timer role rather than displayLarge.copy(fontSize = 56.sp), which
+                // carried displayLarge's 50sp line box under 56sp glyphs.
+                style = NyxTimerDisplay,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("focus_timer_display")
               )
@@ -359,7 +408,13 @@ fun FocusFeatureRoute(
             Text("Linked: ${live.linkedTaskTitle}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
           }
           Spacer(Modifier.height(16.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          // FlowRow: up to three buttons (Pause / +5m / Finish) in an unweighted Row measured
+          // ~500dp at 200% text against a 347dp card, so "Finish" ended up outside the card.
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
             if (!live.isRunning || live.isPaused) {
               Button(
                 onClick = {
@@ -403,7 +458,11 @@ fun FocusFeatureRoute(
 
         if (!live.isRunning && live.mode == FocusMode.POMODORO) {
           Spacer(Modifier.height(14.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          // FlowRow: four chips fitted on a phone at 100% text and nowhere else.
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
             listOf(15, 25, 45, 60).forEach { m ->
               FilterChip(
                 selected = live.plannedSeconds == m * 60,
@@ -420,10 +479,13 @@ fun FocusFeatureRoute(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Column {
+          // Weighted: without it the column measured first and claimed the full width, and on
+          // device the Switch was pushed off the right edge of the card at 200% text.
+          Column(modifier = Modifier.weight(1f)) {
             Text("Distraction tracking", style = MaterialTheme.typography.titleSmall)
             Text("Counts when you leave the app mid-session", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
+          Spacer(Modifier.width(12.dp))
           Switch(
             checked = live.strictMode,
             onCheckedChange = { viewModel.controller.configure(strictMode = it) },
@@ -446,7 +508,9 @@ fun FocusFeatureRoute(
             FilterChip(
               selected = live.linkedTaskId == task.id,
               onClick = { viewModel.controller.configure(taskId = task.id, taskTitle = task.title) },
-              label = { Text(task.title, maxLines = 1) }
+              // maxLines alone truncates against the chip's edge without a visible sign, so a long
+              // task name simply stopped mid-word. Ellipsis says there is more.
+              label = { Text(task.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             )
           }
         }
@@ -472,27 +536,48 @@ fun FocusFeatureRoute(
     item {
       val barColor = MaterialTheme.colorScheme.primary
       val trackColor = MaterialTheme.colorScheme.surfaceVariant
+      val weekMinutes = state.weeklyMinutesByDay
+      // The buckets are the six days before today plus today, so the labels come from the real
+      // dates in the user's locale. They were missing entirely: seven bars with no day names and no
+      // values were a chart nobody could read, sighted or otherwise.
+      val locale = LocalConfiguration.current.locales[0]
+      val dayLabels = remember(locale) { weekDayInitials(locale) }
+      val chartDescription = weekMinutes.mapIndexed { index, minutes ->
+        "${dayLabels.getOrElse(index) { "" }} $minutes min"
+      }.joinToString(", ")
       NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Text("Weekly Focus Distribution (min)", style = MaterialTheme.typography.titleMedium)
-          AssistChip(
-            onClick = { showManualDialog = true },
-            label = { Text("Manual Log") },
-            leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(16.dp)) }
-          )
-        }
+        NyxSectionHeader(
+          title = "Weekly Focus Distribution (min)",
+          // NyxSectionHeader weights its title column. A raw SpaceBetween Row measured the
+          // unweighted Text first at its full intrinsic width, so at large text the "Manual Log"
+          // chip was squeezed out of the card instead of the title wrapping.
+          trailing = {
+            AssistChip(
+              onClick = { showManualDialog = true },
+              label = { Text("Manual Log") },
+              leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(16.dp)) }
+            )
+          }
+        )
         Spacer(Modifier.height(14.dp))
-        val grow = rememberGrowProgress()
-        Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
-          val maxVal = (state.weeklyMinutesByDay.maxOrNull() ?: 30).coerceAtLeast(30)
-          val count = state.weeklyMinutesByDay.size
-          val gap = 12.dp.toPx()
+        val chartGap = 12.dp
+        // State, not a Float: the growth spring used to be read during composition, so every
+        // frame of it recomposed this card. It is read inside the Canvas below instead.
+        val growState = rememberGrowProgress()
+        Canvas(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(110.dp)
+            // The bars are drawn, not laid out, so the numbers behind them are the only thing a
+            // screen reader can be given: one sentence with every day and its minutes.
+            .semantics { contentDescription = chartDescription }
+        ) {
+          val grow = growState.value
+          val maxVal = (weekMinutes.maxOrNull() ?: 30).coerceAtLeast(30)
+          val count = weekMinutes.size
+          val gap = chartGap.toPx()
           val barW = (size.width - gap * (count - 1)) / count
-          state.weeklyMinutesByDay.forEachIndexed { idx, minutes ->
+          weekMinutes.forEachIndexed { idx, minutes ->
             val left = idx * (barW + gap)
             drawRoundRect(
               color = trackColor,
@@ -509,6 +594,28 @@ fun FocusFeatureRoute(
                 cornerRadius = CornerRadius(minOf(barW / 2f, NyxRadius.cell.toPx()))
               )
             }
+          }
+        }
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            // The chart already announces every day and value; seven initials as separate nodes
+            // would just repeat it.
+            .clearAndSetSemantics { },
+          // Seven weighted cells separated by the same gap the Canvas uses, so each initial lands
+          // under the centre of its own bar.
+          horizontalArrangement = Arrangement.spacedBy(chartGap)
+        ) {
+          dayLabels.forEach { label ->
+            Text(
+              text = label,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center,
+              maxLines = 1,
+              modifier = Modifier.weight(1f)
+            )
           }
         }
       }
@@ -550,7 +657,11 @@ fun FocusFeatureRoute(
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Session label") }, singleLine = true)
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          // FlowRow: five chips in an unweighted Row overflowed an AlertDialog at 200% text.
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
             listOf(15, 25, 45, 60, 90).forEach { m ->
               FilterChip(selected = minsInput == m, onClick = { minsInput = m }, label = { Text("${m}m") })
             }
@@ -565,5 +676,23 @@ fun FocusFeatureRoute(
       },
       dismissButton = { TextButton(onClick = { showManualDialog = false }) { Text("Cancel") } }
     )
+  }
+}
+
+/**
+ * Narrow weekday initials for the seven days the weekly chart covers, oldest first.
+ *
+ * The ViewModel buckets sessions into the six days before today plus today, so these are derived
+ * from the real dates in the user's locale. A hard-coded "M T W T F S S" is wrong anywhere the week
+ * starts on another day, and a run of identical initials is unreadable even where it does not.
+ */
+private fun weekDayInitials(locale: Locale): List<String> {
+  val format = SimpleDateFormat("EEEEE", locale)
+  val calendar = Calendar.getInstance()
+  calendar.add(Calendar.DAY_OF_YEAR, -6)
+  return (0 until 7).map {
+    val label = format.format(calendar.time)
+    calendar.add(Calendar.DAY_OF_YEAR, 1)
+    label
   }
 }

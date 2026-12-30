@@ -3,12 +3,14 @@ package com.nyx.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,7 +25,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -210,12 +217,16 @@ fun AnalyticsScreen(
     // Achievement Score & Level Card
     item {
       NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        // Both halves are weighted because NyxMetricPill's own text column is weighted: an
+        // unweighted pill expands to whatever width it is offered, so at 200% it took the whole
+        // row and left the 36sp score with nothing. An even split lets the score wrap and keeps
+        // the pill's label readable.
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Column {
+          Column(modifier = Modifier.weight(1f)) {
             Text(
               text = "LEVEL ${state.level} • ${state.rankTitle.uppercase()}",
               style = MaterialTheme.typography.labelMedium,
@@ -229,13 +240,19 @@ fun AnalyticsScreen(
           NyxMetricPill(
             label = "On-Time",
             value = state.onTimeCompletionRate?.let { "$it%" } ?: "—",
-            icon = Icons.Rounded.Verified
+            icon = Icons.Rounded.Verified,
+            modifier = Modifier.weight(1f)
           )
         }
         Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(
           progress = { state.levelProgress },
-          modifier = Modifier.fillMaxWidth().height(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            // Material reports only the raw fraction, which a screen reader announces as a bare
+            // "42 percent" with no subject attached to it.
+            .semantics { contentDescription = "Level ${state.level} progress" },
           strokeCap = StrokeCap.Round,
           // M3 draws a full-width track, which at 0 points read as a completed bar.
           trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -251,28 +268,29 @@ fun AnalyticsScreen(
 
     // KPI Summary Row
     item {
-      Row(
+      val metrics = listOf(
+        KpiMetric("30d Tasks", "${state.completedTasks30d}", Icons.Rounded.CheckCircle),
+        KpiMetric("7d Focus", "${state.focusMinutes7d}m", Icons.Rounded.Timer),
+        KpiMetric("7d Habits", "${state.habitCheckIns7d}", Icons.Rounded.LocalFireDepartment)
+      )
+      // Three weighted pills share a 411dp phone into ~119dp columns, which at 200% left the
+      // labels wrapping one glyph per line. Past 1.3x each pill takes a row of its own; below
+      // that they stay side by side.
+      val stacked = LocalDensity.current.fontScale > 1.3f
+      FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        maxItemsInEachRow = if (stacked) 1 else 3
       ) {
-        NyxMetricPill(
-          label = "30d Tasks",
-          value = "${state.completedTasks30d}",
-          icon = Icons.Rounded.CheckCircle,
-          modifier = Modifier.weight(1f)
-        )
-        NyxMetricPill(
-          label = "7d Focus",
-          value = "${state.focusMinutes7d}m",
-          icon = Icons.Rounded.Timer,
-          modifier = Modifier.weight(1f)
-        )
-        NyxMetricPill(
-          label = "7d Habits",
-          value = "${state.habitCheckIns7d}",
-          icon = Icons.Rounded.LocalFireDepartment,
-          modifier = Modifier.weight(1f)
-        )
+        metrics.forEach { metric ->
+          NyxMetricPill(
+            label = metric.label,
+            value = metric.value,
+            icon = metric.icon,
+            modifier = Modifier.weight(1f)
+          )
+        }
       }
     }
 
@@ -291,13 +309,24 @@ fun AnalyticsScreen(
             testTag = "analytics_30d_chart"
           )
         } else {
-          val grow = rememberGrowProgress()
+          val growState = rememberGrowProgress()
+          val totalCompleted = state.dailyCompletions30d.sum()
+          val busiestDay = state.dailyCompletions30d.maxOrNull() ?: 0
           Canvas(
             modifier = Modifier
               .fillMaxWidth()
               .height(140.dp)
               .testTag("analytics_30d_chart")
+              // The bars are drawn rather than laid out, so TalkBack saw an empty box. The
+              // series is summarised in words instead of being announced as nothing at all.
+              .semantics {
+                contentDescription = "Bar chart of tasks completed per day over the last 30 " +
+                  "days: $totalCompleted completed in total, busiest day $busiestDay."
+              }
           ) {
+          // Read inside the draw lambda so the grow animation redraws the bars without
+          // recomposing the whole card on every frame of the animation.
+          val grow = growState.value
           val count = state.dailyCompletions30d.size
           val gap = 4.dp.toPx()
           val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
@@ -332,13 +361,24 @@ fun AnalyticsScreen(
             testTag = "analytics_focus_7d_chart"
           )
         } else {
-          val grow = rememberGrowProgress()
+          val growState = rememberGrowProgress()
+          val totalFocusMinutes = state.dailyFocusMinutes7d.sum()
+          val peakFocusMinutes = state.dailyFocusMinutes7d.maxOrNull() ?: 0
           Canvas(
             modifier = Modifier
               .fillMaxWidth()
               .height(120.dp)
               .testTag("analytics_focus_7d_chart")
+              // Same as the 30-day chart: the drawn bars carry no semantics, so the week is
+              // summarised in text for a screen reader.
+              .semantics {
+                contentDescription = "Bar chart of focus minutes per day over the last 7 days: " +
+                  "$totalFocusMinutes minutes in total, best day $peakFocusMinutes minutes."
+              }
           ) {
+          // Read inside the draw lambda: the growth animation is a draw-phase read, not a
+          // recomposition of the card.
+          val grow = growState.value
           val count = state.dailyFocusMinutes7d.size
           val gap = 12.dp.toPx()
           val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(8f)
@@ -376,8 +416,19 @@ fun AnalyticsScreen(
             Text("No tasks yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           } else {
             state.listWorkload.forEach { (name, count) ->
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(name, style = MaterialTheme.typography.bodySmall)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                Text(
+                  text = name,
+                  style = MaterialTheme.typography.bodySmall,
+                  // Weighted so a long list name truncates instead of pushing the count out
+                  // of the ~180dp card, which at 200% it was doing entirely.
+                  modifier = Modifier.weight(1f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
                 Text("$count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
               }
               Spacer(Modifier.height(4.dp))
@@ -391,8 +442,18 @@ fun AnalyticsScreen(
             Text("No tagged tasks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           } else {
             state.tagWorkload.forEach { (name, count) ->
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(name, style = MaterialTheme.typography.bodySmall)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                Text(
+                  text = name,
+                  style = MaterialTheme.typography.bodySmall,
+                  // Same as the list breakdown: the tag name yields first.
+                  modifier = Modifier.weight(1f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
                 Text("$count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
               }
               Spacer(Modifier.height(4.dp))
@@ -404,6 +465,9 @@ fun AnalyticsScreen(
   }
 }
 
+/** One KPI tile, kept together so the row can decide how many fit on a line. */
+private data class KpiMetric(val label: String, val value: String, val icon: ImageVector)
+
 /**
  * Placeholder for a chart with nothing to plot. Without it an empty series rendered as a large
  * blank card containing only a baseline, which read as a broken chart rather than "no data".
@@ -413,7 +477,9 @@ private fun ChartEmptyState(message: String, testTag: String) {
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .height(120.dp)
+      // Minimum, not fixed: the 75-character message needs ~190dp at 200% and a fixed 120dp
+      // box clipped it away entirely. The 120dp floor still reserves the plot's height.
+      .heightIn(min = 120.dp)
       .testTag(testTag),
     verticalArrangement = Arrangement.Center,
     horizontalAlignment = Alignment.CenterHorizontally

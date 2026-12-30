@@ -24,6 +24,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.sync.calendar.CalendarSyncProgress
@@ -40,6 +44,8 @@ internal fun CalendarSyncProgressCard(
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  // One right gutter for the card's text and bar; see the Column comment below.
+  val endGutter = 16.dp
   val failed = progress.stage == CalendarSyncStage.FAILED
   val containerColor = when {
     failed -> MaterialTheme.colorScheme.errorContainer
@@ -55,13 +61,20 @@ internal fun CalendarSyncProgressCard(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .padding(horizontal = 16.dp, vertical = 4.dp)
+      // The card reports a run that changes stage and percent on its own, so it is a polite
+      // live region: the headline and percent are announced as they move instead of the user
+      // having to hunt for them.
+      .semantics { liveRegion = LiveRegionMode.Polite }
       .testTag("calendar_sync_progress_card"),
     shape = RoundedCornerShape(NyxRadius.chip),
     color = containerColor
   ) {
     Column(
-      modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+      // The container used to pad end = 4.dp while three children each re-added
+      // padding(end = 10.dp) — three different right insets in one card. The container now
+      // carries no end padding (the trailing IconButton's own 48dp box supplies the gutter
+      // through its 17dp internal inset) and the content children share endGutter.
+      modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
       Row(
@@ -96,7 +109,7 @@ internal fun CalendarSyncProgressCard(
             style = MaterialTheme.typography.labelMedium,
             color = contentColor,
             modifier = Modifier
-              .padding(end = 10.dp)
+              .padding(end = endGutter)
               .testTag("calendar_sync_progress_percent")
           )
         } else {
@@ -120,7 +133,7 @@ internal fun CalendarSyncProgressCard(
           style = MaterialTheme.typography.labelSmall,
           color = contentColor,
           modifier = Modifier
-            .padding(end = 10.dp)
+            .padding(end = endGutter)
             .testTag("calendar_sync_progress_detail")
         )
       }
@@ -130,9 +143,14 @@ internal fun CalendarSyncProgressCard(
           progress = { progress.fraction },
           modifier = Modifier
             .fillMaxWidth()
-            .padding(end = 10.dp)
+            .padding(end = endGutter)
             .height(4.dp)
-            .clip(RoundedCornerShape(2.dp))
+            // NyxRadius.dot, not an inline 2.dp: the bar radius is a token like every other
+            // corner in the app.
+            .clip(RoundedCornerShape(NyxRadius.dot))
+            // The bar itself carries no text, so the percentage was invisible to a screen
+            // reader. Spelling it out makes the card the one place that reports progress.
+            .semantics { contentDescription = "Calendar sync ${progress.percent} percent" }
             .testTag("calendar_sync_progress_bar"),
           color = contentColor,
           trackColor = contentColor.copy(alpha = 0.25f)

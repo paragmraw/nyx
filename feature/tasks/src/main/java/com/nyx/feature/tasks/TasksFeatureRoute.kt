@@ -28,7 +28,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -48,7 +51,6 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -67,18 +69,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxScrollAwareFab
 import com.nyx.core.designsystem.components.NyxSurfaceCard
+import com.nyx.core.designsystem.theme.NyxRadius
 import com.nyx.core.domain.model.BooleanOperator
 import com.nyx.core.domain.model.FilterDateScope
 import com.nyx.core.domain.model.ListKind
@@ -110,13 +115,17 @@ fun TasksFeatureRoute(
     }
   }
 
-  var showQuickAdd by remember { mutableStateOf(false) }
-  var quickAddSectionId by remember { mutableStateOf<String?>(null) }
-  var draftInput by remember { mutableStateOf("") }
-  var showCreateListDialog by remember { mutableStateOf(false) }
-  var showCreateFilterDialog by remember { mutableStateOf(false) }
-  var showCreateSectionDialog by remember { mutableStateOf(false) }
-  var showTemplatesDialog by remember { mutableStateOf(false) }
+  // Saveable: rotating or folding the phone with the capture dialog open dropped what you had
+  // typed, because these lived in plain `remember`.
+  var showQuickAdd by rememberSaveable { mutableStateOf(false) }
+  var quickAddSectionId by rememberSaveable { mutableStateOf<String?>(null) }
+  var draftInput by rememberSaveable { mutableStateOf("") }
+  var showCreateListDialog by rememberSaveable { mutableStateOf(false) }
+  var showCreateFilterDialog by rememberSaveable { mutableStateOf(false) }
+  var showCreateSectionDialog by rememberSaveable { mutableStateOf(false) }
+  var showTemplatesDialog by rememberSaveable { mutableStateOf(false) }
+  // Menu expansions stay in `remember`: a restored menu floating over a freshly composed toolbar
+  // is worse than no menu, and neither holds user input.
   var showViewModeMenu by remember { mutableStateOf(false) }
   var showListMenu by remember { mutableStateOf(false) }
 
@@ -205,14 +214,23 @@ fun TasksFeatureRoute(
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
           ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // The label group is weighted: four unweighted IconButtons claim a fixed 192dp, which
+            // at 200% text left "12 selected" no room and it pushed the trash button off the card.
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
               IconButton(onClick = viewModel::clearSelection) {
                 Icon(Icons.Rounded.Close, contentDescription = "Cancel multi-select")
               }
-              Text("${state.selectedTaskIds.size} selected", style = MaterialTheme.typography.titleSmall)
+              Text(
+                text = "${state.selectedTaskIds.size} selected",
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
             }
             Row {
               IconButton(onClick = viewModel::bulkComplete) {
@@ -278,7 +296,13 @@ fun TasksFeatureRoute(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          // `fill = false` so the label row takes only what it needs, but Weight bounds it:
+          // the view-mode label grew with the font scale and shoved Undo/Redo and the overflow
+          // button (a fixed 48dp) past the right edge of the row.
+          modifier = Modifier.weight(1f, fill = false),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
           Box {
             TextButton(
               onClick = { showViewModeMenu = true },
@@ -301,7 +325,9 @@ fun TasksFeatureRoute(
                   ListViewMode.KANBAN -> "Board"
                   ListViewMode.TIMELINE -> "Timeline"
                 },
-                style = MaterialTheme.typography.labelLarge
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
             }
             DropdownMenu(
@@ -391,14 +417,31 @@ fun TasksFeatureRoute(
         when (state.viewMode) {
           ListViewMode.LIST -> {
             if (state.tasks.isEmpty()) {
-              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                NyxEmptyState(
-                  icon = Icons.Outlined.CheckCircle,
-                  title = "Nothing here yet",
-                  subtitle = "Add your first task. You can type naturally, like \"Call Sam tomorrow at 9am\".",
-                  actionLabel = "Add a task",
-                  onAction = { showQuickAdd = true }
-                )
+              // The empty state was a Box centred in a non-scrolling parent, so at 200% text its
+              // own height outgrew the screen and "Add your first task…" plus the button were cut
+              // off behind the FAB and the bottom bar. As a single lazy item it scrolls like the
+              // list it replaces, and the 96dp bottom padding keeps the FAB clear of the button.
+              // NOTE: TasksWorkspaceUiState exposes no loading flag — `tasks` is empty both before
+              // the first emission and for a genuinely empty list — so this can still flash for a
+              // frame on a cold start. Suppressing that needs an `isLoading` on the state class.
+              LazyColumn(
+                state = tasksListState,
+                modifier = Modifier
+                  .fillMaxSize()
+                  .wrapContentWidth(Alignment.CenterHorizontally)
+                  .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.Center
+              ) {
+                item {
+                  NyxEmptyState(
+                    icon = Icons.Outlined.CheckCircle,
+                    title = "Nothing here yet",
+                    subtitle = "Add your first task. You can type naturally, like \"Call Sam tomorrow at 9am\".",
+                    actionLabel = "Add a task",
+                    onAction = { showQuickAdd = true }
+                  )
+                }
               }
             } else {
               LazyColumn(
@@ -472,7 +515,10 @@ fun TasksFeatureRoute(
         }
       },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
           OutlinedTextField(
             value = draftInput,
             onValueChange = { draftInput = it },
@@ -482,7 +528,20 @@ fun TasksFeatureRoute(
           if (liveParsed.detectedBadges.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
               liveParsed.detectedBadges.forEach { badge ->
-                AssistChip(onClick = {}, label = { Text(badge) })
+                // A readout of what the parser understood, not a control. As an
+                // `AssistChip(onClick = {})` each badge was a focusable button that announced
+                // itself as actionable and then did nothing when activated.
+                Surface(
+                  shape = RoundedCornerShape(NyxRadius.chip),
+                  color = MaterialTheme.colorScheme.secondaryContainer,
+                  contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ) {
+                  Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                  )
+                }
               }
             }
           }
@@ -506,13 +565,18 @@ fun TasksFeatureRoute(
 
   // Create New List / Note List Dialog
   if (showCreateListDialog) {
-    var listName by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf(ListKind.TASK_LIST) }
+    var listName by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf(ListKind.TASK_LIST) }
     AlertDialog(
       onDismissRequest = { showCreateListDialog = false },
       title = { Text("New List") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Scrollable body: the AlertDialog text slot gives no scroll of its own, so at 200% text
+        // the last field of a multi-row dialog sat under the button row.
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
           OutlinedTextField(value = listName, onValueChange = { listName = it }, label = { Text("List name") }, singleLine = true)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = kind == ListKind.TASK_LIST, onClick = { kind = ListKind.TASK_LIST }, label = { Text("Task List") })
@@ -532,16 +596,21 @@ fun TasksFeatureRoute(
 
   // Create Custom Smart Filter Dialog
   if (showCreateFilterDialog) {
-    var filterName by remember { mutableStateOf("") }
-    var keyword by remember { mutableStateOf("") }
-    var selectedPriority by remember { mutableStateOf<TaskPriority?>(TaskPriority.HIGH) }
-    var dateScope by remember { mutableStateOf(FilterDateScope.NEXT_7_DAYS) }
-    var op by remember { mutableStateOf(BooleanOperator.AND) }
+    var filterName by rememberSaveable { mutableStateOf("") }
+    var keyword by rememberSaveable { mutableStateOf("") }
+    var selectedPriority by rememberSaveable { mutableStateOf<TaskPriority?>(TaskPriority.HIGH) }
+    var dateScope by rememberSaveable { mutableStateOf(FilterDateScope.NEXT_7_DAYS) }
+    var op by rememberSaveable { mutableStateOf(BooleanOperator.AND) }
     AlertDialog(
       onDismissRequest = { showCreateFilterDialog = false },
       title = { Text("New Custom Filter") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Three chip groups plus two fields is well over a screen at 200% text, and the text slot
+        // does not scroll on its own.
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
           OutlinedTextField(value = filterName, onValueChange = { filterName = it }, label = { Text("Filter name") }, singleLine = true)
           OutlinedTextField(value = keyword, onValueChange = { keyword = it }, label = { Text("Keyword (optional)") }, singleLine = true)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -578,7 +647,7 @@ fun TasksFeatureRoute(
 
   // Create Kanban Section Dialog
   if (showCreateSectionDialog) {
-    var secTitle by remember { mutableStateOf("") }
+    var secTitle by rememberSaveable { mutableStateOf("") }
     val activeListId = (state.destination as? TaskDestination.UserList)?.listId ?: state.lists.firstOrNull()?.id
     AlertDialog(
       onDismissRequest = { showCreateSectionDialog = false },
@@ -602,7 +671,12 @@ fun TasksFeatureRoute(
       onDismissRequest = { showTemplatesDialog = false },
       title = { Text("Task Templates") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // A list of template cards is easily taller than the dialog viewport at 200% text, and the
+        // text slot has no scroll of its own.
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
           state.templates.forEach { tpl ->
             NyxSurfaceCard(
               modifier = Modifier.fillMaxWidth(),

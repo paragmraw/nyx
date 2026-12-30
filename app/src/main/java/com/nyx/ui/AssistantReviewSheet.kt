@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,10 +53,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,9 +91,11 @@ fun AssistantReviewSheet(
   onRequestRevision: (AssistantProposal, String) -> Unit
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  // The notes map is a SnapshotStateMap, which rememberSaveable cannot write to a Bundle, so it
+  // stays a plain remember. The two text fields are Strings and survive sheet recreation.
   val expandedNotes = remember(proposal.id) { mutableStateMapOf<String, Boolean>() }
-  var newTaskTitle by remember(proposal.id) { mutableStateOf("") }
-  var revisionFeedback by remember(proposal.id) { mutableStateOf("") }
+  var newTaskTitle by rememberSaveable(proposal.id) { mutableStateOf("") }
+  var revisionFeedback by rememberSaveable(proposal.id) { mutableStateOf("") }
 
   val isPending = proposal.status == ProposalStatus.PENDING_REVIEW
   val selectedCount = proposal.items.count { it.isSelected }
@@ -109,7 +114,10 @@ fun AssistantReviewSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        // This sheet is its own window, so the shell's inset handling does not reach it: without
+        // imePadding the keyboard covered the focused field and the sticky Approve footer.
         .navigationBarsPadding()
+        .imePadding()
         .padding(horizontal = 16.dp)
     ) {
       // Sheet header
@@ -160,8 +168,11 @@ fun AssistantReviewSheet(
       LazyColumn(
         modifier = Modifier
           .fillMaxWidth()
-          .weight(1f, fill = false)
-          .heightIn(max = 460.dp),
+          // fill = false let the list shrink to a single row while the sheet was still growing,
+          // and the fixed 460dp cap then clipped it again at 200%. The list now takes the space
+          // the sheet gives it and keeps a usable minimum.
+          .weight(1f)
+          .heightIn(min = 280.dp),
         contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
@@ -292,10 +303,14 @@ fun AssistantReviewSheet(
             .padding(vertical = 12.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          Row(
+          // Three unweighted children in a plain Row meant the primary action was measured last
+          // and clipped to "App…" at 200% font scale. A FlowRow lets Approve drop to its own line
+          // and keep its full label instead.
+          FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
           ) {
             TextButton(
               onClick = { onReject(proposal.id) },
@@ -314,7 +329,6 @@ fun AssistantReviewSheet(
             ) {
               Text("Save Edits")
             }
-            Spacer(Modifier.weight(1f))
             Button(
               onClick = { onApprove(proposal.id) },
               enabled = !isBusy && selectedCount > 0,
@@ -322,7 +336,7 @@ fun AssistantReviewSheet(
             ) {
               Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Approve ($selectedCount)", maxLines = 1)
+              Text("Approve ($selectedCount)")
             }
           }
         }
@@ -360,6 +374,10 @@ private fun ProposedTaskEditCard(
 ) {
   val semantic = LocalNyxColors.current
   val startIndent = (depth.coerceAtMost(2) * 20).dp
+  // At 200% font scale the checkbox plus the two icon buttons left the title field about a third
+  // of the row, which is the only place the user can actually type. They drop to a second row
+  // instead of squeezing it.
+  val stackHeaderActions = LocalDensity.current.fontScale > 1.3f
 
   Row(
     modifier = Modifier
@@ -413,20 +431,28 @@ private fun ProposedTaskEditCard(
             maxLines = 2,
             modifier = Modifier.weight(1f)
           )
-          IconButton(onClick = onToggleNotes) {
-            Icon(
-              imageVector = if (notesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-              contentDescription = if (notesExpanded) "Hide notes" else "Show notes"
+          if (!stackHeaderActions) {
+            ProposedTaskActions(
+              notesExpanded = notesExpanded,
+              editable = editable,
+              onToggleNotes = onToggleNotes,
+              onRemove = onRemove
             )
           }
-          if (editable) {
-            IconButton(onClick = onRemove) {
-              Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "Remove item",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
+        }
+
+        if (stackHeaderActions) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            ProposedTaskActions(
+              notesExpanded = notesExpanded,
+              editable = editable,
+              onToggleNotes = onToggleNotes,
+              onRemove = onRemove
+            )
           }
         }
 
@@ -513,6 +539,30 @@ private fun ProposedTaskEditCard(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun ProposedTaskActions(
+  notesExpanded: Boolean,
+  editable: Boolean,
+  onToggleNotes: () -> Unit,
+  onRemove: () -> Unit
+) {
+  IconButton(onClick = onToggleNotes) {
+    Icon(
+      imageVector = if (notesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+      contentDescription = if (notesExpanded) "Hide notes" else "Show notes"
+    )
+  }
+  if (editable) {
+    IconButton(onClick = onRemove) {
+      Icon(
+        imageVector = Icons.Rounded.DeleteOutline,
+        contentDescription = "Remove item",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant
+      )
     }
   }
 }

@@ -12,20 +12,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -38,6 +43,7 @@ import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -52,17 +58,25 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
@@ -84,8 +98,10 @@ import com.nyx.core.domain.model.TaskStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TaskListCard(
   task: TaskItem,
@@ -99,6 +115,9 @@ fun TaskListCard(
   modifier: Modifier = Modifier
 ) {
   val semantic = LocalNyxColors.current
+  // The row menu is remembered (saveable) per task rather than per list slot: before, it lived in
+  // `remember` inside the LazyColumn item, so scrolling the row off screen reset it mid-interaction.
+  var showRowMenu by rememberSaveable(task.id) { mutableStateOf(false) }
   val dismissState = rememberSwipeToDismissBoxState(
     confirmValueChange = { value ->
       when (value) {
@@ -146,8 +165,23 @@ fun TaskListCard(
         .fillMaxWidth()
         .combinedClickable(
           onClick = { if (inMultiSelectMode) onToggleSelect() else onOpenDetail() },
-          onLongClick = onToggleSelect
+          onLongClick = onToggleSelect,
+          // Without labels TalkBack read the row as a bare "double tap to activate" and had no
+          // idea what a long press does. Swiping was also the only route to Complete/Postpone,
+          // and a swipe does not exist for a screen-reader user, so both gestures are mirrored
+          // as custom accessibility actions below.
+          onClickLabel = if (inMultiSelectMode) "Select task" else "Open details",
+          onLongClickLabel = if (inMultiSelectMode) "Select task" else "Select",
+          role = Role.Button
         )
+        .semantics {
+          customActions = listOf(
+            CustomAccessibilityAction("Postpone one day") { onPostpone(); true },
+            CustomAccessibilityAction(
+              if (task.status == TaskStatus.COMPLETED) "Mark not completed" else "Complete"
+            ) { onToggleComplete(); true }
+          )
+        }
         .testTag("task_card_${task.id}"),
       contentPadding = PaddingValues(12.dp)
     ) {
@@ -188,10 +222,12 @@ fun TaskListCard(
 
         // A completed row settles rather than switching state. The colour channel is dimmed,
         // which pairs with the strikethrough already on the title and gives the row a second,
-        // non-colour signal that it is done.
+        // non-colour signal that it is done. The dimming stops at 0.80: at 0.55 the metadata line
+        // (already onSurfaceVariant) fell to roughly 2.6:1 and became unreadable, so the
+        // strikethrough carries the state and the alpha only hints at it.
         val settled = task.status == TaskStatus.COMPLETED
         val contentAlpha by animateFloatAsState(
-          targetValue = if (settled) 0.55f else 1f,
+          targetValue = if (settled) 0.80f else 1f,
           animationSpec = NyxMotion.effects(),
           label = "taskRowSettled"
         )
@@ -210,10 +246,13 @@ fun TaskListCard(
             )
           }
 
-          Row(
+          // FlowRow, not Row: due date + recurrence + checklist + two tags is up to five chips in
+          // a row that has already given up a checkbox and two buttons, so at 200% text the
+          // trailing items were simply clipped off the card.
+          FlowRow(
             modifier = Modifier.padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp)
           ) {
             if (task.dueMillis != null) {
               val isOverdue = task.status == TaskStatus.ACTIVE && task.dueMillis!! < System.currentTimeMillis()
@@ -254,11 +293,52 @@ fun TaskListCard(
         }
 
         if (task.priority != TaskPriority.NONE) {
-          PriorityBadge(priority = task.priority)
+          PriorityBadge(
+            priority = task.priority,
+            // Capped rather than weighted. A weighted badge is given a fixed share of the row even
+            // when its label is short (Row does not hand the unused part back to the title), which
+            // left a hole beside the button and still halved the title. The cap bounds how much
+            // the badge can take from the title at 200% text, and the badge's own two-line label
+            // ellipsises inside it.
+            modifier = Modifier.widthIn(max = 96.dp)
+          )
         }
-        if (!task.isNote && task.status == TaskStatus.ACTIVE) {
-          IconButton(onClick = onStartFocus) {
-            Icon(Icons.Outlined.Timer, contentDescription = "Focus on task", modifier = Modifier.size(18.dp))
+        if (!task.isNote) {
+          // Focus used to sit here as its own 48dp IconButton. Together with the checkbox and an
+          // unweighted PriorityBadge that left the title about 100dp at 200% text, so the action
+          // moved into a per-row overflow menu alongside Complete and Postpone.
+          Box {
+            IconButton(onClick = { showRowMenu = true }) {
+              Icon(Icons.Rounded.MoreVert, contentDescription = "More actions for ${task.title}")
+            }
+            DropdownMenu(expanded = showRowMenu, onDismissRequest = { showRowMenu = false }) {
+              if (task.status == TaskStatus.ACTIVE) {
+                DropdownMenuItem(
+                  text = { Text("Start focus") },
+                  leadingIcon = { Icon(Icons.Outlined.Timer, contentDescription = null) },
+                  onClick = {
+                    showRowMenu = false
+                    onStartFocus()
+                  }
+                )
+              }
+              DropdownMenuItem(
+                text = { Text("Postpone one day") },
+                onClick = {
+                  showRowMenu = false
+                  onPostpone()
+                }
+              )
+              DropdownMenuItem(
+                text = {
+                  Text(if (task.status == TaskStatus.COMPLETED) "Mark not completed" else "Complete")
+                },
+                onClick = {
+                  showRowMenu = false
+                  onToggleComplete()
+                }
+              )
+            }
           }
         }
       }
@@ -277,6 +357,10 @@ fun TaskKanbanBoardView(
   modifier: Modifier = Modifier
 ) {
   val columns: List<Pair<String?, String>> = listOf(null to "Backlog") + sections.map { it.id to it.title }
+  // A 276dp column is about twenty characters of titleMedium, so at 200% text the card titles and
+  // the column header were down to a couple of glyphs. Let the column grow with the font scale,
+  // capped so one column still leaves a sliver of the neighbour visible as a scroll affordance.
+  val columnWidth = (276 * LocalDensity.current.fontScale.coerceAtMost(1.5f)).dp
   LazyRow(
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -285,15 +369,22 @@ fun TaskKanbanBoardView(
     items(columns, key = { it.first ?: "backlog" }) { (secId, title) ->
       val colTasks = tasks.filter { it.sectionId == secId }
       NyxSurfaceCard(
-        modifier = Modifier.width(276.dp),
+        modifier = Modifier.width(columnWidth),
         contentPadding = PaddingValues(12.dp)
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("$title (${colTasks.size})", style = MaterialTheme.typography.titleMedium)
+          // Weighted + single line: unweighted, the "Title (3)" header measured at its full
+          // intrinsic width and pushed the add button off the 276dp card at large text sizes.
+          Text(
+            text = "$title (${colTasks.size})",
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+          )
           IconButton(onClick = { onQuickAddInSection(secId) }) {
             Icon(Icons.Rounded.Add, contentDescription = "Add card to $title")
           }
@@ -301,13 +392,21 @@ fun TaskKanbanBoardView(
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           items(colTasks, key = { it.id }) { task ->
-            var showMoveMenu by remember { mutableStateOf(false) }
+            // Saveable so rotation (and scrolling the column off screen) does not leave a menu
+            // flagged as open with nothing showing.
+            var showMoveMenu by rememberSaveable(task.id) { mutableStateOf(false) }
             NyxSurfaceCard(
               modifier = Modifier.fillMaxWidth(),
               contentPadding = PaddingValues(10.dp),
               onClick = { onOpenDetail(task.id) }
             ) {
-              Text(task.title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+              // `maxLines` without `overflow` clipped the second line mid-glyph.
+              Text(
+                task.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+              )
               Spacer(Modifier.height(6.dp))
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -356,6 +455,10 @@ fun TaskTimelineGanttView(
   val dayFmt = remember { SimpleDateFormat("EEE d", Locale.getDefault()) }
   val days = remember { (0..13).map { todayStart + it * dayMillis } }
   val semantic = LocalNyxColors.current
+  // A fixed 132dp label column fits about twelve characters of bodySmall; at 200% text that was
+  // one or two glyphs and an ellipsis, so the row had no identifiable name. The column widens with
+  // the font scale, capped so the day grid still gets most of the width.
+  val labelWidth = (132 * LocalDensity.current.fontScale.coerceAtMost(1.6f)).dp
 
   if (tasks.isEmpty()) {
     NyxEmptyState(
@@ -369,11 +472,14 @@ fun TaskTimelineGanttView(
   Column(
     modifier = modifier
       .fillMaxSize()
+      // Both axes. Horizontal scrolling alone meant a board with more than about a screen of
+      // tasks simply ran off the bottom: those rows could not be reached at all.
+      .verticalScroll(rememberScrollState())
       .horizontalScroll(rememberScrollState())
       .padding(16.dp)
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      Spacer(Modifier.width(132.dp))
+      Spacer(Modifier.width(labelWidth))
       days.forEach { dayMs ->
         Text(
           text = dayFmt.format(Date(dayMs)),
@@ -401,13 +507,15 @@ fun TaskTimelineGanttView(
           style = MaterialTheme.typography.bodySmall,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.width(132.dp)
+          modifier = Modifier.width(labelWidth)
         )
         Spacer(Modifier.width((startDayIdx * 70).dp))
         Box(
           modifier = Modifier
             .width((spanDays * 68).dp)
-            .height(28.dp)
+            // `heightIn(min = …)`, not a fixed `height`: a labelSmall line at 200% text needs 32dp
+            // and the fixed 28dp box clipped the label vertically right through the middle of it.
+            .heightIn(min = 28.dp)
             .clip(RoundedCornerShape(NyxRadius.chip))
             .background(barColor.copy(alpha = 0.85f))
             .padding(horizontal = 8.dp),
@@ -426,12 +534,23 @@ fun TaskTimelineGanttView(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskSummaryCard(
   markdownSummary: String,
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  // Copying wrote to the clipboard silently: nothing on screen or in TalkBack confirmed it, so
+  // there was no way to tell a successful copy from a missed tap. The label flips to "Copied" for
+  // two seconds and the change is announced — a snackbar would need a host the card cannot assume.
+  var justCopied by remember { mutableStateOf(false) }
+  LaunchedEffect(justCopied) {
+    if (justCopied) {
+      delay(2.seconds)
+      justCopied = false
+    }
+  }
   NyxSurfaceCard(modifier = modifier.fillMaxWidth()) {
     Text("Automated Completion Summary", style = MaterialTheme.typography.titleMedium)
     Spacer(Modifier.height(8.dp))
@@ -440,14 +559,22 @@ fun TaskSummaryCard(
       style = MaterialTheme.typography.bodySmall.copy(fontFamily = NyxMonoFont)
     )
     Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      OutlinedButton(onClick = {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Nyx Summary", markdownSummary))
-      }) {
+    // FlowRow: "Copy Markdown" + "Export" as a plain Row clipped both labels at 200% text.
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      OutlinedButton(
+        onClick = {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+          cm.setPrimaryClip(ClipData.newPlainText("Nyx Summary", markdownSummary))
+          justCopied = true
+        },
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+      ) {
         Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Copy Markdown")
+        Text(if (justCopied) "Copied" else "Copy Markdown")
       }
       Button(onClick = {
         val share = Intent(Intent.ACTION_SEND).apply {

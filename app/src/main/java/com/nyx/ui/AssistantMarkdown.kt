@@ -6,19 +6,19 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -37,8 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -46,11 +49,10 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nyx.core.designsystem.theme.NyxMonoFont
 import com.nyx.core.designsystem.theme.NyxRadius
 import kotlinx.coroutines.delay
@@ -705,51 +707,52 @@ internal fun AssistantMarkdownContent(
   val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
   if (blocks.isEmpty()) return
 
-  Column(
-    modifier = modifier,
-    verticalArrangement = Arrangement.spacedBy(6.dp)
-  ) {
-    blocks.forEachIndexed { index, block ->
-      when (block) {
-        is MarkdownBlock.Heading -> HeadingBlock(
-          block = block,
-          textColor = textColor,
-          isFirst = index == 0
-        )
+  // Long-press to copy: the reply is text the user routinely wants to take elsewhere, and until
+  // it was wrapped in a SelectionContainer nothing inside the bubble could be selected.
+  SelectionContainer {
+    Column(
+      modifier = modifier,
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      blocks.forEachIndexed { index, block ->
+        when (block) {
+          is MarkdownBlock.Heading -> HeadingBlock(
+            block = block,
+            textColor = textColor,
+            isFirst = index == 0
+          )
 
-        is MarkdownBlock.Paragraph -> InlineMarkdownText(
-          text = block.text,
-          style = MaterialTheme.typography.bodyMedium,
-          color = textColor
-        )
+          is MarkdownBlock.Paragraph -> InlineMarkdownText(
+            text = block.text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = textColor
+          )
 
-        is MarkdownBlock.BulletList -> BulletListBlock(
-          block = block,
-          textColor = textColor
-        )
+          is MarkdownBlock.BulletList -> BulletListBlock(
+            block = block,
+            textColor = textColor
+          )
 
-        is MarkdownBlock.NumberedList -> NumberedListBlock(
-          block = block,
-          textColor = textColor
-        )
+          is MarkdownBlock.NumberedList -> NumberedListBlock(
+            block = block,
+            textColor = textColor
+          )
 
-        is MarkdownBlock.Blockquote -> BlockquoteBlock(
-          block = block,
-          textColor = textColor
-        )
+          is MarkdownBlock.Blockquote -> BlockquoteBlock(block = block)
 
-        is MarkdownBlock.CodeBlock -> CodeBlockCard(block = block)
+          is MarkdownBlock.CodeBlock -> CodeBlockCard(block = block)
 
-        is MarkdownBlock.Table -> TableCard(
-          block = block,
-          textColor = textColor
-        )
+          is MarkdownBlock.Table -> TableCard(
+            block = block,
+            textColor = textColor
+          )
 
-        MarkdownBlock.Divider -> HorizontalDivider(
-          modifier = Modifier.padding(vertical = 2.dp),
-          thickness = 1.dp,
-          color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-        )
+          MarkdownBlock.Divider -> HorizontalDivider(
+            modifier = Modifier.padding(vertical = 2.dp),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+          )
+        }
       }
     }
   }
@@ -766,7 +769,13 @@ private fun HeadingBlock(
     2 -> MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
     else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
   }
-  val headingColor = if (block.level <= 3) textColor else textColor.copy(alpha = 0.88f)
+  val headingColor = if (block.level <= 3) {
+    textColor
+  } else {
+    // Deep headings used to be the body colour at 88% alpha, which only cost contrast. The
+    // quieter tone token says "sub-heading" without eroding legibility.
+    MaterialTheme.colorScheme.onSurfaceVariant
+  }
   InlineMarkdownText(
     text = block.text,
     style = style,
@@ -822,13 +831,6 @@ private fun NumberedListBlock(
   block: MarkdownBlock.NumberedList,
   textColor: Color
 ) {
-  val maxDigits = remember(block.items) {
-    block.items.maxOfOrNull { it.number.length } ?: 1
-  }
-  val prefixWidth = remember(maxDigits) {
-    (maxDigits * 8 + 12).dp.coerceAtLeast(22.dp)
-  }
-
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     block.items.forEach { item ->
       Row(
@@ -842,8 +844,11 @@ private fun NumberedListBlock(
             fontWeight = FontWeight.Medium
           ),
           color = MaterialTheme.colorScheme.primary,
-          textAlign = TextAlign.End,
-          modifier = Modifier.width(prefixWidth)
+          // The prefix used to be a fixed dp width derived from the digit count, so at 200% font
+          // scale "10." wrapped inside its own column. Letting the glyphs size the prefix keeps
+          // the number whole at any scale.
+          softWrap = false,
+          maxLines = 1
         )
         InlineMarkdownText(
           text = item.text,
@@ -857,10 +862,8 @@ private fun NumberedListBlock(
 }
 
 @Composable
-private fun BlockquoteBlock(
-  block: MarkdownBlock.Blockquote,
-  textColor: Color
-) {
+private fun BlockquoteBlock(block: MarkdownBlock.Blockquote) {
+  val railColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
   Surface(
     modifier = Modifier.fillMaxWidth(),
     shape = RoundedCornerShape(
@@ -871,26 +874,25 @@ private fun BlockquoteBlock(
     ),
     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
   ) {
-    Row(
+    InlineMarkdownText(
+      text = block.text,
+      style = MaterialTheme.typography.bodyMedium,
+      // Was the body colour at 90% alpha: the quote lost contrast for nothing, since the rail
+      // and the tinted surface already say "this is a quote".
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier
         .fillMaxWidth()
-        .height(IntrinsicSize.Min)
-    ) {
-      Box(
-        modifier = Modifier
-          .width(3.dp)
-          .fillMaxHeight()
-          .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
-      )
-      InlineMarkdownText(
-        text = block.text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = textColor.copy(alpha = 0.9f),
-        modifier = Modifier
-          .weight(1f)
-          .padding(horizontal = 10.dp, vertical = 8.dp)
-      )
-    }
+        // The rail used to be a Row with IntrinsicSize.Min and a fillMaxHeight Box, which paid an
+        // intrinsic measurement pass on every quote in the chat LazyColumn. Drawing it behind the
+        // text costs nothing extra.
+        .drawBehind {
+          drawRect(
+            color = railColor,
+            size = Size(3.dp.toPx(), size.height)
+          )
+        }
+        .padding(start = 13.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+    )
   }
 }
 
@@ -965,10 +967,9 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
       ) {
         Text(
           text = block.code,
-          style = MaterialTheme.typography.bodySmall.copy(
-            fontFamily = NyxMonoFont,
-            lineHeight = 18.sp
-          ),
+          // No inline lineHeight here: the 18.sp literal was tighter than bodySmall's own 19.sp
+          // token, so scaled-up code overlapped its own ascenders and descenders.
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = NyxMonoFont),
           color = MaterialTheme.colorScheme.onSurface,
           softWrap = false
         )
@@ -977,6 +978,18 @@ private fun CodeBlockCard(block: MarkdownBlock.CodeBlock) {
   }
 }
 
+/**
+ * Width of one Markdown table column, in dp, for [chars] characters of content at the current
+ * [fontScale]. Shared with the assistant artifact table so both size their columns the same way.
+ *
+ * The width used to come from the character count alone (`chars * 7.5f + 24f`), so at 200% font
+ * scale every cell needed twice the room it had been given and wrapped into a tower of single
+ * words. Dividing by the font scale keeps roughly the same number of characters per line at any
+ * scale, and the 120dp floor stops a short cell from collapsing to a per-character column.
+ */
+internal fun markdownColumnWidthDp(chars: Int, fontScale: Float): Dp =
+  ((chars * 7.5f + 24f) / fontScale.coerceAtLeast(1f)).dp.coerceIn(120.dp, 200.dp)
+
 @Composable
 private fun TableCard(
   block: MarkdownBlock.Table,
@@ -984,15 +997,18 @@ private fun TableCard(
 ) {
   if (block.headers.isEmpty()) return
 
-  val columnWidths = remember(block.headers, block.rows) {
+  val fontScale = LocalDensity.current.fontScale
+  val columnWidths = remember(block.headers, block.rows, fontScale) {
     block.headers.indices.map { col ->
       val maxChars = maxOf(
         block.headers[col].length,
         block.rows.maxOfOrNull { it.getOrElse(col) { "" }.length } ?: 0
       )
-      (maxChars * 7.5f + 24f).dp.coerceIn(76.dp, 200.dp)
+      markdownColumnWidthDp(maxChars, fontScale)
     }
   }
+  // Hoisted so the affordance below the table can say whether there is anything left to scroll to.
+  val scrollState = rememberScrollState()
 
   Surface(
     modifier = Modifier.fillMaxWidth(),
@@ -1000,56 +1016,79 @@ private fun TableCard(
     color = MaterialTheme.colorScheme.surfaceContainerLow,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
   ) {
-    Column(
-      modifier = Modifier
-        .horizontalScroll(rememberScrollState())
-        .width(IntrinsicSize.Max)
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        block.headers.forEachIndexed { col, header ->
-          InlineMarkdownText(
-            text = header,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = textColor,
-            modifier = Modifier
-              .width(columnWidths[col])
-              .padding(horizontal = 10.dp, vertical = 8.dp)
-          )
-        }
-      }
-
-      block.rows.forEachIndexed { rowIndex, row ->
-        HorizontalDivider(
-          thickness = 0.5.dp,
-          color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+      BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val viewportWidth = maxWidth
+        // `width(IntrinsicSize.Max)` sized this column — and every child inside it — with an
+        // intrinsic measurement pass. Taking the widest of the columns and the card gives the rows
+        // and dividers one concrete width to fill, so a narrow table no longer leaves a gap.
+        val tableWidth = maxOf(
+          columnWidths.fold(0.dp) { total, width -> total + width },
+          viewportWidth
         )
-        val rowBg = if (rowIndex % 2 == 1) {
-          MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
-        } else {
-          Color.Transparent
-        }
-        Row(
+        Column(
           modifier = Modifier
-            .fillMaxWidth()
-            .background(rowBg),
-          verticalAlignment = Alignment.CenterVertically
+            .horizontalScroll(scrollState)
+            .widthIn(min = viewportWidth)
+            .width(tableWidth)
         ) {
-          block.headers.indices.forEach { col ->
-            InlineMarkdownText(
-              text = row.getOrElse(col) { "" },
-              style = MaterialTheme.typography.bodySmall,
-              color = textColor,
-              modifier = Modifier
-                .width(columnWidths[col])
-                .padding(horizontal = 10.dp, vertical = 7.dp)
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            block.headers.forEachIndexed { col, header ->
+              InlineMarkdownText(
+                text = header,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = textColor,
+                modifier = Modifier
+                  .width(columnWidths[col])
+                  .padding(horizontal = 10.dp, vertical = 8.dp)
+              )
+            }
+          }
+
+          block.rows.forEachIndexed { rowIndex, row ->
+            HorizontalDivider(
+              thickness = 0.5.dp,
+              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
             )
+            val rowBg = if (rowIndex % 2 == 1) {
+              MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+            } else {
+              Color.Transparent
+            }
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .background(rowBg),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              block.headers.indices.forEach { col ->
+                InlineMarkdownText(
+                  text = row.getOrElse(col) { "" },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = textColor,
+                  modifier = Modifier
+                    .width(columnWidths[col])
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+              }
+            }
           }
         }
+      }
+      // The table scrolled sideways with no sign that it could: this only appears when there is
+      // actually more table off-screen.
+      if (scrollState.maxValue > 0) {
+        Text(
+          text = "Swipe sideways for more columns →",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
       }
     }
   }

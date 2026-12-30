@@ -14,13 +14,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -63,8 +69,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -74,6 +83,7 @@ import androidx.fragment.app.FragmentActivity
 import com.nyx.auth.QrCodeHelper
 import com.nyx.auth.QrCodeScannerView
 import com.nyx.auth.findFragmentActivity
+import com.nyx.core.designsystem.theme.NyxMonoFont
 import com.nyx.core.network.api.LinkedDeviceSummary
 import com.nyx.core.network.api.PairingCreateResponse
 import com.nyx.core.network.api.PairingLookupResponse
@@ -130,8 +140,13 @@ fun PairingWaitDialog(
     onDismissRequest = onCancel,
     title = { Text("Link this device") },
     text = {
+      // AlertDialog's text slot is a non-scrolling Box(weight(1f, fill = false)) that clips. At
+      // 200% the QR, the instructions, the 38sp code and the countdown come to ~820dp, which
+      // pushed the instructions, the QR and the buttons out of reach entirely.
       Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
@@ -146,7 +161,12 @@ fun PairingWaitDialog(
         if (qrBitmap != null) {
           Box(
             modifier = Modifier
-              .size(200.dp)
+              // A fixed 200dp square pushed the dialog past the viewport at 200%; capping the
+              // width and deriving the height from it keeps the QR square and on screen.
+              .widthIn(max = 200.dp)
+              .aspectRatio(1f)
+              // The white backing is deliberate, not a leftover: the QR modules are black on
+              // transparent, so on Nyx's dark surface the code would not scan at all.
               .clip(MaterialTheme.shapes.medium)
               .background(Color.White)
               .alpha(if (isExpired) 0.25f else 1f)
@@ -157,23 +177,23 @@ fun PairingWaitDialog(
               bitmap = qrBitmap.asImageBitmap(),
               contentDescription = "Device pairing QR code",
               modifier = Modifier
-                .size(184.dp)
+                .fillMaxSize()
                 .testTag("pairing_wait_qr_image")
             )
           }
         }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp)
+        // FlowRow rather than Row: at 200% the 38sp code plus the Copy button no longer fit on
+        // one line, and the button was being pushed off the edge of the dialog.
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.Center,
+          itemVerticalAlignment = Alignment.CenterVertically
         ) {
           SelectionContainer {
             Text(
               text = formattedCode,
-              style = MaterialTheme.typography.headlineSmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold
-              ),
+              style = MaterialTheme.typography.headlineSmall.copy(fontFamily = NyxMonoFont),
               modifier = Modifier
                 .alpha(if (isExpired) 0.45f else 1f)
                 .testTag("pairing_wait_short_code")
@@ -199,11 +219,18 @@ fun PairingWaitDialog(
             ) {
               Icon(
                 imageVector = Icons.Outlined.ContentCopy,
-                contentDescription = "Copy pairing code",
+                // The button already reads "Copy"; a second label here made TalkBack say it
+                // twice ("Copy pairing code, Copy").
+                contentDescription = null,
                 modifier = Modifier.size(16.dp)
               )
               Spacer(Modifier.size(4.dp))
-              Text(if (copiedFeedback) "Copied" else "Copy")
+              Text(
+                text = if (copiedFeedback) "Copied" else "Copy",
+                // A polite live region announces the change to "Copied" — the label swaps in
+                // place, so without it the confirmation was silent to a screen reader.
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+              )
             }
           }
         }
@@ -382,8 +409,15 @@ fun ApproveDevicePairingDialog(
     onDismissRequest = onDismiss,
     title = { Text(if (approvedDeviceLabel != null) "Device linked" else "Link a New Device") },
     text = {
+      // AlertDialog's text slot does not scroll and clips. With a 220dp preview, the tab chips,
+      // the code field and up to four error texts the dialog ran well past the viewport at 200%,
+      // leaving the lookup and approve buttons unreachable. imePadding keeps the code field
+      // above the keyboard, which matters here because this dialog has its own window.
       Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .imePadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         if (approvedDeviceLabel != null) {
@@ -414,9 +448,11 @@ fun ApproveDevicePairingDialog(
             )
           }
         } else if (lookupResult == null) {
-          Row(
+          // FlowRow: two chips in a fixed Row had no room to wrap at large font scales.
+          FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             FilterChip(
               selected = selectedTab == PairingInputTab.SCAN_QR,
@@ -459,7 +495,9 @@ fun ApproveDevicePairingDialog(
                 onCameraError = { msg -> cameraError = msg },
                 modifier = Modifier
                   .fillMaxWidth()
-                  .height(220.dp)
+                  // A ceiling rather than a fixed height so the preview gives way on a short
+                  // landscape viewport instead of pushing the dialog's own buttons out.
+                  .heightIn(max = 220.dp)
                   .clip(MaterialTheme.shapes.medium)
                   .testTag("pairing_qr_scanner_view")
               )
@@ -482,7 +520,9 @@ fun ApproveDevicePairingDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("pairing_camera_fallback_message")
               )
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              // FlowRow: the two fallback actions sat in a Row, so at 200% "Enter code instead"
+              // ran off the edge of the dialog.
+              FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!hasCameraPermission) {
                   OutlinedButton(
                     onClick = {
@@ -750,7 +790,13 @@ fun PasskeysAndDevicesDialog(
               .padding(vertical = 16.dp),
             contentAlignment = Alignment.Center
           ) {
-            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            CircularProgressIndicator(
+              modifier = Modifier
+                .size(32.dp)
+                // A spinner has no text for TalkBack to fall back on, so it announced nothing
+                // at all while the lists were loading.
+                .semantics { contentDescription = "Loading passkeys and devices" }
+            )
           }
         } else {
           LazyColumn(

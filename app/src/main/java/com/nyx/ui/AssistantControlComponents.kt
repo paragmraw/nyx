@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -69,14 +71,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -228,17 +233,19 @@ private fun PulsePill(
         text = text,
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
         color = MaterialTheme.colorScheme.onSurface,
-        maxLines = 1
+        maxLines = 2
       )
       trailing?.invoke()
     }
   }
   val shape = RoundedCornerShape(NyxRadius.chip)
   val border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+  // The pill carrying the focus timer's IconButtons was ~48dp while every other pill was ~32dp, so
+  // the strip read as a ragged row. One minimum height lines them all up at any font scale.
   if (onClick != null) {
     Surface(
       onClick = onClick,
-      modifier = modifier,
+      modifier = modifier.heightIn(min = 40.dp),
       shape = shape,
       color = MaterialTheme.colorScheme.surfaceContainerHigh,
       border = border,
@@ -246,7 +253,7 @@ private fun PulsePill(
     )
   } else {
     Surface(
-      modifier = modifier,
+      modifier = modifier.heightIn(min = 40.dp),
       shape = shape,
       color = MaterialTheme.colorScheme.surfaceContainerHigh,
       border = border,
@@ -316,19 +323,29 @@ fun ControlActionCard(
   val runLabel = if (visual.isDestructive) "Confirm" else "Run"
   val resolved = action.status == ActionExecutionStatus.EXECUTED ||
     action.status == ActionExecutionStatus.DISMISSED
+  val isDismissed = action.status == ActionExecutionStatus.DISMISSED
+  // A long model-written description used to be cut at three lines with no way back. Four lines
+  // plus an explicit expander keeps the card scannable without losing the rest of the text.
+  var descriptionExpanded by remember(action.id) { mutableStateOf(false) }
+  var descriptionOverflows by remember(action.id) { mutableStateOf(false) }
 
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .testTag("action_card_${action.id}")
-      .alpha(if (action.status == ActionExecutionStatus.DISMISSED) 0.6f else 1f),
+      .testTag("action_card_${action.id}"),
     shape = MaterialTheme.shapes.medium,
-    color = if (visual.isDestructive) {
-      MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
-    } else {
-      MaterialTheme.colorScheme.surfaceContainerHigh
+    // A 60% alpha over the whole card dropped the label to roughly 3:1 and was the only sign the
+    // action had been dismissed. The text now stays at full opacity and only the surface and
+    // border step back, leaving StatusBadge("Dismissed") to carry the state.
+    color = when {
+      isDismissed -> MaterialTheme.colorScheme.surfaceContainerLow
+      visual.isDestructive -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+      else -> MaterialTheme.colorScheme.surfaceContainerHigh
     },
-    border = BorderStroke(1.dp, accent.copy(alpha = if (resolved) 0.2f else 0.45f))
+    border = BorderStroke(
+      1.dp,
+      accent.copy(alpha = if (isDismissed) 0.14f else if (resolved) 0.2f else 0.45f)
+    )
   ) {
     Column(
       modifier = Modifier.padding(12.dp),
@@ -351,18 +368,31 @@ fun ControlActionCard(
           Text(
             text = action.label,
             style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            color = MaterialTheme.colorScheme.onSurface
           )
           if (action.description.isNotBlank()) {
             Text(
               text = action.description,
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 3,
-              overflow = TextOverflow.Ellipsis
+              maxLines = if (descriptionExpanded) Int.MAX_VALUE else 4,
+              overflow = TextOverflow.Ellipsis,
+              onTextLayout = { result ->
+                if (!descriptionExpanded) descriptionOverflows = result.hasVisualOverflow
+              }
             )
+            if (descriptionOverflows || descriptionExpanded) {
+              TextButton(
+                onClick = { descriptionExpanded = !descriptionExpanded },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                modifier = Modifier.testTag("action_description_toggle_${action.id}")
+              ) {
+                Text(
+                  text = if (descriptionExpanded) "Show less" else "Show more",
+                  style = MaterialTheme.typography.labelMedium
+                )
+              }
+            }
           }
         }
       }
@@ -394,9 +424,8 @@ fun ControlActionCard(
                 text = it,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                // Model-written result text: clamping it cut off the answer to "did it work?".
+                modifier = Modifier.weight(1f)
               )
             }
           }
@@ -423,9 +452,8 @@ fun ControlActionCard(
                 text = it,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.weight(1f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                // Failure reasons are the one message the user must be able to read in full.
+                modifier = Modifier.weight(1f)
               )
             }
           }
@@ -497,7 +525,10 @@ private fun StatusBadge(text: String, color: Color) {
   Box(
     modifier = Modifier
       .clip(RoundedCornerShape(NyxRadius.chip))
-      .background(color.copy(alpha = 0.14f))
+      // A 14% tint of the text colour vanished for onSurfaceVariant, so the Dismissed badge had no
+      // container at all. A neutral container holds the pill shape and the colour stays on the
+      // text, which is where the contrast is actually read.
+      .background(MaterialTheme.colorScheme.surfaceContainerHighest)
       .padding(horizontal = 8.dp, vertical = 2.dp)
   ) {
     Text(
@@ -601,7 +632,11 @@ fun SlashCommandSuggestionsBar(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.testTag("slash_suggestion_${option.command.removePrefix("/")}")
+        // The strip is a scrolling Row, so a suggestion had no width to wrap into and its label
+        // clipped to a few characters at 200%. A 200dp cap gives the second line somewhere to go.
+        modifier = Modifier
+          .widthIn(max = 200.dp)
+          .testTag("slash_suggestion_${option.command.removePrefix("/")}")
       ) {
         Column(
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -616,7 +651,7 @@ fun SlashCommandSuggestionsBar(
             text = option.label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-            maxLines = 1
+            maxLines = 2
           )
         }
       }
@@ -640,9 +675,11 @@ fun AssistantMemorySheet(
   onDeleteMemory: (String) -> Unit
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var key by remember { mutableStateOf("") }
-  var content by remember { mutableStateOf("") }
-  var category by remember { mutableStateOf(MemoryCategories.first()) }
+  // Half-typed memories were thrown away whenever the sheet was recreated (rotation, a fold).
+  // All three fields are Strings, so they survive process death in a Bundle.
+  var key by rememberSaveable { mutableStateOf("") }
+  var content by rememberSaveable { mutableStateOf("") }
+  var category by rememberSaveable { mutableStateOf(MemoryCategories.first()) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -756,6 +793,10 @@ fun AssistantMemorySheet(
 
 @Composable
 private fun MemoryRow(memory: AssistantMemoryItem, onDelete: () -> Unit) {
+  // The key was capped at one line and the content at four, which silently truncated the user's
+  // own saved words with an ellipsis they could not get past. The row now toggles between that
+  // compact form and the full text.
+  var expanded by rememberSaveable(memory.id) { mutableStateOf(false) }
   val accent = when (memory.category.lowercase(Locale.US)) {
     "preference" -> MaterialTheme.colorScheme.primary
     "goal" -> MaterialTheme.colorScheme.tertiary
@@ -763,9 +804,11 @@ private fun MemoryRow(memory: AssistantMemoryItem, onDelete: () -> Unit) {
     else -> MaterialTheme.colorScheme.onSurfaceVariant
   }
   Surface(
+    onClick = { expanded = !expanded },
     modifier = Modifier
       .fillMaxWidth()
-      .testTag("memory_item_${memory.id}"),
+      .testTag("memory_item_${memory.id}")
+      .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
     shape = MaterialTheme.shapes.small,
     color = MaterialTheme.colorScheme.surfaceContainerHigh,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -783,7 +826,7 @@ private fun MemoryRow(memory: AssistantMemoryItem, onDelete: () -> Unit) {
           Text(
             text = memory.key,
             style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
+            maxLines = if (expanded) Int.MAX_VALUE else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
           )
@@ -792,7 +835,7 @@ private fun MemoryRow(memory: AssistantMemoryItem, onDelete: () -> Unit) {
           text = memory.content,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 4,
+          maxLines = if (expanded) Int.MAX_VALUE else 4,
           overflow = TextOverflow.Ellipsis
         )
       }
@@ -877,6 +920,10 @@ fun QuickActionsEmptyState(
     )
   )
 
+  // Two columns could not hold an icon and two lines of scaled-up text; at 200% the cards turned
+  // into a stack of ellipses, so the grid collapses to one column.
+  val columns = if (LocalDensity.current.fontScale > 1.3f) 1 else 2
+
   Column(
     modifier = modifier
       .fillMaxWidth()
@@ -890,7 +937,7 @@ fun QuickActionsEmptyState(
       modifier = Modifier.padding(horizontal = 2.dp)
     )
 
-    items.chunked(2).forEach { rowItems ->
+    items.chunked(columns).forEach { rowItems ->
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -906,7 +953,9 @@ fun QuickActionsEmptyState(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -924,25 +973,28 @@ fun QuickActionsEmptyState(
                   modifier = Modifier.size(18.dp)
                 )
               }
-              Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+              // Without the weight the column was measured at its intrinsic width and the labels
+              // clipped to "Capture to your…" even at 100% font scale.
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+              ) {
                 Text(
                   text = item.label,
-                  style = MaterialTheme.typography.titleSmall,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
+                  style = MaterialTheme.typography.titleSmall
                 )
                 Text(
                   text = item.hint,
                   style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
               }
             }
           }
         }
-        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+        // Only pad out an odd item in the two-column grid; in the single-column fallback every
+        // row holds one card and a trailing spacer would halve it.
+        if (rowItems.size == 1 && columns > 1) Spacer(Modifier.weight(1f))
       }
     }
 

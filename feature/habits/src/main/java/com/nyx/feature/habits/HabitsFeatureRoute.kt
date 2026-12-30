@@ -2,6 +2,7 @@ package com.nyx.feature.habits
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.TrackChanges
@@ -43,15 +46,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -83,6 +89,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
@@ -203,7 +212,9 @@ fun HabitsFeatureRoute(
   viewModel: HabitsViewModel = hiltViewModel()
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
-  var showCreateDialog by remember { mutableStateOf(false) }
+  // Saveable: rotating with the create dialog open used to close it and drop the form. The journal
+  // target stays in `remember` — `Habit` is not Parcelable, so it has no Saver of its own.
+  var showCreateDialog by rememberSaveable { mutableStateOf(false) }
   var journalTargetHabit by remember { mutableStateOf<Habit?>(null) }
 
   val listState = rememberLazyListState()
@@ -234,6 +245,9 @@ fun HabitsFeatureRoute(
       verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
       // First run shows the empty state, not a wall of zeroed metrics and grey heatmap cells.
+      // NOTE: HabitsUiState has no loading flag — `habits` is an empty list both before the first
+      // emission from the repository and for a genuinely habit-free account — so this can still
+      // flash for a frame on a cold start. Suppressing that needs an `isLoading` on the state.
       if (state.habits.isEmpty()) {
         item {
           NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -248,20 +262,41 @@ fun HabitsFeatureRoute(
         }
       } else {
         item {
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            NyxMetricPill(
-              label = "Today",
-              value = "${state.todayCompletionPct}%",
-              icon = Icons.Outlined.TrackChanges,
-              modifier = Modifier.weight(1f)
-            )
-            NyxMetricPill(
-              label = "Best streak",
-              value = "${state.habits.maxOfOrNull { it.bestStreak } ?: 0}d",
-              icon = Icons.Outlined.LocalFireDepartment,
-              modifier = Modifier.weight(1f),
-              accentColor = MaterialTheme.colorScheme.tertiary
-            )
+          // Two pills split ~183dp each, which is not enough for "Best streak" once the font
+          // scale passes 1.3: the label ellipsised into fragments (the same failure the Focus
+          // screen showed as "Distracti/ons"). Past that threshold they stack full-width instead.
+          if (LocalDensity.current.fontScale > 1.3f) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+              NyxMetricPill(
+                label = "Today",
+                value = "${state.todayCompletionPct}%",
+                icon = Icons.Outlined.TrackChanges,
+                modifier = Modifier.fillMaxWidth()
+              )
+              NyxMetricPill(
+                label = "Best streak",
+                value = "${state.habits.maxOfOrNull { it.bestStreak } ?: 0}d",
+                icon = Icons.Outlined.LocalFireDepartment,
+                modifier = Modifier.fillMaxWidth(),
+                accentColor = MaterialTheme.colorScheme.tertiary
+              )
+            }
+          } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              NyxMetricPill(
+                label = "Today",
+                value = "${state.todayCompletionPct}%",
+                icon = Icons.Outlined.TrackChanges,
+                modifier = Modifier.weight(1f)
+              )
+              NyxMetricPill(
+                label = "Best streak",
+                value = "${state.habits.maxOfOrNull { it.bestStreak } ?: 0}d",
+                icon = Icons.Outlined.LocalFireDepartment,
+                modifier = Modifier.weight(1f),
+                accentColor = MaterialTheme.colorScheme.tertiary
+              )
+            }
           }
         }
 
@@ -269,12 +304,27 @@ fun HabitsFeatureRoute(
           NyxSurfaceCard(modifier = Modifier.fillMaxWidth()) {
             NyxSectionHeader(
               title = "Last 4 weeks",
-              subtitle = "Each column is a day; darker means more habits completed"
+              // "Darker" was wrong: the ramp gets more saturated, not darker. And with no key there
+              // was no way to know which end meant "every habit done".
+              subtitle = "Each column is a day; stronger colour means more habits completed"
             )
           Spacer(Modifier.height(10.dp))
-          state.heatmapIntensityByOffset.chunked(7).forEach { week ->
+          // An empty cell used to be surfaceVariant, which is #1A1A18 on the dark card's #101010 —
+          // about 1.1:1, so the whole grid vanished in dark theme. outlineVariant is a step off
+          // cardSurface in both themes, and the 1dp outline hairline draws the cell's edge where
+          // the fill alone is still subtle.
+          val emptyCell = MaterialTheme.colorScheme.outlineVariant
+          val emptyCellEdge = MaterialTheme.colorScheme.outline
+          val heatTint = MaterialTheme.colorScheme.tertiary
+          val cellShape = RoundedCornerShape(NyxRadius.cell)
+          val dayFmt = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
+          fun heatColor(level: Float): Color =
+            if (level <= 0.01f) emptyCell
+            else heatTint.copy(alpha = (0.25f + level * 0.75f).coerceIn(0.25f, 1f))
+
+          state.heatmapIntensityByOffset.chunked(7).forEachIndexed { weekIndex, week ->
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              week.forEach { intensity ->
+              week.forEachIndexed { dayIndex, intensity ->
                 // The cell fades between intensities rather than snapping, so logging a habit blooms
                 // today's square out of its previous value. On first composition the same lerp
                 // doubles as a calm fill-in across the grid.
@@ -283,20 +333,60 @@ fun HabitsFeatureRoute(
                   animationSpec = NyxMotion.slowEffects(),
                   label = "heatCell"
                 )
-                val cellColor = if (animatedIntensity <= 0.01f) MaterialTheme.colorScheme.surfaceVariant
-                else MaterialTheme.colorScheme.tertiary.copy(alpha = (0.25f + animatedIntensity * 0.75f).coerceIn(0.25f, 1f))
+                val isEmptyCell = animatedIntensity <= 0.01f
+                // 28 bare Boxes were invisible to TalkBack. Each cell now carries its date and
+                // value, so the grid can be read square by square instead of not at all.
+                val dayMillis = DayMath.startOfEpochDay(
+                  state.todayEpochDay - (27 - (weekIndex * 7 + dayIndex)).toLong()
+                )
+                val percent = (animatedIntensity * 100).toInt()
                 Box(
                   modifier = Modifier
                     .weight(1f)
                     .aspectRatio(1.4f)
-                    .clip(RoundedCornerShape(NyxRadius.cell))
-                    .background(cellColor)
+                    .clip(cellShape)
+                    .background(heatColor(animatedIntensity))
+                    .then(if (isEmptyCell) Modifier.border(1.dp, emptyCellEdge, cellShape) else Modifier)
+                    .semantics {
+                      contentDescription =
+                        if (isEmptyCell) "${dayFmt.format(Date(dayMillis))}, no habits completed"
+                        else "${dayFmt.format(Date(dayMillis))}, $percent% of habits completed"
+                    }
                 )
               }
             }
           }
+          // Legend: without it the ramp had no direction. Decorative, so it stays out of semantics.
+          Spacer(Modifier.height(8.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Text(
+              text = "Less",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            listOf(0f, 0.34f, 0.67f, 1f).forEach { level ->
+              Box(
+                modifier = Modifier
+                  .size(12.dp)
+                  .clip(cellShape)
+                  .background(heatColor(level))
+                  .then(
+                    if (level <= 0.01f) Modifier.border(1.dp, emptyCellEdge, cellShape) else Modifier
+                  )
+              )
+            }
+            Text(
+              text = "More",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+          }
         }
-      }
 
         HabitSection.entries.forEach { section ->
           val sectionHabits = state.habits.filter { it.section == section }
@@ -364,7 +454,11 @@ fun HabitsFeatureRoute(
                     checked = isDone,
                     onClickLabel = if (isDone) "Mark not done" else "Check in",
                     onClick = { viewModel.checkIn(habit) },
-                    modifier = Modifier.testTag("habit_checkin_${habit.id}")
+                    modifier = Modifier.testTag("habit_checkin_${habit.id}"),
+                    // Named, so TalkBack says which habit this control belongs to, and stated, so
+                    // it does not have to infer "done" from the button's shape alone.
+                    stateLabel = if (isDone) "Completed today" else "Not completed yet",
+                    contentDescription = "Check in ${habit.name}"
                   ) {
                     if (habit.goalType == HabitGoalType.NUMERIC && !isDone) {
                       Text("+1", style = MaterialTheme.typography.titleSmall.copy(fontFamily = NyxMonoFont))
@@ -386,18 +480,23 @@ fun HabitsFeatureRoute(
   }
 
   if (showCreateDialog) {
-    var name by remember { mutableStateOf("") }
-    var quote by remember { mutableStateOf("") }
-    var section by remember { mutableStateOf(HabitSection.MORNING) }
-    var goalType by remember { mutableStateOf(HabitGoalType.BINARY) }
-    var targetStr by remember { mutableStateOf("8") }
-    var unit by remember { mutableStateOf("glasses") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var quote by rememberSaveable { mutableStateOf("") }
+    var section by rememberSaveable { mutableStateOf(HabitSection.MORNING) }
+    var goalType by rememberSaveable { mutableStateOf(HabitGoalType.BINARY) }
+    var targetStr by rememberSaveable { mutableStateOf("8") }
+    var unit by rememberSaveable { mutableStateOf("glasses") }
 
     AlertDialog(
       onDismissRequest = { showCreateDialog = false },
       title = { Text("New Habit") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The text slot of an AlertDialog does not scroll by itself, and two fields plus two chip
+        // rows is already taller than the dialog at 200% text.
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
           OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Habit name") }, singleLine = true, modifier = Modifier.testTag("habit_name_input"))
           OutlinedTextField(value = quote, onValueChange = { quote = it }, label = { Text("Motivational quote (optional)") }, singleLine = true)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -430,13 +529,22 @@ fun HabitsFeatureRoute(
   }
 
   journalTargetHabit?.let { habit ->
-    var note by remember { mutableStateOf(state.todayLogsByHabitId[habit.id]?.journalNote.orEmpty()) }
-    var mood by remember { mutableStateOf(state.todayLogsByHabitId[habit.id]?.mood ?: MoodRating.GOOD) }
+    // Keyed on the habit so switching rows resets the draft, and saveable so a rotation while the
+    // dialog is open keeps what was typed.
+    var note by rememberSaveable(habit.id) {
+      mutableStateOf(state.todayLogsByHabitId[habit.id]?.journalNote.orEmpty())
+    }
+    var mood by rememberSaveable(habit.id) {
+      mutableStateOf(state.todayLogsByHabitId[habit.id]?.mood ?: MoodRating.GOOD)
+    }
     AlertDialog(
       onDismissRequest = { journalTargetHabit = null },
       title = { Text("Check-In Journal: ${habit.name}") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MoodRating.entries.forEach { m ->
               FilterChip(selected = mood == m, onClick = { mood = m }, label = { Text(m.displayName) })

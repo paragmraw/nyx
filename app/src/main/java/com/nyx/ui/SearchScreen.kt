@@ -7,10 +7,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
@@ -27,8 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nyx.core.designsystem.components.NyxEmptyState
 import com.nyx.core.designsystem.components.NyxSurfaceCard
@@ -47,11 +48,12 @@ fun SearchScreen(
   // Search exists for one purpose, so focus the field on entry instead of making the user tap it.
   val focusRequester = remember { FocusRequester() }
   LaunchedEffect(Unit) { focusRequester.requestFocus() }
+  val focusManager = LocalFocusManager.current
 
   Column(
-    modifier = modifier
-      .fillMaxSize()
-      .wrapContentWidth(Alignment.CenterHorizontally)
+    // wrapContentWidth was a no-op here: fillMaxSize had already pinned the width, so this was
+    // only paying for a modifier node.
+    modifier = modifier.fillMaxSize()
   ) {
     OutlinedTextField(
       value = query,
@@ -70,9 +72,14 @@ fun SearchScreen(
           }
         }
       },
-      shape = CircleShape,
+      // Material's large shape rather than CircleShape: a circle on a singleLine field shrinks
+      // into a squashed oval once the field grows to fit 200% text.
+      shape = MaterialTheme.shapes.large,
       singleLine = true,
-      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+      // Search was declared as the IME action but nothing handled it, so the key did nothing.
+      // Dropping focus dismisses the keyboard and hands the results back to the user.
+      keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
     )
 
     when {
@@ -118,7 +125,9 @@ fun SearchScreen(
                       text = task.markdownBody,
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      maxLines = 2
+                      maxLines = 2,
+                      // maxLines without an overflow clipped the second line mid-glyph at 200%.
+                      overflow = TextOverflow.Ellipsis
                     )
                   }
                 }

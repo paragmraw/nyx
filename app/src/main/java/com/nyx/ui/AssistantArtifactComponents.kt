@@ -2,18 +2,16 @@ package com.nyx.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,9 +42,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -80,10 +83,13 @@ private fun artifactToneStyle(tone: AssistantArtifactTone): ArtifactToneStyle {
   val accent = when (tone) {
     AssistantArtifactTone.NEUTRAL -> colorScheme.onSurfaceVariant
     AssistantArtifactTone.ACCENT -> colorScheme.primary
-    AssistantArtifactTone.POSITIVE -> if (isDark) Color(0xFF34D399) else Color(0xFF047857)
-    AssistantArtifactTone.WARNING -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    // Positive / warning / info used to hard-code six hex literals, which meant the artifact
+    // cards ignored the user's accent palette and drifted from every other green, amber and blue
+    // in the app. The semantic tokens are already theme-aware, so `isDark` is only needed below.
+    AssistantArtifactTone.POSITIVE -> nyxColors.quadrantNotUrgentUnimportant
+    AssistantArtifactTone.WARNING -> nyxColors.priorityMedium
     AssistantArtifactTone.DANGER -> colorScheme.error
-    AssistantArtifactTone.INFO -> if (isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+    AssistantArtifactTone.INFO -> nyxColors.priorityLow
   }
 
   return if (tone == AssistantArtifactTone.NEUTRAL) {
@@ -223,8 +229,11 @@ private fun ArtifactHeader(
           text = title,
           style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
           color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis
+          // Model-written titles are often a full sentence. Unweighted beside the 6dp dot they
+          // were also measured with no reserved room, so they clipped early at 200% font scale.
+          maxLines = 3,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
         )
       }
     }
@@ -251,7 +260,10 @@ private fun MetricGridArtifactBody(
 ) {
   if (items.isEmpty()) return
 
-  val rows = remember(items) { items.chunked(2) }
+  val fontScale = LocalDensity.current.fontScale
+  // Two half-width cells could not hold a metric once the type was scaled up: at 200% the value
+  // was clipped to a couple of glyphs, so the grid collapses to one column instead.
+  val rows = remember(items, fontScale) { items.chunked(if (fontScale > 1.3f) 1 else 2) }
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -314,7 +326,7 @@ private fun MetricGridArtifactBody(
                 } else {
                   itemStyle.accent
                 },
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
               )
               if (item.subtitle.isNotBlank()) {
@@ -329,7 +341,9 @@ private fun MetricGridArtifactBody(
             }
           }
         }
-        if (rowItems.size == 1) {
+        // Only pad out an odd cell in the two-column grid; in the single-column fallback every row
+        // holds one metric and a trailing spacer would halve it.
+        if (rowItems.size == 1 && fontScale <= 1.3f) {
           Spacer(Modifier.weight(1f))
         }
       }
@@ -345,6 +359,8 @@ private fun TimelineArtifactBody(
   if (items.isEmpty()) return
 
   val hasTimeValues = remember(items) { items.any { it.value.isNotBlank() } }
+  val fontScale = LocalDensity.current.fontScale
+  val railColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
 
   Column(
     modifier = Modifier
@@ -357,9 +373,7 @@ private fun TimelineArtifactBody(
       val isLast = index == items.lastIndex
 
       Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(IntrinsicSize.Min),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         if (hasTimeValues) {
@@ -373,48 +387,53 @@ private fun TimelineArtifactBody(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-              .widthIn(min = 56.dp, max = 82.dp)
+              // The bounds were fixed in dp for a 12sp timestamp, so at 200% the value was squeezed
+              // into a third of the width it needed. Scaling both ends with the font scale keeps
+              // the timestamp readable at every size.
+              .widthIn(min = 56.dp * fontScale, max = 82.dp * fontScale)
               .padding(top = 2.dp)
           )
         }
 
-        // Accent rail + dot
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          modifier = Modifier.fillMaxHeight()
-        ) {
-          Spacer(Modifier.height(4.dp))
-          if (item.isHighlighted) {
-            Box(
-              modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(itemStyle.accent.copy(alpha = 0.24f))
-                .border(1.5.dp, itemStyle.accent, CircleShape)
-            )
-          } else {
-            Box(
-              modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(itemStyle.accent)
-            )
-          }
-          if (!isLast) {
-            Box(
-              modifier = Modifier
-                .width(1.5.dp)
-                .weight(1f)
-                .padding(vertical = 2.dp)
-                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-            )
-          }
-        }
-
+        // Accent rail + dot, drawn rather than laid out. As a fillMaxHeight() column inside a
+        // height(IntrinsicSize.Min) row it forced an intrinsic measurement pass for every timeline
+        // item in the chat list; drawing it behind the text costs nothing extra.
         Column(
           modifier = Modifier
             .weight(1f)
-            .padding(bottom = if (isLast) 0.dp else 10.dp),
+            .drawBehind {
+              val centerX = 5.dp.toPx()
+              if (!isLast) {
+                drawLine(
+                  color = railColor,
+                  start = Offset(centerX, 16.dp.toPx()),
+                  end = Offset(centerX, size.height),
+                  strokeWidth = 1.5.dp.toPx()
+                )
+              }
+              if (item.isHighlighted) {
+                val center = Offset(centerX, 9.dp.toPx())
+                val dotRadius = 5.dp.toPx()
+                drawCircle(
+                  color = itemStyle.accent.copy(alpha = 0.24f),
+                  radius = dotRadius,
+                  center = center
+                )
+                drawCircle(
+                  color = itemStyle.accent,
+                  radius = dotRadius,
+                  center = center,
+                  style = Stroke(width = 1.5.dp.toPx())
+                )
+              } else {
+                drawCircle(
+                  color = itemStyle.accent,
+                  radius = 4.dp.toPx(),
+                  center = Offset(centerX, 8.dp.toPx())
+                )
+              }
+            }
+            .padding(start = 18.dp, bottom = if (isLast) 0.dp else 10.dp),
           verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
           Row(
@@ -492,6 +511,10 @@ private fun ChecklistArtifactBody(
         modifier = Modifier
           .fillMaxWidth()
           .testTag("artifact_check_${artifactId}_$index")
+          // toggleable does not apply minimumInteractiveComponentSize, so the 8dp vertical
+          // padding left ~38dp hit targets. This has to come before toggleable to size the node
+          // the touch handler is attached to.
+          .heightIn(min = 48.dp)
           .toggleable(
             value = isChecked,
             role = Role.Checkbox,
@@ -603,14 +626,17 @@ private fun CalloutArtifactCard(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .height(IntrinsicSize.Min)
+        // The 3dp rail was a Box with fillMaxHeight() inside a height(IntrinsicSize.Min) row,
+        // which paid an intrinsic pass on every callout in the chat list. Drawing it behind the
+        // content gives the same rail for free.
+        .drawBehind {
+          drawRect(
+            color = toneStyle.accent,
+            size = Size(3.dp.toPx(), size.height)
+          )
+        }
+        .padding(start = 3.dp)
     ) {
-      Box(
-        modifier = Modifier
-          .width(3.dp)
-          .fillMaxHeight()
-          .background(toneStyle.accent)
-      )
       Row(
         modifier = Modifier
           .weight(1f)
@@ -705,7 +731,11 @@ private fun KeyValueArtifactBody(
 
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          // The value group used to be unweighted, so it was measured before the weighted label
+          // column and squeezed the label down to nothing. `fill = false` keeps the value at its
+          // intrinsic width while still guaranteeing the label a share of the row.
+          modifier = Modifier.weight(1f, fill = false)
         ) {
           if (item.value.isNotBlank()) {
             Text(
@@ -719,7 +749,7 @@ private fun KeyValueArtifactBody(
               } else {
                 itemStyle.accent
               },
-              maxLines = 1,
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis
             )
           }
@@ -739,65 +769,76 @@ private fun TableArtifactBody(
 ) {
   if (headers.isEmpty()) return
 
-  val columnWidths = remember(headers, rows) {
+  val fontScale = LocalDensity.current.fontScale
+  val columnWidths = remember(headers, rows, fontScale) {
     headers.indices.map { col ->
       val maxChars = maxOf(
         headers[col].length,
         rows.maxOfOrNull { it.getOrElse(col) { "" }.length } ?: 0
       )
-      (maxChars * 7.5f + 24f).dp.coerceIn(72.dp, 180.dp)
+      // Same font-scale-aware sizing as the Markdown table so a 200% user gets a usable measure.
+      markdownColumnWidthDp(maxChars, fontScale)
     }
   }
 
-  Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .horizontalScroll(rememberScrollState())
-      .width(IntrinsicSize.Max)
-  ) {
-    Row(
+  // `width(IntrinsicSize.Max)` cost an intrinsic measurement pass and still left a narrow table
+  // floating inside the card. Taking the wider of the columns and the card fixes both.
+  BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val viewportWidth = maxWidth
+    val tableWidth = maxOf(
+      columnWidths.fold(0.dp) { total, width -> total + width },
+      viewportWidth
+    )
+    Column(
       modifier = Modifier
-        .fillMaxWidth()
-        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f)),
-      verticalAlignment = Alignment.CenterVertically
+        .horizontalScroll(rememberScrollState())
+        .widthIn(min = viewportWidth)
+        .width(tableWidth)
     ) {
-      headers.forEachIndexed { col, header ->
-        InlineMarkdownText(
-          text = header,
-          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-          color = MaterialTheme.colorScheme.onSurface,
-          modifier = Modifier
-            .width(columnWidths[col])
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-        )
-      }
-    }
-
-    rows.forEachIndexed { rowIndex, row ->
-      HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-      )
-      val rowBg = if (rowIndex % 2 == 1) {
-        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
-      } else {
-        Color.Transparent
-      }
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .background(rowBg),
+          .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f)),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        headers.indices.forEach { col ->
+        headers.forEachIndexed { col, header ->
           InlineMarkdownText(
-            text = row.getOrElse(col) { "" },
-            style = MaterialTheme.typography.bodySmall,
+            text = header,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
               .width(columnWidths[col])
               .padding(horizontal = 10.dp, vertical = 7.dp)
           )
+        }
+      }
+
+      rows.forEachIndexed { rowIndex, row ->
+        HorizontalDivider(
+          thickness = 0.5.dp,
+          color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
+        val rowBg = if (rowIndex % 2 == 1) {
+          MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+        } else {
+          Color.Transparent
+        }
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          headers.indices.forEach { col ->
+            InlineMarkdownText(
+              text = row.getOrElse(col) { "" },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier
+                .width(columnWidths[col])
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+            )
+          }
         }
       }
     }
@@ -817,7 +858,7 @@ private fun ArtifactBadgePill(
       text = text,
       style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
       color = toneStyle.accent,
-      maxLines = 1,
+      maxLines = 2,
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
     )

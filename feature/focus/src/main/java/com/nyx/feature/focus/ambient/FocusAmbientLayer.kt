@@ -37,15 +37,15 @@ import kotlin.math.sin
 /**
  * The colours the ambient layer is allowed to use, resolved from the active theme.
  *
- * The layer never invents a colour: sparks and beads cycle through the theme's accent ramp and the
- * vignette fades into the card fill, so the visual belongs to whichever palette the user chose.
+ * The layer never invents a colour: sparks and beads cycle through the theme's accent ramp, and the
+ * vignette (drawn from the live card fill in [FocusAmbientLayer]) fades into whichever surface the
+ * layer is sitting on.
  */
 @Immutable
 data class AmbientPalette(
   val primary: Color,
   val secondary: Color,
   val tertiary: Color,
-  val edge: Color,
   val isDark: Boolean
 ) {
   /**
@@ -67,18 +67,21 @@ data class AmbientPalette(
 fun rememberAmbientPalette(): AmbientPalette {
   val scheme = MaterialTheme.colorScheme
   val semantic = LocalNyxColors.current
+  // Keyed on the accent ramp and the theme polarity only — deliberately not on
+  // `semantic.cardSurface`. In translucent mode that token changes on every step of the opacity
+  // slider, so each step of a drag was rebuilding this palette and reallocating the three radial
+  // Brushes derived from it, for a field whose spark colours had not changed at all. The card fill
+  // the vignette fades into is read at draw time instead, where re-reading costs nothing.
   return remember(
     scheme.primary,
     scheme.secondary,
     scheme.tertiary,
-    semantic.isDark,
-    semantic.cardSurface
+    semantic.isDark
   ) {
     AmbientPalette(
       primary = scheme.primary,
       secondary = scheme.secondary,
       tertiary = scheme.tertiary,
-      edge = semantic.cardSurface,
       isDark = semantic.isDark
     )
   }
@@ -100,7 +103,9 @@ fun rememberAmbientPalette(): AmbientPalette {
  *
  * Everything is driven by [AmbientSession], so the motion carries information: idle drifts, running
  * charges and warms, pausing settles and desaturates, a break cools. When the user has asked the
- * system to remove animations the layer renders one static frame and never starts a frame loop.
+ * system to remove animations the layer renders one static frame and never starts a frame loop —
+ * and, since there is nothing to animate either, so does a session that has settled to a low-energy
+ * state such as a paused timer.
  */
 @Composable
 fun FocusAmbientLayer(
@@ -109,6 +114,12 @@ fun FocusAmbientLayer(
   palette: AmbientPalette = rememberAmbientPalette()
 ) {
   val reducedMotion = rememberReducedMotion()
+  // A scene with no energy left to spend renders one static frame, exactly like reduced motion.
+  // The frame loop exists to move the sparks and the rope; with the field at rest it was an
+  // infinite 60fps `saveLayer` + 14dp-blur composite of a picture that never changes. The threshold
+  // is a quarter rather than zero because [AmbientSession] floors at PAUSED's 0.18 — a literal
+  // "approximately 0" of 0.0 would never be true.
+  val staticScene = reducedMotion || session.energy <= STATIC_SCENE_ENERGY
   // Seeded with a snapshot so the very first frame (and a preview) has something to draw even
   // before the first animation frame arrives.
   val scene = remember { AmbientScene().also { it.snapshot(session) } }
@@ -120,9 +131,13 @@ fun FocusAmbientLayer(
   val gradePaint = remember(grade) {
     Paint().apply { colorFilter = ColorFilter.colorMatrix(ColorMatrix(grade.toColorMatrix())) }
   }
+  // The card fill the vignette fades into. Deliberately NOT part of the palette: in translucent
+  // mode this token changes on every step of the opacity slider, and carrying it in the palette
+  // made each step rebuild the palette and the three radial Brushes built from it.
+  val cardSurface = LocalNyxColors.current.cardSurface
 
-  LaunchedEffect(reducedMotion) {
-    if (reducedMotion) {
+  LaunchedEffect(staticScene) {
+    if (staticScene) {
       scene.snapshot(currentSession)
       frame.floatValue += 1f
       return@LaunchedEffect
@@ -142,9 +157,9 @@ fun FocusAmbientLayer(
     }
   }
 
-  // Reduced motion still reacts to the session, but only by re-rendering the static frame. This
+  // A static frame still reacts to the session, but only by re-rendering that one frame. This
   // effect is absent in the animated branch so a once-per-second timer tick never restarts it.
-  if (reducedMotion) {
+  if (staticScene) {
     LaunchedEffect(session) {
       scene.snapshot(session)
       frame.floatValue += 1f
@@ -158,12 +173,15 @@ fun FocusAmbientLayer(
       .drawWithCache {
         val centre = Offset(size.width / 2f, size.height / 2f)
         // Both ends of the ramp use the card colour's own RGB, only alpha changes: `Color.Transparent`
-        // is transparent black and interpolates through grey into a light card.
-        val clearEdge = palette.edge.copy(alpha = 0f)
+        // is transparent black and interpolates through grey into a light card. The fill is read
+        // here rather than kept in the palette so an opacity-slider step redraws this layer
+        // instead of rebuilding the palette and its brushes.
+        val cardFill = cardSurface
+        val clearEdge = cardFill.copy(alpha = 0f)
         val vignette = Brush.radialGradient(
           0f to clearEdge,
           0.42f to clearEdge,
-          1f to palette.edge.copy(alpha = grade.vignette),
+          1f to cardFill.copy(alpha = grade.vignette),
           center = centre,
           radius = min(size.width, size.height) * 0.58f
         )
@@ -415,3 +433,13 @@ private fun buildHaloPath(
 }
 
 private const val RAD_TO_DEG = 180f / PI.toFloat()
+
+/**
+ * Below this emissive energy the ambient field has nothing to animate.
+ *
+ * [AmbientSession]'s mapping floors at PAUSED (0.18) and IDLE is 0.38, so a threshold of 0.0 —
+ * literally "no energy" — would never be reached. At or under a quarter the layer renders one
+ * still frame instead of holding an infinite frame loop (a `saveLayer` plus a 14dp blur, the most
+ * expensive composite on the screen) open for a picture that is not changing.
+ */
+private const val STATIC_SCENE_ENERGY = 0.25f

@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,10 +32,13 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -50,11 +56,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nyx.core.domain.engine.FilterEvaluator
@@ -71,6 +82,19 @@ import com.nyx.core.domain.model.TaskPriority
 import com.nyx.core.domain.model.TaskReminder
 import com.nyx.core.domain.model.TaskStatus
 import java.util.UUID
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+
+// TaskItem is @Serializable but is not Parcelable, so a rotated sheet could not restore the draft
+// with `remember` alone. Round-tripping the same JSON the repository uses gives it a Saver.
+private val taskDraftJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private val TaskDraftSaver = Saver<TaskItem, String>(
+  save = { taskDraftJson.encodeToString(TaskItem.serializer(), it) },
+  restore = { saved ->
+    runCatching { taskDraftJson.decodeFromString(TaskItem.serializer(), saved) }.getOrNull()
+  },
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -92,12 +116,17 @@ fun TaskDetailBottomSheet(
 ) {
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var draft by remember(task.id) { mutableStateOf(task) }
-  var newChecklistText by remember { mutableStateOf("") }
-  var newSubtaskText by remember { mutableStateOf("") }
-  var newCommentText by remember { mutableStateOf("") }
-  var showMarkdownPreview by remember { mutableStateOf(false) }
-  var showDeleteConfirm by remember { mutableStateOf(false) }
+  val scope = rememberCoroutineScope()
+  // Saveable rather than plain `remember`: rotating the phone with the editor open used to throw
+  // away every edit in progress. The draft survives as JSON because TaskItem is @Serializable.
+  var draft by rememberSaveable(task.id, stateSaver = TaskDraftSaver) { mutableStateOf(task) }
+  var newChecklistText by rememberSaveable { mutableStateOf("") }
+  var newSubtaskText by rememberSaveable { mutableStateOf("") }
+  var newCommentText by rememberSaveable { mutableStateOf("") }
+  var showMarkdownPreview by rememberSaveable { mutableStateOf(false) }
+  var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+  var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+  var showHeaderMenu by remember { mutableStateOf(false) }
 
   val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
     if (uri != null) {
@@ -110,51 +139,88 @@ fun TaskDetailBottomSheet(
     }
   }
 
+  // Swiping down or pressing back DISCARDS the draft. Editing only persists via the explicit
+  // "Save Changes" button, so an accidental edit can never be committed — but it also used to
+  // disappear without a word, which is a lot to lose to a stray back gesture. Unsaved edits now
+  // ask first.
+  fun requestDismiss() {
+    if (draft != task) showDiscardConfirm = true else onDismiss()
+  }
+
   ModalBottomSheet(
-    // Swiping down or pressing back DISCARDS the draft. Editing only persists via
-    // the explicit "Save Changes" button, so an accidental edit can never be committed.
-    onDismissRequest = { onDismiss() },
+    onDismissRequest = { requestDismiss() },
     sheetState = sheetState
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        // A modal sheet is its own window, so the app shell's inset handling never reaches it.
+        // Without these the IME covered the focused field and the action row, and the last row
+        // sat underneath the gesture bar. Nested inset padding is idempotent: whatever the sheet
+        // has already consumed resolves to zero here.
+        .imePadding()
+        .navigationBarsPadding()
         .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalAlignment = Alignment.CenterVertically
       ) {
+        // Weighted: the title is the one thing in this row that can wrap, and the four trailing
+        // IconButtons took a fixed 192dp that left it nothing at 200% text.
         Text(
           text = if (draft.isNote) "Note Editor" else "Task Details",
-          style = MaterialTheme.typography.titleLarge
+          style = MaterialTheme.typography.titleLarge,
+          modifier = Modifier.weight(1f)
         )
-        Row {
-          IconButton(onClick = { draft = draft.copy(isPinned = !draft.isPinned) }) {
-            Icon(
-              Icons.Outlined.PushPin,
-              contentDescription = "Pin",
-              tint = if (draft.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        // Pin, Duplicate, Share and Delete moved behind one overflow button so the header is a
+        // title plus a single 48dp target instead of five.
+        Box {
+          IconButton(onClick = { showHeaderMenu = true }) {
+            Icon(Icons.Rounded.MoreVert, contentDescription = "More task actions")
+          }
+          DropdownMenu(expanded = showHeaderMenu, onDismissRequest = { showHeaderMenu = false }) {
+            DropdownMenuItem(
+              text = { Text(if (draft.isPinned) "Unpin" else "Pin") },
+              leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
+              onClick = {
+                showHeaderMenu = false
+                draft = draft.copy(isPinned = !draft.isPinned)
+              }
             )
-          }
-          IconButton(onClick = onDuplicate) {
-            Icon(Icons.Outlined.ContentCopy, contentDescription = "Duplicate")
-          }
-          IconButton(onClick = {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-              type = "text/plain"
-              putExtra(Intent.EXTRA_SUBJECT, draft.title)
-              putExtra(Intent.EXTRA_TEXT, "Nyx Task: ${draft.title}\n${draft.markdownBody}")
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Share task / invite"))
-          }) {
-            Icon(Icons.Outlined.Share, contentDescription = "Share task")
-          }
-          IconButton(onClick = { showDeleteConfirm = true }) {
-            Icon(Icons.Outlined.Delete, contentDescription = "Delete task", tint = MaterialTheme.colorScheme.error)
+            DropdownMenuItem(
+              text = { Text("Duplicate") },
+              leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+              onClick = {
+                showHeaderMenu = false
+                onDuplicate()
+              }
+            )
+            DropdownMenuItem(
+              text = { Text("Share task") },
+              leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+              onClick = {
+                showHeaderMenu = false
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                  type = "text/plain"
+                  putExtra(Intent.EXTRA_SUBJECT, draft.title)
+                  putExtra(Intent.EXTRA_TEXT, "Nyx Task: ${draft.title}\n${draft.markdownBody}")
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share task / invite"))
+              }
+            )
+            DropdownMenuItem(
+              text = { Text("Delete task", color = MaterialTheme.colorScheme.error) },
+              leadingIcon = {
+                Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+              },
+              onClick = {
+                showHeaderMenu = false
+                showDeleteConfirm = true
+              }
+            )
           }
         }
       }
@@ -272,7 +338,10 @@ fun TaskDetailBottomSheet(
             checked = item.isChecked,
             onCheckedChange = { checked ->
               draft = draft.copy(checklist = draft.checklist.map { if (it.id == item.id) it.copy(isChecked = checked) else it })
-            }
+            },
+            // The title is a sibling node, so without this the checkbox was announced as an
+            // unnamed "checked" control.
+            modifier = Modifier.semantics { contentDescription = item.title }
           )
           Text(item.title, modifier = Modifier.weight(1f))
           IconButton(onClick = { draft = draft.copy(checklist = draft.checklist.filterNot { it.id == item.id }) }) {
@@ -319,7 +388,11 @@ fun TaskDetailBottomSheet(
       }
       subtasks.forEach { sub ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-          Checkbox(checked = sub.status == TaskStatus.COMPLETED, onCheckedChange = { onToggleSubtask(sub) })
+          Checkbox(
+            checked = sub.status == TaskStatus.COMPLETED,
+            onCheckedChange = { onToggleSubtask(sub) },
+            modifier = Modifier.semantics { contentDescription = sub.title }
+          )
           Text(sub.title, modifier = Modifier.weight(1f))
         }
       }
@@ -421,7 +494,10 @@ fun TaskDetailBottomSheet(
               r.offsetMinutes != null -> "${r.offsetMinutes}m before due time"
               else -> "Exact alarm"
             },
-            style = MaterialTheme.typography.bodySmall
+            style = MaterialTheme.typography.bodySmall,
+            // Weighted: the description is long and wraps at 200% text, which pushed the remove
+            // button off the end of the row.
+            modifier = Modifier.weight(1f)
           )
           IconButton(onClick = { draft = draft.copy(reminders = draft.reminders.filterNot { it.id == r.id }) }) {
             Icon(Icons.Rounded.Close, contentDescription = "Remove reminder", modifier = Modifier.size(16.dp))
@@ -432,7 +508,7 @@ fun TaskDetailBottomSheet(
       // Attachments (Zero-permission Photo Picker & Document SAF)
       HorizontalDivider()
       Text("Attachments (${draft.attachments.size})", style = MaterialTheme.typography.titleSmall)
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = {
           photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }) {
@@ -478,16 +554,20 @@ fun TaskDetailBottomSheet(
       }
 
       // Bottom actions. Cancel discards the draft; Save commits it.
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+      //
+      // Stacked full-width rather than three `weight(1f)` columns: each column was about 117dp,
+      // which cannot hold "Save Changes" at 200% text, so the labels clipped. The bottom padding is
+      // deliberately small — the Column's navigationBarsPadding() already clears the gesture bar.
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        OutlinedButton(onClick = onSaveTemplate, modifier = Modifier.weight(1f)) {
+        OutlinedButton(onClick = onSaveTemplate, modifier = Modifier.fillMaxWidth()) {
           Text("Save Template")
         }
         OutlinedButton(
-          onClick = onDismiss,
-          modifier = Modifier.weight(1f).testTag("detail_cancel_button")
+          onClick = { requestDismiss() },
+          modifier = Modifier.fillMaxWidth().testTag("detail_cancel_button")
         ) {
           Text("Cancel")
         }
@@ -496,7 +576,9 @@ fun TaskDetailBottomSheet(
             onSave(draft)
             onDismiss()
           },
-          modifier = Modifier.weight(1f).testTag("detail_save_button")
+          // A blank title used to save a task the list could not name.
+          enabled = draft.title.isNotBlank(),
+          modifier = Modifier.fillMaxWidth().testTag("detail_save_button")
         ) {
           Text("Save Changes")
         }
@@ -523,6 +605,34 @@ fun TaskDetailBottomSheet(
       },
       dismissButton = {
         TextButton(onClick = { showDeleteConfirm = false }) { Text("Keep") }
+      }
+    )
+  }
+
+  // The draft is only dirty when it differs from what the repository holds. Closing a pristine
+  // sheet never asks; closing one with edits offers a way back.
+  if (showDiscardConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDiscardConfirm = false },
+      title = { Text("Discard changes?") },
+      text = { Text("Your edits to \"${task.title}\" have not been saved.") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showDiscardConfirm = false
+            onDismiss()
+          }
+        ) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            showDiscardConfirm = false
+            // A swipe-down has already animated the sheet to Hidden before it reports a dismiss,
+            // so "Keep editing" has to bring it back explicitly or it stays off screen.
+            scope.launch { sheetState.show() }
+          }
+        ) { Text("Keep editing") }
       }
     )
   }

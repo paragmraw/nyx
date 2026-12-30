@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyRow
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -77,6 +80,7 @@ import androidx.navigation.compose.rememberNavController
 import com.nyx.auth.AndroidCredentialManagerPasskeyClient
 import com.nyx.auth.findFragmentActivity
 import com.nyx.core.designsystem.components.NyxAmbientBackground
+import com.nyx.core.designsystem.theme.LocalNyxColors
 import com.nyx.core.designsystem.theme.NyxMotion
 import com.nyx.feature.calendar.CalendarFeatureRoute
 import com.nyx.feature.countdown.CountdownFeatureRoute
@@ -252,7 +256,11 @@ fun NyxAppShell(
             title = {
               Text(
                 text = screenTitle,
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
+                // headlineSmall is 19sp → 38sp at 200% inside Material's fixed 64dp app bar, so
+                // the title clipped vertically. One ellipsised line keeps the bar a bar.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
             },
             navigationIcon = {
@@ -321,8 +329,11 @@ fun NyxAppShell(
             scrollBehavior = appBarScrollBehavior,
             colors = TopAppBarDefaults.topAppBarColors(
               // Was fully transparent with a scrolledContainerColor that never applied
-              // (no scrollBehavior was wired), so titles sat on scrolling content.
-              containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
+              // (no scrollBehavior was wired), so titles sat on scrolling content. The 10% of
+              // content that still bled through at alpha 0.90 was only wanted in glass mode.
+              containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
+                alpha = if (LocalNyxColors.current.isTranslucentEnabled) 0.90f else 1f
+              ),
               scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
             )
           )
@@ -345,7 +356,7 @@ fun NyxAppShell(
                       contentDescription = null
                     )
                   },
-                  label = { Text(meta.label, maxLines = 1) },
+                  label = { Text(meta.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                   modifier = Modifier.testTag(meta.testTag)
                 )
               }
@@ -357,6 +368,12 @@ fun NyxAppShell(
           modifier = Modifier
             .fillMaxSize()
             .padding(innerPadding)
+            // innerPadding already contains the bottom bar; consuming it makes the imePadding()
+            // below apply only the part of the keyboard the bar does not already cover. Without
+            // this the keyboard sat on top of the composer: a Scaffold with a bottomBar derives
+            // innerPadding.bottom from the bar and drops the IME portion of safeDrawing.
+            .consumeWindowInsets(innerPadding)
+            .imePadding()
         ) {
           // The 600dp breakpoint used to swap bar for rail as an instant cut, which is jarring on a
           // foldable where the switch happens mid-interaction. Sliding the rail in keeps the
@@ -382,7 +399,7 @@ fun NyxAppShell(
                       contentDescription = null
                     )
                   },
-                  label = { Text(meta.label, maxLines = 1) },
+                  label = { Text(meta.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                   modifier = Modifier.testTag(meta.testTag.replace("bottom_tab", "rail_tab"))
                 )
               }

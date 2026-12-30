@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
@@ -120,6 +121,9 @@ internal fun PlanScreen(
     FlowRow(
       modifier = Modifier
         .fillMaxWidth()
+        // selectableGroup: the chips are one single-choice set, so a screen reader announces
+        // "1 of 3, selected" instead of three unrelated toggles.
+        .selectableGroup()
         .padding(horizontal = 16.dp, vertical = 8.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp)

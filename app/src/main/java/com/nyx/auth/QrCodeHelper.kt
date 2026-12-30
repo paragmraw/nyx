@@ -12,11 +12,14 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -215,18 +218,27 @@ fun QrCodeScannerView(
   val latestOnCameraError by rememberUpdatedState(onCameraError)
   val latestScanEnabled by rememberUpdatedState(scanEnabled)
   val previewView = remember(context) { PreviewView(context) }
-  val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val detectedGate = remember { AtomicBoolean(false) }
 
-  if (!scanEnabled) {
-    detectedGate.set(false)
+  // Re-arming the gate is a side effect, not composition work: mutating it inline wrote shared
+  // state during composition, so a recomposition could reset the gate in the middle of a frame
+  // that had just reported a scan.
+  LaunchedEffect(scanEnabled) {
+    if (!scanEnabled) detectedGate.set(false)
   }
 
   DisposableEffect(lifecycleOwner, previewView) {
     val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+    // The analyzer is bound to this executor, so the two must share a lifetime. Held in a
+    // `remember`, the executor outlived a re-run of this effect while `onDispose` shut it down:
+    // the next analyzer then submitted into an already-terminated executor.
+    val analysisExecutor = Executors.newSingleThreadExecutor()
     var boundProvider: ProcessCameraProvider? = null
+    var disposed = false
     val listener = Runnable {
+      // The provider callback is posted asynchronously, so it can still arrive after disposal.
+      if (disposed) return@Runnable
       runCatching {
         val provider = cameraProviderFuture.get()
         boundProvider = provider
@@ -268,14 +280,22 @@ fun QrCodeScannerView(
     cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
 
     onDispose {
+      disposed = true
       runCatching { boundProvider?.unbindAll() }
       analysisExecutor.shutdown()
     }
   }
 
+  // The preview is an AndroidView: a live camera image with no text and no semantics of its own,
+  // so TalkBack skipped straight past it. Say what it is and whether it is currently scanning.
+  val scannerDescription = if (scanEnabled) {
+    "Live camera preview, scanning for a pairing QR code"
+  } else {
+    "Live camera preview, scanning paused"
+  }
   AndroidView(
     factory = { previewView },
-    modifier = modifier
+    modifier = modifier.semantics { contentDescription = scannerDescription }
   )
 }
 

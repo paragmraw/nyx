@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -61,15 +62,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.nyx.core.designsystem.components.NyxSectionHeader
@@ -101,6 +104,13 @@ private enum class CloudAuthAction {
 private val USERNAME_PATTERN = Regex("^[A-Za-z0-9._-]{3,32}$")
 
 private const val MAX_BACKUP_IMPORT_CHARS = 10_000_000
+
+/**
+ * The luminance at which black and white reach the same contrast ratio (~3:1) against a fill, so
+ * a glyph drawn in black above it and white below it always picks the more legible of the two.
+ * A fixed [Color.White] tick only reached ~3.2:1 on Amber and all but vanished on it.
+ */
+private const val TICK_LUMINANCE_CROSSOVER = 0.179f
 
 /** Reads at most [limit] characters so an oversized or hostile backup file cannot exhaust the heap. */
 private fun java.io.Reader.readBounded(limit: Int): String {
@@ -177,9 +187,11 @@ fun SettingsScreen(
   var pendingIcalPayload by remember { mutableStateOf<String?>(null) }
   var cloudUsername by rememberSaveable { mutableStateOf("") }
   var activeAuthAction by remember { mutableStateOf<CloudAuthAction?>(null) }
-  var showSignOutConfirm by remember { mutableStateOf(false) }
-  var showApprovePairingDialog by remember { mutableStateOf(false) }
-  var showManageDevicesDialog by remember { mutableStateOf(false) }
+  // Saveable: these are open/closed flags for dialogs the user is mid-way through, so a rotation
+  // or a process death behind the passkey sheet should not silently drop the dialog they opened.
+  var showSignOutConfirm by rememberSaveable { mutableStateOf(false) }
+  var showApprovePairingDialog by rememberSaveable { mutableStateOf(false) }
+  var showManageDevicesDialog by rememberSaveable { mutableStateOf(false) }
 
   LaunchedEffect(authState.isBusy) {
     if (!authState.isBusy) activeAuthAction = null
@@ -284,11 +296,18 @@ fun SettingsScreen(
     }
   }
 
+  // The 640dp clamp is applied inside a centring Box rather than chained onto the list itself.
+  // On the list it only worked by accident of modifier order — fillMaxSize pinned the width and
+  // wrapContentWidth happened to relax the minimum again before widthIn could cap the maximum —
+  // so any reordering silently disabled the clamp.
+  Box(
+    modifier = modifier.fillMaxSize(),
+    contentAlignment = Alignment.TopCenter
+  ) {
   LazyColumn(
-    modifier = modifier
-      .fillMaxSize()
-      .wrapContentWidth(Alignment.CenterHorizontally)
-      .widthIn(max = 640.dp),
+    modifier = Modifier
+      .widthIn(max = 640.dp)
+      .fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
@@ -326,66 +345,43 @@ fun SettingsScreen(
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(12.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-          AccentPalette.entries.forEach { palette ->
-            val isSelected = !preferences.useDynamicColor && preferences.accentPalette == palette
-            val swatchColor = Color(palette.primaryHex)
-            // The whole cell is the target and carries the name: a bare coloured circle is
-            // unusable for anyone who cannot separate the hues, and with the set this small
-            // the names are what make it feel curated rather than like a colour wheel.
-            Column(
-              modifier = Modifier
-                .weight(1f)
-                .clip(MaterialTheme.shapes.small)
-                .clickable(role = Role.RadioButton) { onSelectAccent(palette) }
-                .semantics {
-                  contentDescription = palette.displayName
-                  selected = isSelected
-                }
-                .padding(vertical = 4.dp)
-                .testTag("accent_swatch_${palette.name.lowercase()}"),
-              horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(48.dp)
-                  .clip(CircleShape)
-                  // Ring drawn as a padded background so the selected swatch stays a
-                  // clean circle rather than gaining a square halo.
-                  .then(
-                    if (isSelected) {
-                      Modifier.background(MaterialTheme.colorScheme.onSurface, CircleShape)
-                    } else {
-                      Modifier
-                    }
-                  )
-                  .padding(if (isSelected) 3.dp else 0.dp)
-                  .clip(CircleShape)
-                  .background(swatchColor),
-                contentAlignment = Alignment.Center
-              ) {
-                if (isSelected) {
-                  Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                  )
-                }
-              }
-              Spacer(Modifier.height(6.dp))
-              Text(
-                text = palette.displayName,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                color = if (isSelected) {
-                  MaterialTheme.colorScheme.onSurface
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                }
+        // Five weighted columns while the names fit; a wrapping flow once they do not. Five 1f
+        // columns on a 411dp phone leave ~75dp each, and at 200% the names were clipped to
+        // "Amb / Sage / Crim / Garn / Cob" — but a flow at 100% reflows a row that was never
+        // broken (and on a narrow viewport wraps it onto two lines). Switching only above the
+        // threshold fixes the enlarged case and leaves the normal one untouched.
+        val fontScale = LocalDensity.current.fontScale
+        if (fontScale > 1.15f) {
+          FlowRow(
+            modifier = Modifier
+              .fillMaxWidth()
+              .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            AccentPalette.entries.forEach { palette ->
+              AccentSwatch(
+                palette = palette,
+                selected = !preferences.useDynamicColor && preferences.accentPalette == palette,
+                onClick = { onSelectAccent(palette) },
+                modifier = Modifier.widthIn(min = 88.dp)
+              )
+            }
+          }
+        } else {
+          // selectableGroup tells a screen reader these swatches are one single-choice set.
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+          ) {
+            AccentPalette.entries.forEach { palette ->
+              AccentSwatch(
+                palette = palette,
+                selected = !preferences.useDynamicColor && preferences.accentPalette == palette,
+                onClick = { onSelectAccent(palette) },
+                modifier = Modifier.weight(1f)
               )
             }
           }
@@ -820,6 +816,7 @@ fun SettingsScreen(
       }
     }
   }
+  }
 
   if (showSignOutConfirm) {
     AlertDialog(
@@ -963,14 +960,26 @@ private fun VersionRow(label: String, value: String) {
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween
+    // spacedBy instead of SpaceBetween: the label now takes the slack, so the two texts need a
+    // declared gap instead of relying on the arrangement to keep them apart.
+    horizontalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     Text(
       text = label,
       style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      // Weighted so the version string keeps a column of its own. Unweighted, the label ate the
+      // whole row at 200% and squeezed the value to roughly zero width.
+      modifier = Modifier.weight(1f),
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis
     )
-    Text(text = value, style = MaterialTheme.typography.bodyMedium)
+    Text(
+      text = value,
+      style = MaterialTheme.typography.bodyMedium,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
   }
 }
 
@@ -1025,7 +1034,9 @@ private fun SettingsNavCard(
       }
       Icon(
         imageVector = Icons.Rounded.ChevronRight,
-        contentDescription = title,
+        // Decorative: the card is clickable and merging, so a description here repeated the
+        // title the card already announces.
+        contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant
       )
     }
@@ -1042,9 +1053,23 @@ private fun PreferenceSwitchRow(
   enabled: Boolean = true
 ) {
   Row(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      // The row is the control, not the Switch: the bare Switch carried no label, so TalkBack
+      // read "On, switch" with no idea which preference it belonged to. Making the whole row
+      // toggleable also gives it the full card width as a touch target instead of a 48dp dot.
+      .toggleable(
+        value = checked,
+        enabled = enabled,
+        role = Role.Switch,
+        onValueChange = onCheckedChange
+      )
+      // Merging folds the title and subtitle into the toggleable node, so the announcement is
+      // "Morning & Evening Briefings, On, switch" rather than two disconnected nodes.
+      .semantics(mergeDescendants = true) {}
+      .testTag(testTag),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween
+    horizontalArrangement = Arrangement.spacedBy(12.dp)
   ) {
     Column(modifier = Modifier.weight(1f)) {
       Text(text = title, style = MaterialTheme.typography.titleSmall)
@@ -1056,9 +1081,93 @@ private fun PreferenceSwitchRow(
     }
     Switch(
       checked = checked,
-      onCheckedChange = onCheckedChange,
-      enabled = enabled,
-      modifier = Modifier.testTag(testTag)
+      // Null: the row above already owns the click, and a second handler here would make the
+      // switch a separate, unlabelled accessibility node.
+      onCheckedChange = null,
+      enabled = enabled
+    )
+  }
+}
+
+/**
+ * One accent swatch: the coloured circle plus its name.
+ *
+ * Extracted so the plain weighted row and the wrapping flow above share exactly one definition
+ * of the cell — the tag, the role, the luminance-picked tick and the merged semantics must not
+ * drift between the two layouts.
+ */
+@Composable
+private fun AccentSwatch(
+  palette: AccentPalette,
+  selected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val swatchColor = Color(palette.primaryHex)
+  // The whole cell is the target and carries the name: a bare coloured circle is unusable for
+  // anyone who cannot separate the hues, and with the set this small the names are what make
+  // it feel curated rather than like a colour wheel.
+  Column(
+    modifier = modifier
+      .clip(MaterialTheme.shapes.small)
+      .clickable(role = Role.RadioButton, onClick = onClick)
+      // mergeDescendants: the name is already drawn as the label under the circle, so a
+      // contentDescription on top of it announced the palette twice. Merging lets the label be
+      // the announcement, with `selected` still on the node itself.
+      .semantics(mergeDescendants = true) {
+        this.selected = selected
+      }
+      .padding(vertical = 4.dp)
+      .testTag("accent_swatch_${palette.name.lowercase()}"),
+    horizontalAlignment = Alignment.CenterHorizontally
+  ) {
+    Box(
+      modifier = Modifier
+        .size(48.dp)
+        .clip(CircleShape)
+        // Ring drawn as a padded background so the selected swatch stays a clean circle
+        // rather than gaining a square halo.
+        .then(
+          if (selected) {
+            Modifier.background(MaterialTheme.colorScheme.onSurface, CircleShape)
+          } else {
+            Modifier
+          }
+        )
+        .padding(if (selected) 3.dp else 0.dp)
+        .clip(CircleShape)
+        .background(swatchColor),
+      contentAlignment = Alignment.Center
+    ) {
+      if (selected) {
+        Icon(
+          imageVector = Icons.Rounded.Check,
+          contentDescription = null,
+          // Picked from the swatch's own luminance: black and white are equally legible at
+          // ~0.179, so a dark pigment like Amber gets a black tick instead of the ~3.2:1 white
+          // one that sank into it.
+          tint = if (swatchColor.luminance() > TICK_LUMINANCE_CROSSOVER) {
+            Color.Black
+          } else {
+            Color.White
+          },
+          modifier = Modifier.size(20.dp)
+        )
+      }
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+      text = palette.displayName,
+      style = MaterialTheme.typography.labelMedium,
+      maxLines = 1,
+      // Ellipsis rather than a hard clip: anything that still does not fit says so instead of
+      // losing letters to the rounded corner.
+      overflow = TextOverflow.Ellipsis,
+      color = if (selected) {
+        MaterialTheme.colorScheme.onSurface
+      } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+      }
     )
   }
 }

@@ -6,11 +6,16 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
@@ -139,6 +144,12 @@ fun BiometricLockGate(
     Column(
       modifier = Modifier
         .fillMaxSize()
+        // In landscape the 411dp-tall viewport at 200% is shorter than this card, and with no
+        // scroll the Unlock button was simply cut off. safeDrawing keeps the card clear of the
+        // status bar, the gesture handle and any cutout, since this gate sits outside the app
+        // shell that normally consumes those insets.
+        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .verticalScroll(rememberScrollState())
         .padding(24.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center
@@ -155,7 +166,9 @@ fun BiometricLockGate(
         ) {
           Icon(
             imageVector = Icons.Rounded.Lock,
-            contentDescription = "Nyx locked",
+            // Decorative: the headline immediately below already says "Nyx is Locked", so a
+            // description here made the lock screen announce the state twice.
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(48.dp)
           )

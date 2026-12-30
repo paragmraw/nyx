@@ -1,6 +1,6 @@
 package com.nyx.feature.matrix
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -36,11 +36,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,8 +172,18 @@ fun MatrixFeatureRoute(
   val activeView = state.activeView
   val semantic = LocalNyxColors.current
 
-  var addTargetQuadrant by remember { mutableStateOf<MatrixQuadrantConfig?>(null) }
-  var editQuadrant by remember { mutableStateOf<MatrixQuadrantConfig?>(null) }
+  // Which quadrant a dialog belongs to is remembered as its position, not as the config object:
+  // a config is not saveable, so rotating the phone with a dialog open closed the dialog and threw
+  // away whatever had been typed into it.
+  var addTargetPosition by rememberSaveable { mutableStateOf<Int?>(null) }
+  var editRulePosition by rememberSaveable { mutableStateOf<Int?>(null) }
+  val quadrantConfigs = activeView?.quadrants.orEmpty()
+  val addTargetQuadrant = addTargetPosition?.let { position ->
+    quadrantConfigs.firstOrNull { it.quadrant.position == position }
+  }
+  val editQuadrant = editRulePosition?.let { position ->
+    quadrantConfigs.firstOrNull { it.quadrant.position == position }
+  }
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
@@ -201,17 +214,24 @@ fun MatrixFeatureRoute(
                   MatrixQuadrantIndex.NOT_URGENT_UNIMPORTANT -> semantic.quadrantNotUrgentUnimportant
                 }
                 val qTasks = state.tasksByQuadrant[q.quadrant].orEmpty()
-                QuadrantCard(
-                  quadrant = q,
-                  allQuadrants = ordered,
-                  tasks = qTasks,
-                  accent = accent,
-                  onAddClick = { addTargetQuadrant = q },
-                  onEditRuleClick = { editQuadrant = q },
-                  onCompleteTask = viewModel::completeTask,
-                  onMoveTask = viewModel::moveTaskToQuadrant,
-                  modifier = Modifier.weight(1f)
-                )
+                // The weight fixes the slot, and a Box takes it so the card inside can be capped
+                // at 320dp. (Putting widthIn on the card next to the weight does nothing: a fill
+                // weight hands the child a *fixed* width, which widthIn is not allowed to shrink.)
+                // Without the cap an odd last card stretched across the whole row, and on a
+                // tablet or in landscape all four cards grew to an unreadable width.
+                Box(modifier = Modifier.weight(1f)) {
+                  QuadrantCard(
+                    quadrant = q,
+                    allQuadrants = ordered,
+                    tasks = qTasks,
+                    accent = accent,
+                    onAddClick = { addTargetPosition = q.quadrant.position },
+                    onEditRuleClick = { editRulePosition = q.quadrant.position },
+                    onCompleteTask = viewModel::completeTask,
+                    onMoveTask = viewModel::moveTaskToQuadrant,
+                    modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth()
+                  )
+                }
               }
             }
           }
@@ -221,9 +241,9 @@ fun MatrixFeatureRoute(
   }
 
   addTargetQuadrant?.let { target ->
-    var title by remember { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
     AlertDialog(
-      onDismissRequest = { addTargetQuadrant = null },
+      onDismissRequest = { addTargetPosition = null },
       title = { Text("Add to ${target.title}") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,18 +273,18 @@ fun MatrixFeatureRoute(
       confirmButton = {
         TextButton(onClick = {
           viewModel.addTaskInQuadrant(title, target)
-          addTargetQuadrant = null
+          addTargetPosition = null
         }) { Text("Add") }
       },
-      dismissButton = { TextButton(onClick = { addTargetQuadrant = null }) { Text("Cancel") } }
+      dismissButton = { TextButton(onClick = { addTargetPosition = null }) { Text("Cancel") } }
     )
   }
 
   editQuadrant?.let { q ->
-    var title by remember { mutableStateOf(q.title) }
-    var scope by remember { mutableStateOf(q.ruleSet.dateScope) }
+    var title by rememberSaveable { mutableStateOf(q.title) }
+    var scope by rememberSaveable { mutableStateOf(q.ruleSet.dateScope) }
     AlertDialog(
-      onDismissRequest = { editQuadrant = null },
+      onDismissRequest = { editRulePosition = null },
       title = { Text("Customize Quadrant") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -279,10 +299,10 @@ fun MatrixFeatureRoute(
       confirmButton = {
         TextButton(onClick = {
           viewModel.updateQuadrantTitleAndRule(q, title, scope)
-          editQuadrant = null
+          editRulePosition = null
         }) { Text("Save") }
       },
-      dismissButton = { TextButton(onClick = { editQuadrant = null }) { Text("Cancel") } }
+      dismissButton = { TextButton(onClick = { editRulePosition = null }) { Text("Cancel") } }
     )
   }
 }
@@ -300,9 +320,13 @@ private fun QuadrantCard(
   modifier: Modifier = Modifier
 ) {
   NyxSurfaceCard(
-    // Capped so the 2x2 grid still fits on a phone without scrolling.
     modifier = modifier
-      .heightIn(min = 190.dp, max = 270.dp)
+      // Only a floor, no cap. It used to be heightIn(min = 190.dp, max = 270.dp) so the 2x2 grid
+      // would "fit a phone", but the cap clipped the quadrant's own content: a 48dp header plus 6dp
+      // plus five 48dp rows needs 310dp, so the fifth row measured at ~0dp even at 100% text and
+      // rows three to five vanished at 200%. The list below shows five rows plus a "+k more" line,
+      // which is what keeps the card a sensible height now that it is allowed to grow.
+      .heightIn(min = 190.dp)
       .testTag("matrix_quadrant_${quadrant.quadrant.position}"),
     contentPadding = PaddingValues(10.dp)
   ) {
@@ -312,8 +336,20 @@ private fun QuadrantCard(
       horizontalArrangement = Arrangement.SpaceBetween
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(accent))
-        Text(quadrant.title, style = MaterialTheme.typography.titleSmall, color = accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        QuadrantGlyph(position = quadrant.quadrant.position, accent = accent)
+        Text(
+          text = quadrant.title,
+          style = MaterialTheme.typography.titleSmall,
+          // onSurface rather than the accent. The accent was doing two jobs at once — it marked
+          // the quadrant and coloured its label — so the title read as a different kind of text
+          // from the card body and, in the low-contrast palettes, sat below 4.5:1. The hue is
+          // still carried by the glyph beside it.
+          color = MaterialTheme.colorScheme.onSurface,
+          // Three lines: the title is user-editable, and at 200% text "Urgent and important"
+          // needs three lines inside the ~164dp the header shares with its overflow button.
+          maxLines = 3,
+          overflow = TextOverflow.Ellipsis
+        )
       }
       Row {
         var showHeaderMenu by remember { mutableStateOf(false) }
@@ -353,50 +389,62 @@ private fun QuadrantCard(
     } else {
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         tasks.take(5).forEach { task ->
-          var showMoveMenu by remember { mutableStateOf(false) }
+          var showTaskMenu by remember { mutableStateOf(false) }
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
           ) {
-            // A real actionable control instead of a checkbox that could never be checked.
-            IconButton(
-              onClick = { onCompleteTask(task.id) },
-              modifier = Modifier.size(48.dp).testTag("matrix_complete_${task.id}")
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.CheckCircleOutline,
-                contentDescription = "Complete ${task.title}",
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
             Text(
               text = task.title,
               style = MaterialTheme.typography.bodySmall,
-              maxLines = 1,
+              // Two lines, not one. A single line beside two 48dp icon buttons left ~68dp of a
+              // 164dp card for the task's own name — about four characters at 411dp — so every
+              // row read as an ellipsis. Both actions now live behind one 40dp overflow, which
+              // hands the width back to the title.
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f)
             )
-            IconButton(
-              onClick = { showMoveMenu = true },
-              modifier = Modifier.size(48.dp)
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "Move ${task.title} to another quadrant",
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            DropdownMenu(expanded = showMoveMenu, onDismissRequest = { showMoveMenu = false }) {
-              allQuadrants.filter { it.id != quadrant.id }.forEach { dest ->
-                DropdownMenuItem(
-                  text = { Text("Move → ${dest.title}") },
-                  onClick = {
-                    onMoveTask(task, dest)
-                    showMoveMenu = false
-                  }
+            Box {
+              IconButton(
+                onClick = { showTaskMenu = true },
+                modifier = Modifier.size(40.dp)
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.MoreVert,
+                  contentDescription = "Actions for ${task.title}",
+                  modifier = Modifier.size(20.dp),
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+              }
+              DropdownMenu(expanded = showTaskMenu, onDismissRequest = { showTaskMenu = false }) {
+                // Completing is still one menu tap away rather than a tap on the row itself, and
+                // it keeps the check glyph so the action is recognisable inside the menu. A real
+                // actionable control instead of a checkbox that could never be checked.
+                DropdownMenuItem(
+                  text = { Text("Complete task") },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.CheckCircleOutline,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp)
+                    )
+                  },
+                  onClick = {
+                    showTaskMenu = false
+                    onCompleteTask(task.id)
+                  },
+                  modifier = Modifier.testTag("matrix_complete_${task.id}")
+                )
+                allQuadrants.filter { it.id != quadrant.id }.forEach { dest ->
+                  DropdownMenuItem(
+                    text = { Text("Move → ${dest.title}") },
+                    onClick = {
+                      onMoveTask(task, dest)
+                      showTaskMenu = false
+                    }
+                  )
+                }
               }
             }
           }
@@ -409,6 +457,45 @@ private fun QuadrantCard(
             modifier = Modifier.padding(start = 12.dp, top = 2.dp)
           )
         }
+      }
+    }
+  }
+}
+
+/**
+ * A 2x2 grid glyph with the quadrant this card belongs to filled in.
+ *
+ * The quadrant a card stood for used to be said by its accent hue and nothing else, which is no
+ * signal at all for the ~8% of men who cannot separate the four palette hues (and it was also the
+ * title's colour, so the title carried no information of its own). A filled cell in a four-cell
+ * grid answers "which quadrant" as a shape, for any hue, in either theme. Positions are 1-based
+ * and run row-major from the top-left quadrant.
+ */
+@Composable
+private fun QuadrantGlyph(
+  position: Int,
+  accent: Color,
+  modifier: Modifier = Modifier
+) {
+  Canvas(modifier = modifier.size(14.dp)) {
+    val stroke = 1.2.dp.toPx()
+    // Two cells plus the gutter between them must land exactly on the glyph's edge.
+    val cell = (size.minDimension - stroke) / 2f
+    // Row-major, so the cell index is the quadrant's zero-based position.
+    val mine = (position - 1).coerceIn(0, 3)
+    for (index in 0 until 4) {
+      val col = index % 2
+      val row = index / 2
+      val topLeft = Offset(col * (cell + stroke), row * (cell + stroke))
+      if (index == mine) {
+        drawRect(color = accent, topLeft = topLeft, size = Size(cell, cell))
+      } else {
+        drawRect(
+          color = accent.copy(alpha = 0.4f),
+          topLeft = topLeft,
+          size = Size(cell, cell),
+          style = Stroke(width = stroke)
+        )
       }
     }
   }

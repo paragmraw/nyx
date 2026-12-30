@@ -7,7 +7,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,22 +72,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -96,6 +102,7 @@ import com.nyx.assistant.AssistantNavigationTarget
 import com.nyx.core.designsystem.components.NyxSurfaceCard
 import com.nyx.core.designsystem.components.PriorityBadge
 import com.nyx.core.designsystem.theme.NyxRadius
+import com.nyx.core.designsystem.theme.rememberReducedMotion
 import com.nyx.core.domain.model.AssistantConnectionMode
 import com.nyx.core.domain.model.AssistantControlAction
 import com.nyx.core.domain.model.AssistantMessage
@@ -480,6 +487,7 @@ internal fun AssistantScreenContent(
           onReviewProposal = onReviewProposal,
           onApproveProposal = onApproveProposal,
           onRejectProposal = onRejectProposal,
+          onToggleProposalItem = onToggleProposalItem,
           onExecuteAction = { action -> onExecuteAction(message.id, action) },
           onDismissAction = { action -> onDismissAction(message.id, action) }
         )
@@ -489,6 +497,7 @@ internal fun AssistantScreenContent(
         StagedProposalCard(
           proposal = proposal,
           isBusy = state.isMutatingProposal,
+          onToggleItem = onToggleProposalItem,
           onReview = { onReviewProposal(proposal) },
           onApprove = { onApproveProposal(proposal.id) },
           onReject = { onRejectProposal(proposal.id) }
@@ -512,7 +521,10 @@ internal fun AssistantScreenContent(
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .navigationBarsPadding()
+          // The shell already consumed the navigation bar inset for its content, so the composer
+          // only has to clear the keyboard — without imePadding the keyboard sat on top of the
+          // field and the Send button.
+          .imePadding()
           .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
@@ -616,8 +628,12 @@ private fun SkillChip(
     onClick = onClick,
     enabled = enabled,
     icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-    label = { Text(label, maxLines = 1) },
-    modifier = Modifier.testTag(tag)
+    // The strip scrolls horizontally, so an unconstrained chip had unlimited width and never
+    // wrapped; at 200% the label was cut instead. A 220dp cap gives the second line room.
+    label = { Text(label, maxLines = 2) },
+    modifier = Modifier
+      .widthIn(max = 220.dp)
+      .testTag(tag)
   )
 }
 
@@ -667,6 +683,7 @@ private fun ChatMessageItem(
   onReviewProposal: (AssistantProposal) -> Unit,
   onApproveProposal: (String) -> Unit,
   onRejectProposal: (String) -> Unit,
+  onToggleProposalItem: (String) -> Unit,
   onExecuteAction: (AssistantControlAction) -> Unit,
   onDismissAction: (AssistantControlAction) -> Unit
 ) {
@@ -783,6 +800,7 @@ private fun ChatMessageItem(
         StagedProposalCard(
           proposal = proposal,
           isBusy = isMutatingProposal,
+          onToggleItem = onToggleProposalItem,
           onReview = { onReviewProposal(proposal) },
           onApprove = { onApproveProposal(proposal.id) },
           onReject = { onRejectProposal(proposal.id) }
@@ -797,6 +815,7 @@ private fun ChatMessageItem(
 private fun StagedProposalCard(
   proposal: AssistantProposal,
   isBusy: Boolean,
+  onToggleItem: (String) -> Unit,
   onReview: () -> Unit,
   onApprove: () -> Unit,
   onReject: () -> Unit
@@ -812,15 +831,18 @@ private fun StagedProposalCard(
       .testTag("proposal_card_${proposal.id}"),
     contentPadding = PaddingValues(14.dp)
   ) {
-    Row(
+    // FlowRow instead of a fixed Row: the title used to be clamped to one line so the unweighted
+    // status badge could keep its full width, and at 200% the badge still squeezed the title out.
+    // Now the title can take two lines and the badge drops below when it no longer fits.
+    FlowRow(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+      itemVerticalAlignment = Alignment.CenterVertically
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.weight(1f)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
         Icon(
           imageVector = Icons.Rounded.EditNote,
@@ -831,11 +853,11 @@ private fun StagedProposalCard(
         Text(
           text = proposal.title,
           style = MaterialTheme.typography.titleSmall,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false)
         )
       }
-      Spacer(Modifier.width(8.dp))
       ProposalStatusBadge(
         status = proposal.status,
         committedCount = proposal.committedTaskIds.size
@@ -861,7 +883,18 @@ private fun StagedProposalCard(
           modifier = Modifier
             .fillMaxWidth()
             .padding(start = (row.depth.coerceAtMost(2) * 16).dp)
-            .alpha(if (item.isSelected) 1f else 0.5f),
+            // A 50% alpha over the whole row took the title to about 3.2:1 and was the only sign
+            // the item was unchecked. The row is a real checkbox now, so the state is announced,
+            // and an unchecked row stays at full contrast in the quieter tone token.
+            .toggleable(
+              value = item.isSelected,
+              enabled = isPending && !isBusy,
+              role = Role.Checkbox,
+              onValueChange = { onToggleItem(item.tempId) }
+            )
+            .semantics {
+              stateDescription = if (item.isSelected) "Selected" else "Not selected"
+            },
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -883,9 +916,15 @@ private fun StagedProposalCard(
           Text(
             text = item.title,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (item.isSelected) {
+              MaterialTheme.colorScheme.onSurface
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
             modifier = Modifier.weight(1f),
-            maxLines = 1,
+            // One line cut most model-written task titles to a fragment beside the badge and
+            // pomodoro chips.
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
           )
           PriorityBadge(priority = item.priority)
@@ -953,16 +992,24 @@ private fun StagedProposalCard(
 
 @Composable
 private fun ThinkingIndicatorBubble() {
-  val transition = rememberInfiniteTransition(label = "nyxAiThinking")
-  val pulse by transition.animateFloat(
-    initialValue = 0.35f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 700),
-      repeatMode = RepeatMode.Reverse
-    ),
-    label = "nyxAiPulse"
-  )
+  val reducedMotion = rememberReducedMotion()
+  // The pulse used to sweep the whole row with an alpha, dragging the label down to 35% twice a
+  // second — the text fell to roughly 2.5:1 contrast and the infinite transition ignored the
+  // system's reduced-motion setting. Now only a decorative dot pulses, the text stays at full
+  // opacity, and with reduced motion the dot is rendered static.
+  val dotAlpha: State<Float> = if (reducedMotion) {
+    remember { mutableFloatStateOf(1f) }
+  } else {
+    rememberInfiniteTransition(label = "nyxAiThinking").animateFloat(
+      initialValue = 0.35f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 700),
+        repeatMode = RepeatMode.Reverse
+      ),
+      label = "nyxAiDotPulse"
+    )
+  }
   NyxSurfaceCard(
     modifier = Modifier.widthIn(max = 260.dp),
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
@@ -970,8 +1017,18 @@ private fun ThinkingIndicatorBubble() {
     Row(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
-      modifier = Modifier.alpha(pulse)
+      // Nothing was announced while a reply was in flight; the live region tells TalkBack the
+      // assistant is thinking instead of leaving silence behind an animated shape.
+      modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     ) {
+      Box(
+        modifier = Modifier
+          .size(8.dp)
+          .clip(CircleShape)
+          .background(MaterialTheme.colorScheme.primary)
+          // Read in the draw phase so the 700ms pulse recomposes nothing.
+          .graphicsLayer { alpha = dotAlpha.value }
+      )
       Icon(
         imageVector = Icons.Rounded.AutoAwesome,
         contentDescription = null,
@@ -1012,10 +1069,16 @@ internal fun SessionHistorySheet(
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Text("Planning Sessions", style = MaterialTheme.typography.titleLarge)
+        // Without the weight the unweighted title was measured against the New chat button beside
+        // it, so the button won the width and the heading wrapped or clipped at 200%.
+        Text(
+          text = "Planning Sessions",
+          style = MaterialTheme.typography.titleLarge,
+          modifier = Modifier.weight(1f)
+        )
         TextButton(onClick = onNewSession) {
           Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(4.dp))
@@ -1035,17 +1098,21 @@ internal fun SessionHistorySheet(
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 380.dp),
+            // A three-row list collapsed the sheet to a shallow strip, and its height then jumped
+            // as sessions came and went. 240dp keeps the sheet stable while 380dp still caps it.
+            .heightIn(min = 240.dp, max = 380.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
           contentPadding = PaddingValues(bottom = 16.dp)
         ) {
           items(items = sessions, key = { it.id }) { session ->
             val isActive = session.id == activeSessionId
             Surface(
+              onClick = { onSelectSession(session.id) },
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.small)
-                .clickable { onSelectSession(session.id) },
+                // Surface(onClick) brings the ripple along; the role makes TalkBack announce a
+                // button, which the old clip+clickable wrapper never did.
+                .semantics { role = Role.Button },
               shape = MaterialTheme.shapes.small,
               color = if (isActive) {
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -1067,7 +1134,7 @@ internal fun SessionHistorySheet(
                   Text(
                     text = session.title,
                     style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                   )
                   Spacer(Modifier.height(2.dp))
