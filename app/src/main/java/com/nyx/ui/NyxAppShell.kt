@@ -34,6 +34,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -116,6 +118,13 @@ fun NyxAppShell(
   val linkedDevices by viewModel.linkedDevices.collectAsStateWithLifecycle()
   val isLoadingDevices by viewModel.isLoadingDevices.collectAsStateWithLifecycle()
   val deviceManagementError by viewModel.deviceManagementError.collectAsStateWithLifecycle()
+  // Hoisted out of the Settings destination so the top bar can flag an available build. An
+  // updater nobody notices is not much better than a manual APK: the check already runs on
+  // launch, but the only place it surfaced was the Settings card.
+  val appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
+  val appUpdateState by appUpdateViewModel.state.collectAsStateWithLifecycle()
+  val pendingAppRelease by appUpdateViewModel.pendingRelease.collectAsStateWithLifecycle()
+  val remoteConfigVersion by appUpdateViewModel.configVersion.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val passkeyClient = remember(context) {
     AndroidCredentialManagerPasskeyClient(context.findFragmentActivity())
@@ -263,7 +272,20 @@ fun NyxAppShell(
                 onClick = { showOverflowMenu = true },
                 modifier = Modifier.testTag("topbar_overflow_button")
               ) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                BadgedBox(
+                  badge = {
+                    if (pendingAppRelease != null) {
+                      Badge(modifier = Modifier.testTag("update_available_badge"))
+                    }
+                  }
+                ) {
+                  Icon(
+                    Icons.Rounded.MoreVert,
+                    // The badge is a shape, so the state has to be in the label for TalkBack.
+                    contentDescription =
+                      if (pendingAppRelease != null) "More, update available" else "More"
+                  )
+                }
               }
               DropdownMenu(
                 expanded = showOverflowMenu,
@@ -273,6 +295,11 @@ fun NyxAppShell(
                   DropdownMenuItem(
                     text = { Text(entry.label) },
                     leadingIcon = { Icon(entry.icon, contentDescription = null) },
+                    trailingIcon = {
+                      if (entry.route == SettingsRoute && pendingAppRelease != null) {
+                        Badge(modifier = Modifier.testTag("update_available_menu_badge"))
+                      }
+                    },
                     onClick = {
                       showOverflowMenu = false
                       navigateTo(entry.route)
@@ -423,13 +450,6 @@ fun NyxAppShell(
               )
             }
             composable<SettingsRoute> {
-              // Scoped to this destination: the update card is the only consumer, so the shell's
-              // own view model and every test that builds it stay untouched.
-              val appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
-              val appUpdateState by appUpdateViewModel.state.collectAsStateWithLifecycle()
-              val pendingAppRelease by
-                appUpdateViewModel.pendingRelease.collectAsStateWithLifecycle()
-              val remoteConfigVersion by appUpdateViewModel.configVersion.collectAsStateWithLifecycle()
               SettingsScreen(
                 preferences = preferences,
                 backupStatus = backupStatus,
