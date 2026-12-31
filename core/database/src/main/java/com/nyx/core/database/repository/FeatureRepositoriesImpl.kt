@@ -39,13 +39,16 @@ import com.nyx.core.domain.repository.FocusRepository
 import com.nyx.core.domain.repository.HabitRepository
 import com.nyx.core.domain.repository.WidgetConfigRepository
 import com.nyx.core.domain.repository.WidgetRefreshNotifier
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.util.TimeZone
 import javax.inject.Inject
@@ -303,9 +306,23 @@ class CalendarRepositoryImpl @Inject constructor(
         overrides = overrides
       )
     }
+      .conflate()
+      .flowOn(Dispatchers.Default)
 
   override fun observeDedupOverrides(): Flow<List<CalendarDedupOverride>> =
     calendarDao.observeDedupOverrides().map { list -> list.map { it.toDomain() } }
+
+  override suspend fun getExternalAccountsSnapshot(): List<ExternalCalendarAccount> =
+    calendarDao.getAccountsSnapshot().map { it.toDomain() }
+
+  override suspend fun getLinkedEventsForAccount(accountId: String): List<ExternalCalendarEvent> =
+    calendarDao.getLinkedEventsForAccount(accountId).map { it.toDomain() }
+
+  override suspend fun getEnabledEventsInRangeSnapshot(startMillis: Long, endMillis: Long): List<ExternalCalendarEvent> =
+    calendarDao.getEnabledEventsInRangeSnapshot(startMillis, endMillis).map { it.toDomain() }
+
+  override suspend fun getDedupOverridesSnapshot(): List<CalendarDedupOverride> =
+    calendarDao.getDedupOverridesSnapshot().map { it.toDomain() }
 
   override suspend fun upsertAccount(account: ExternalCalendarAccount) {
     calendarDao.upsertAccount(account.toEntity())

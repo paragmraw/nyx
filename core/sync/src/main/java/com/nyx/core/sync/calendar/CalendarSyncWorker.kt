@@ -14,9 +14,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Runs the whole calendar sync (device calendars, subscribed ICS feeds, dedupe, cloud push) off the
@@ -35,8 +38,11 @@ class CalendarSyncWorker @AssistedInject constructor(
   private val notifier: CalendarSyncNotifier
 ) : CoroutineWorker(appContext, params) {
 
+  override suspend fun getForegroundInfo(): ForegroundInfo = buildForegroundInfo()
+
   override suspend fun doWork(): Result {
     val pushToCloud = inputData.getBoolean(KEY_PUSH_TO_CLOUD, true)
+    val isImmediate = inputData.getBoolean(KEY_IS_IMMEDIATE, false)
     CalendarSyncNotifier.ensureChannel(applicationContext)
     promoteToForeground()
 
@@ -51,24 +57,37 @@ class CalendarSyncWorker @AssistedInject constructor(
     }
 
     return try {
-      calendarSyncService.syncAll(pushToCloud = pushToCloud)
+      withTimeout(MAX_WORKER_SYNC_MILLIS.milliseconds) {
+        calendarSyncService.syncAll(pushToCloud = pushToCloud)
+      }
       Result.success()
+    } catch (_: TimeoutCancellationException) {
+      publishFailure("Calendar sync timed out after 3 minutes")
+      if (isImmediate) Result.failure() else Result.success()
     } catch (cancelled: CancellationException) {
-      publishFailure("Sync interrupted")
+      if (progressReporter.progress.value?.isRunning == true) {
+        publishFailure("Sync interrupted")
+      }
       throw cancelled
     } catch (error: Throwable) {
       val message = error.message ?: error::class.simpleName ?: "Calendar sync failed"
       publishFailure(message)
       // A periodic request is dropped for good once its worker returns failure(), so give up
       // politely and let the next period try again instead of disabling calendar sync forever.
-      if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
+      if (isImmediate) {
+        Result.failure()
+      } else if (runAttemptCount < MAX_ATTEMPTS) {
+        Result.retry()
+      } else {
+        Result.success()
+      }
     } finally {
       notificationScope.cancel()
       notifier.cancel()
     }
   }
 
-  private suspend fun promoteToForeground() {
+  private fun buildForegroundInfo(): ForegroundInfo {
     val progress = progressReporter.progress.value?.takeIf { it.isRunning }
       ?: CalendarSyncProgress(
         stage = CalendarSyncStage.QUEUED,
@@ -76,7 +95,7 @@ class CalendarSyncWorker @AssistedInject constructor(
         updatedAtMillis = System.currentTimeMillis()
       )
     val notification = notifier.buildNotification(progress)
-    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       ForegroundInfo(
         CalendarSyncNotifier.NOTIFICATION_ID,
         notification,
@@ -85,6 +104,10 @@ class CalendarSyncWorker @AssistedInject constructor(
     } else {
       ForegroundInfo(CalendarSyncNotifier.NOTIFICATION_ID, notification)
     }
+  }
+
+  private suspend fun promoteToForeground() {
+    val info = buildForegroundInfo()
     try {
       setForeground(info)
     } catch (cancelled: CancellationException) {
@@ -97,25 +120,14 @@ class CalendarSyncWorker @AssistedInject constructor(
   }
 
   private fun publishFailure(message: String) {
-    val previous = progressReporter.progress.value
-      ?: CalendarSyncProgress(
-        stage = CalendarSyncStage.FAILED,
-        startedAtMillis = System.currentTimeMillis()
-      )
-    progressReporter.publish(
-      previous.copy(
-        stage = CalendarSyncStage.FAILED,
-        isRunning = false,
-        currentItem = null,
-        message = message,
-        updatedAtMillis = System.currentTimeMillis()
-      )
-    )
+    progressReporter.markFailed(message)
   }
 
   companion object {
     private const val TAG = "CalendarSyncWorker"
     const val KEY_PUSH_TO_CLOUD = "push_to_cloud"
+    const val KEY_IS_IMMEDIATE = "is_immediate"
+    private const val MAX_WORKER_SYNC_MILLIS = 180_000L
     private const val MAX_ATTEMPTS = 3
   }
 }

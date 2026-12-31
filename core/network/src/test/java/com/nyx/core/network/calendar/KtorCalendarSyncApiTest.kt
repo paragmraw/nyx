@@ -2,12 +2,14 @@ package com.nyx.core.network.calendar
 
 import com.nyx.core.network.CloudConfig
 import com.nyx.core.network.api.AuthResponse
+import com.nyx.core.network.api.CloudApiException
 import com.nyx.core.network.api.CloudUser
 import com.nyx.core.network.assistant.WorkspaceContextSnapshotDto
 import com.nyx.core.network.auth.AccessTokenCoordinator
 import com.nyx.core.network.auth.CloudSession
 import com.nyx.core.network.auth.SessionStore
 import com.nyx.core.network.auth.StoredTokens
+import java.io.IOException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -175,6 +177,192 @@ class KtorCalendarSyncApiTest {
     assertEquals(1, decoded.calendarEvents.size)
     assertEquals(1, decoded.calendarAccounts.size)
     assertEquals(JsonPrimitive(1), decoded.calendarSummary?.get("count"))
+  }
+
+  @Test
+  fun `pushSync deserializes backend field names and merge counts`() = runTest {
+    val engine = MockEngine {
+      respond(
+        """{"accountCount":3,"eventCount":42,"syncedAtMillis":123456,"mergedEventCount":38,"duplicatesCancelled":4,"conflictsCount":1}""",
+        HttpStatusCode.OK,
+        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+      )
+    }
+
+    val response = api(engine, MockEngine { respond("", HttpStatusCode.NotFound) })
+      .pushSync(CalendarSyncPushRequestDto(syncedAtMillis = 123456L))
+
+    assertEquals(3, response.acceptedAccounts)
+    assertEquals(42, response.acceptedEvents)
+    assertEquals(123456L, response.syncedAtMillis)
+    assertEquals(38, response.mergedEventCount)
+    assertEquals(4, response.duplicatesCancelled)
+    assertEquals(1, response.conflictsCount)
+  }
+
+  @Test
+  fun `pushSync retries transient 503 and succeeds`() = runTest {
+    var attempts = 0
+    val engine = MockEngine {
+      attempts++
+      if (attempts == 1) {
+        respond("temporarily unavailable", HttpStatusCode.ServiceUnavailable)
+      } else {
+        respond(
+          """{"accountCount":1,"eventCount":5,"syncedAtMillis":222}""",
+          HttpStatusCode.OK,
+          headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        )
+      }
+    }
+
+    val response = api(engine, MockEngine { respond("", HttpStatusCode.NotFound) })
+      .pushSync(CalendarSyncPushRequestDto(syncedAtMillis = 222L))
+
+    assertEquals(2, attempts)
+    assertEquals(1, response.acceptedAccounts)
+    assertEquals(5, response.acceptedEvents)
+    assertEquals(222L, response.syncedAtMillis)
+  }
+
+  @Test
+  fun `pushSync returns actionable message on HTTP 422`() = runTest {
+    val engine = MockEngine {
+      respond(
+        "{\n  \"detail\": \"events[0].endMillis must be >= startMillis\"\n}",
+        HttpStatusCode.UnprocessableEntity,
+        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+      )
+    }
+
+    val error = runCatching {
+      api(engine, MockEngine { respond("", HttpStatusCode.NotFound) })
+        .pushSync(CalendarSyncPushRequestDto(syncedAtMillis = 1L))
+    }.exceptionOrNull() as CloudApiException
+
+    assertEquals(422, error.httpStatus)
+    val message = error.message.orEmpty()
+    assertTrue(message.contains("422"))
+    assertTrue(message.contains("validation", ignoreCase = true))
+    assertTrue(message.contains("events[0].endMillis must be >= startMillis"))
+    assertTrue(!message.contains('\n'))
+  }
+
+  @Test
+  fun `fetchIcsFeed rejects HTML SSO login page and non-ICS text without retrying`() = runTest {
+    var htmlAttempts = 0
+    var plainAttempts = 0
+    val icsEngine = MockEngine { request ->
+      when (request.url.host) {
+        "sso.example.com" -> {
+          htmlAttempts++
+          respond(
+            "<html><body>Sign in to Microsoft 365</body></html>",
+            HttpStatusCode.OK,
+            headersOf(HttpHeaders.ContentType, "text/html; charset=utf-8")
+          )
+        }
+        "plain.example.com" -> {
+          plainAttempts++
+          respond(
+            "Organization login required",
+            HttpStatusCode.OK,
+            headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString())
+          )
+        }
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val calendarApi = api(MockEngine { respond("", HttpStatusCode.OK) }, icsEngine)
+
+    val htmlResult = calendarApi.fetchIcsFeed("https://sso.example.com/calendar.ics")
+    assertTrue(htmlResult.isFailure)
+    val htmlError = htmlResult.exceptionOrNull()
+    assertTrue(htmlError is IllegalStateException)
+    assertTrue(htmlError?.message.orEmpty().contains("web/sign-in page"))
+    assertEquals(1, htmlAttempts)
+
+    val plainResult = calendarApi.fetchIcsFeed("https://plain.example.com/calendar.ics")
+    assertTrue(plainResult.isFailure)
+    val plainError = plainResult.exceptionOrNull()
+    assertTrue(plainError is IllegalStateException)
+    assertTrue(plainError?.message.orEmpty().contains("web/sign-in page"))
+    assertEquals(1, plainAttempts)
+  }
+
+  @Test
+  fun `fetchIcsFeed reports clear errors for 401 403 and 404 without retrying`() = runTest {
+    val attempts = mutableMapOf<String, Int>()
+    val icsEngine = MockEngine { request ->
+      attempts[request.url.host] = (attempts[request.url.host] ?: 0) + 1
+      when (request.url.host) {
+        "unauth.example.com" -> respond("Unauthorized", HttpStatusCode.Unauthorized)
+        "forbidden.example.com" -> respond("Forbidden", HttpStatusCode.Forbidden)
+        "missing.example.com" -> respond("Not found", HttpStatusCode.NotFound)
+        else -> respond("", HttpStatusCode.NotFound)
+      }
+    }
+    val calendarApi = api(MockEngine { respond("", HttpStatusCode.OK) }, icsEngine)
+
+    val res401 = calendarApi.fetchIcsFeed("https://unauth.example.com/cal.ics")
+    val err401 = res401.exceptionOrNull() as CloudApiException
+    assertEquals(401, err401.httpStatus)
+    assertTrue(err401.message.orEmpty().contains("Access denied (HTTP 401)"))
+    assertEquals(1, attempts["unauth.example.com"])
+
+    val res403 = calendarApi.fetchIcsFeed("https://forbidden.example.com/cal.ics")
+    val err403 = res403.exceptionOrNull() as CloudApiException
+    assertEquals(403, err403.httpStatus)
+    assertTrue(err403.message.orEmpty().contains("Access denied (HTTP 403)"))
+    assertEquals(1, attempts["forbidden.example.com"])
+
+    val res404 = calendarApi.fetchIcsFeed("https://missing.example.com/cal.ics")
+    val err404 = res404.exceptionOrNull() as CloudApiException
+    assertEquals(404, err404.httpStatus)
+    assertTrue(err404.message.orEmpty().contains("Calendar feed not found (HTTP 404)"))
+    assertEquals(1, attempts["missing.example.com"])
+  }
+
+  @Test
+  fun `fetchIcsFeed retries transient 503 and succeeds`() = runTest {
+    val body = "BEGIN:VCALENDAR\nPRODID:-//Test//Test//EN\nEND:VCALENDAR"
+    var attempts = 0
+    val icsEngine = MockEngine {
+      attempts++
+      if (attempts == 1) {
+        respond("Service unavailable", HttpStatusCode.ServiceUnavailable)
+      } else {
+        respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/calendar"))
+      }
+    }
+
+    val result = api(MockEngine { respond("", HttpStatusCode.OK) }, icsEngine)
+      .fetchIcsFeed("https://flaky.example.com/cal.ics")
+
+    assertEquals(2, attempts)
+    assertTrue(result.isSuccess)
+    assertEquals(body, result.getOrThrow())
+  }
+
+  @Test
+  fun `fetchIcsFeed retries transient IOException and 429 and succeeds`() = runTest {
+    val body = "BEGIN:VCALENDAR\nPRODID:-//Test//Test//EN\nEND:VCALENDAR"
+    var attempts = 0
+    val icsEngine = MockEngine {
+      attempts++
+      when (attempts) {
+        1 -> throw IOException("Connection reset")
+        2 -> respond("Too many requests", HttpStatusCode.TooManyRequests)
+        else -> respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/calendar"))
+      }
+    }
+
+    val result = api(MockEngine { respond("", HttpStatusCode.OK) }, icsEngine)
+      .fetchIcsFeed("https://flaky.example.com/cal.ics")
+
+    assertEquals(3, attempts)
+    assertTrue(result.isSuccess)
+    assertEquals(body, result.getOrThrow())
   }
 
   private fun api(cloudEngine: MockEngine, icsEngine: MockEngine): KtorCalendarSyncApi {

@@ -97,6 +97,65 @@ class CalendarSyncNotifierTest {
     )
   }
 
+  @Test
+  fun `notification updates immediately when errorCount changes at same stage and percent`() {
+    notifier.update(
+      CalendarSyncProgress(
+        stage = CalendarSyncStage.IMPORTING_DEVICE_CALENDARS,
+        fraction = 0.5f,
+        completedItems = 1,
+        totalItems = 2,
+        currentItem = "Outlook Corp",
+        isRunning = true,
+        errorCount = 0
+      )
+    )
+    val initialBigText = posted().extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    assertTrue(!initialBigText.contains("issue"))
+
+    notifier.update(
+      CalendarSyncProgress(
+        stage = CalendarSyncStage.IMPORTING_DEVICE_CALENDARS,
+        fraction = 0.5f,
+        completedItems = 1,
+        totalItems = 2,
+        currentItem = "Outlook Corp",
+        isRunning = true,
+        errorCount = 1,
+        errors = listOf("Access restricted for Outlook Corp")
+      )
+    )
+    val updated = posted()
+    val updatedBigText = updated.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    assertTrue(updatedBigText.contains("1 issue"))
+    assertTrue(updatedBigText.contains("Access restricted for Outlook Corp"))
+  }
+
+  @Test
+  fun `notification updates when isRunning changes at same stage and percent`() {
+    notifier.update(
+      CalendarSyncProgress(
+        stage = CalendarSyncStage.FAILED,
+        fraction = 0.4f,
+        isRunning = true,
+        message = "Stopping"
+      )
+    )
+    assertTrue(posted().flags and Notification.FLAG_ONGOING_EVENT != 0)
+
+    notifier.update(
+      CalendarSyncProgress(
+        stage = CalendarSyncStage.FAILED,
+        fraction = 0.4f,
+        isRunning = false,
+        message = "Sync cancelled"
+      )
+    )
+    val stopped = posted()
+    assertEquals(0, stopped.flags and Notification.FLAG_ONGOING_EVENT)
+    assertEquals("Sync cancelled", stopped.extras.getString(Notification.EXTRA_TEXT))
+  }
+
   private fun posted(): Notification {
     val record = manager.activeNotifications.firstOrNull {
       it.id == CalendarSyncNotifier.NOTIFICATION_ID

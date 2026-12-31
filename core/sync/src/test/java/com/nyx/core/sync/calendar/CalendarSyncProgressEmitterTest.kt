@@ -86,6 +86,66 @@ class CalendarSyncProgressEmitterTest {
     assertEquals(beforeFailure, last.fraction, 0.0001f)
     assertFalse(last.isRunning)
     assertTrue(last.detail.startsWith("Calendar provider not responding"))
+    assertEquals(listOf("Calendar provider not responding"), last.errors)
+    assertEquals(1, last.errorCount)
+    assertFalse(last.hasWarnings)
+  }
+
+  @Test
+  fun `emitter records error messages, timedOutItems, and sets hasWarnings on partial success`() {
+    emitter.enterStage(CalendarSyncStage.IMPORTING_DEVICE_CALENDARS, itemCount = 3)
+    emitter.itemStarted("Outlook Slow")
+    emitter.itemFinished(failed = true, errorMessage = "Timed out reading Outlook Slow", timedOut = true)
+    emitter.itemStarted("Outlook Policy")
+    emitter.itemFinished(failed = true, errorMessage = "Access restricted for Outlook Policy")
+    emitter.itemStarted("Google Work")
+    emitter.itemFinished(eventsDelta = 5)
+    emitter.noteError(errorMessage = "Cloud warning")
+
+    val inFlight = snapshots.last()
+    assertEquals(1, inFlight.timedOutItems)
+    assertEquals(3, inFlight.errorCount)
+    assertEquals(
+      listOf("Timed out reading Outlook Slow", "Access restricted for Outlook Policy", "Cloud warning"),
+      inFlight.errors
+    )
+
+    val allErrors = (1..12).map { "Issue $it" }
+    emitter.finish(
+      CalendarSyncSummary(
+        accountsDiscovered = 3,
+        eventsImported = 5,
+        icsFeedsSynced = 0,
+        duplicatesCancelled = 0,
+        errors = allErrors
+      )
+    )
+
+    val finished = snapshots.last()
+    assertEquals(CalendarSyncStage.COMPLETED, finished.stage)
+    assertTrue(finished.hasWarnings)
+    assertEquals(1, finished.timedOutItems)
+    assertEquals(12, finished.errorCount)
+    assertEquals(10, finished.errors.size)
+    assertEquals("Issue 1", finished.errors.first())
+    assertEquals("Issue 10", finished.errors.last())
+    assertEquals("Synced 5 events across 3 calendar(s) · 12 issues", finished.detail)
+  }
+
+  @Test
+  fun `fail captures explicit error list and keeps existing higher error count`() {
+    emitter.enterStage(CalendarSyncStage.IMPORTING_DEVICE_CALENDARS, itemCount = 2)
+    emitter.noteError(errorDelta = 3, errorMessage = "Earlier error")
+
+    val manyErrors = (1..12).map { "Fatal $it" }
+    emitter.fail("Sync crashed", manyErrors)
+
+    val last = snapshots.last()
+    assertEquals(CalendarSyncStage.FAILED, last.stage)
+    assertEquals(12, last.errorCount)
+    assertEquals(10, last.errors.size)
+    assertEquals("Fatal 1", last.errors.first())
+    assertFalse(last.hasWarnings)
   }
 
   private fun summary(eventsImported: Int, duplicatesCancelled: Int) = CalendarSyncSummary(

@@ -413,4 +413,133 @@ class CalendarDeduplicationEngineTest {
     val encodedOverride = json.encodeToString(override)
     assertEquals(override, json.decodeFromString<CalendarDedupOverride>(encodedOverride))
   }
+
+  @Test
+  fun `deduplicates 2500 events across 3 outlook and 1 google calendar quickly and accurately`() {
+    val outlook1 = ExternalCalendarAccount(
+      id = "acc_outlook_1",
+      providerType = CalendarProviderType.OUTLOOK,
+      displayName = "Outlook Exec",
+      accountIdentifier = "exec@corp.com",
+      colorHex = "#0078D4"
+    )
+    val outlook2 = ExternalCalendarAccount(
+      id = "acc_outlook_2",
+      providerType = CalendarProviderType.OUTLOOK,
+      displayName = "Outlook Team",
+      accountIdentifier = "team@corp.com",
+      colorHex = "#2B88D8"
+    )
+    val outlook3 = ExternalCalendarAccount(
+      id = "acc_outlook_3",
+      providerType = CalendarProviderType.OUTLOOK,
+      displayName = "Outlook Ops",
+      accountIdentifier = "ops@corp.com",
+      colorHex = "#005A9E"
+    )
+    val google1 = ExternalCalendarAccount(
+      id = "acc_google_1",
+      providerType = CalendarProviderType.GOOGLE_CALENDAR,
+      displayName = "Google Personal",
+      accountIdentifier = "me@gmail.com",
+      colorHex = "#4285F4",
+      isPrimary = true
+    )
+    val multiAccounts = listOf(outlook1, outlook2, outlook3, google1).associateBy { it.id }
+    val accountList = listOf(outlook1, outlook2, outlook3, google1)
+
+    val events = ArrayList<ExternalCalendarEvent>(2_500)
+    // 500 cross-provider exact-UID duplicate pairs (1,000 events)
+    for (i in 0 until 500) {
+      val slotStart = baseStart + i * hourMs
+      val uid = "shared-uid-$i@corp.com"
+      events.add(
+        ExternalCalendarEvent(
+          id = "o1_uid_$i",
+          accountId = outlook1.id,
+          externalEventId = "o1-ext-$i",
+          title = "Leadership Sync $i",
+          startMillis = slotStart,
+          endMillis = slotStart + 30 * minMs,
+          iCalUid = uid
+        )
+      )
+      events.add(
+        ExternalCalendarEvent(
+          id = "g1_uid_$i",
+          accountId = google1.id,
+          externalEventId = "g1-ext-$i",
+          title = "Leadership Sync $i",
+          description = "Agenda for sync $i",
+          conferenceUrl = "https://meet.google.com/sync-$i",
+          startMillis = slotStart + minMs,
+          endMillis = slotStart + 31 * minMs,
+          iCalUid = uid.uppercase()
+        )
+      )
+    }
+
+    // 100 cross-account blocker mirror pairs (200 events)
+    for (i in 0 until 100) {
+      val slotStart = baseStart + (500 + i) * hourMs
+      events.add(
+        ExternalCalendarEvent(
+          id = "o2_blk_$i",
+          accountId = outlook2.id,
+          externalEventId = "o2-blk-$i",
+          title = "Busy",
+          startMillis = slotStart,
+          endMillis = slotStart + 30 * minMs
+        )
+      )
+      events.add(
+        ExternalCalendarEvent(
+          id = "o3_real_$i",
+          accountId = outlook3.id,
+          externalEventId = "o3-real-$i",
+          title = "Client Design Review $i",
+          startMillis = slotStart,
+          endMillis = slotStart + 30 * minMs
+        )
+      )
+    }
+
+    // 1,300 distinct non-overlapping events across all 4 accounts
+    for (i in 0 until 1_300) {
+      val slotStart = baseStart + (600 + i) * hourMs
+      val acc = accountList[i % accountList.size]
+      events.add(
+        ExternalCalendarEvent(
+          id = "dist_$i",
+          accountId = acc.id,
+          externalEventId = "dist-ext-$i",
+          title = "Standalone Event $i",
+          startMillis = slotStart,
+          endMillis = slotStart + 30 * minMs
+        )
+      )
+    }
+
+    assertEquals(2_500, events.size)
+
+    // Shuffle input to verify sorting + pruning works independent of input order.
+    val shuffled = events.shuffled(java.util.Random(42L))
+    val startNanos = System.nanoTime()
+    val result = CalendarDeduplicationEngine.deduplicate(shuffled, multiAccounts)
+    val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+    assertEquals(1_900, result.mergedEvents.size)
+    assertEquals(600, result.suppressedCount)
+    assertEquals(600, result.duplicateGroups.size)
+
+    val uidMerged = result.mergedEvents.first { it.primary.id == "g1_uid_0" }
+    assertEquals(DedupMatchReason.EXACT_ICAL_UID, uidMerged.matchReason)
+    assertEquals(2, uidMerged.sources.size)
+
+    val blockerMerged = result.mergedEvents.first { it.primary.id == "o3_real_0" }
+    assertEquals(DedupMatchReason.BLOCKER_MIRROR, blockerMerged.matchReason)
+    assertEquals("Client Design Review 0", blockerMerged.primary.title)
+
+    assertTrue("Expected dedup of 2,500 events to finish under 1000ms, took ${elapsedMs}ms", elapsedMs < 1_000L)
+  }
 }

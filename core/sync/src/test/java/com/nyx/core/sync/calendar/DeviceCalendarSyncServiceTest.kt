@@ -1,6 +1,15 @@
 package com.nyx.core.sync.calendar
 
+import android.Manifest
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.CancellationSignal
+import android.provider.CalendarContract
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -11,10 +20,24 @@ import com.nyx.core.database.di.DatabaseModule
 import com.nyx.core.database.entity.CalendarDedupOverrideEntity
 import com.nyx.core.database.entity.ExternalCalendarAccountEntity
 import com.nyx.core.database.entity.ExternalCalendarEventEntity
+import com.nyx.core.database.repository.CalendarRepositoryImpl
 import com.nyx.core.domain.model.CalendarAvailability
 import com.nyx.core.domain.model.CalendarEventCategory
 import com.nyx.core.domain.model.CalendarProviderType
 import com.nyx.core.domain.model.CalendarResponseStatus
+import com.nyx.core.domain.model.ExternalCalendarAccount
+import com.nyx.core.domain.model.ExternalCalendarEvent
+import com.nyx.core.domain.repository.WidgetRefreshNotifier
+import com.nyx.core.network.calendar.CalendarSyncApi
+import com.nyx.core.network.calendar.CalendarSyncPushRequestDto
+import com.nyx.core.network.calendar.CalendarSyncPushResponseDto
+import com.nyx.core.network.calendar.CalendarSyncStatusDto
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -24,7 +47,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -379,6 +404,711 @@ class DeviceCalendarSyncServiceTest {
     } finally {
       roomDb.close()
       context.deleteDatabase(dbName)
+    }
+  }
+
+  @Test
+  fun `classifyProvider detects Intune, work accounts, Samsung Exchange, EAS, and onmicrosoft`() {
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("com.microsoft.intune.work", "corp@acme.com")
+    )
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("com.example.workaccount", "corp@acme.com")
+    )
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("com.samsung.android.exchange", "corp@acme.com")
+    )
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("com.android.exchange", "corp@acme.com")
+    )
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("eas", "corp@acme.com")
+    )
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("com.vendor.eas.sync", "corp@acme.com")
+    )
+    assertEquals(
+      CalendarProviderType.OUTLOOK,
+      DeviceCalendarSyncService.classifyProvider("LOCAL", "alice@contoso.onmicrosoft.com")
+    )
+  }
+
+  @Test
+  fun `SecurityException on org Outlook calendar preserves cache and imports healthy Google and Outlook calendars`() =
+    runBlocking {
+      val context = grantCalendarPermission()
+      val now = 1_772_323_200_000L // 2026-03-01T00:00:00Z
+      withTestDb(context) { repo ->
+        val cachedAccount = ExternalCalendarAccount(
+          id = "device_2",
+          providerType = CalendarProviderType.OUTLOOK,
+          displayName = "Outlook Restricted",
+          accountIdentifier = "alice@contoso.onmicrosoft.com",
+          externalCalendarId = "2",
+          isEnabled = true
+        )
+        repo.upsertAccount(cachedAccount)
+        repo.upsertEvents(
+          listOf(
+            ExternalCalendarEvent(
+              id = "device_2_cached_1",
+              accountId = "device_2",
+              externalEventId = "cached_1",
+              title = "Cached Corp Standup",
+              startMillis = now + 3_600_000L,
+              endMillis = now + 7_200_000L
+            )
+          )
+        )
+
+        val provider = FakeCalendarContentProvider(
+          calendars = listOf(
+            FakeCalendarRow(id = 1, accountName = "alice@gmail.com", accountType = "com.google", displayName = "Google Work"),
+            FakeCalendarRow(id = 2, accountName = "alice@contoso.onmicrosoft.com", accountType = "com.microsoft.intune", displayName = "Outlook Restricted"),
+            FakeCalendarRow(id = 3, accountName = "alice@outlook.com", accountType = "com.microsoft.office.outlook", displayName = "Outlook Allowed")
+          ),
+          onInstancesQuery = { calId, projection, _ ->
+            when (calId) {
+              1L -> instancesCursor(projection, listOf(FakeEventRow(101, 1, "Google Planning", now + 10_000_000L, now + 13_600_000L)))
+              2L -> throw SecurityException("Managed Intune policy blocks calendar read")
+              3L -> instancesCursor(projection, listOf(FakeEventRow(301, 3, "Outlook Retro", now + 20_000_000L, now + 23_600_000L)))
+              else -> instancesCursor(projection, emptyList())
+            }
+          }
+        )
+        ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, provider)
+
+        val reporter = CalendarSyncProgressReporter()
+        val service = DeviceCalendarSyncService(
+          calendarRepository = repo,
+          calendarSyncApi = null,
+          context = context,
+          sessionStore = null,
+          progressReporter = reporter,
+          clockMillis = { now }
+        )
+
+        val summary = service.syncAll(pushToCloud = false)
+        assertEquals(3, summary.accountsDiscovered)
+        assertEquals(2, summary.eventsImported)
+        assertEquals(1, summary.errors.size)
+        assertTrue(summary.errors.single().contains("organization / Intune calendar policy"))
+
+        val events = repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L)
+        assertEquals(setOf("Google Planning", "Cached Corp Standup", "Outlook Retro"), events.map { it.title }.toSet())
+
+        val restricted = repo.getExternalAccountsSnapshot().first { it.id == "device_2" }
+        assertTrue(restricted.syncStatusMessage.orEmpty().contains("Access restricted"))
+        assertTrue(reporter.progress.value?.hasWarnings == true)
+      }
+    }
+
+  @Test
+  fun `hanging Outlook calendar triggers CancellationSignal on timeout and remaining calendars finish`() =
+    runBlocking {
+      val context = grantCalendarPermission()
+      val now = 1_772_323_200_000L
+      val blockLatch = CountDownLatch(1)
+      val signalCancelled = AtomicBoolean(false)
+      try {
+        withTestDb(context) { repo ->
+          repo.upsertAccount(
+            ExternalCalendarAccount(
+              id = "device_2",
+              providerType = CalendarProviderType.OUTLOOK,
+              displayName = "Outlook Hanging",
+              accountIdentifier = "alice@contoso.onmicrosoft.com",
+              externalCalendarId = "2",
+              isEnabled = true
+            )
+          )
+          repo.upsertEvents(
+            listOf(
+              ExternalCalendarEvent(
+                id = "device_2_keep",
+                accountId = "device_2",
+                externalEventId = "keep_1",
+                title = "Preserved During Timeout",
+                startMillis = now + 3_600_000L,
+                endMillis = now + 7_200_000L
+              )
+            )
+          )
+
+          val provider = FakeCalendarContentProvider(
+            calendars = listOf(
+              FakeCalendarRow(id = 1, accountName = "alice@gmail.com", accountType = "com.google", displayName = "Google"),
+              FakeCalendarRow(id = 2, accountName = "alice@contoso.onmicrosoft.com", accountType = "com.microsoft.office.outlook", displayName = "Outlook Hanging"),
+              FakeCalendarRow(id = 3, accountName = "alice@outlook.com", accountType = "com.microsoft.office.outlook", displayName = "Outlook Healthy")
+            ),
+            onInstancesQuery = { calId, projection, signal ->
+              when (calId) {
+                1L -> instancesCursor(projection, listOf(FakeEventRow(11, 1, "Google Event", now + 10_000_000L, now + 13_600_000L)))
+                2L -> {
+                  signal?.setOnCancelListener {
+                    signalCancelled.set(true)
+                    blockLatch.countDown()
+                  }
+                  blockLatch.await(5, TimeUnit.SECONDS)
+                  instancesCursor(projection, emptyList())
+                }
+                3L -> instancesCursor(projection, listOf(FakeEventRow(33, 3, "Outlook Healthy Event", now + 20_000_000L, now + 23_600_000L)))
+                else -> instancesCursor(projection, emptyList())
+              }
+            }
+          )
+          ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, provider)
+
+          val reporter = CalendarSyncProgressReporter()
+          val service = DeviceCalendarSyncService(
+            calendarRepository = repo,
+            calendarSyncApi = null,
+            context = context,
+            sessionStore = null,
+            progressReporter = reporter,
+            clockMillis = { now },
+            calendarQueryTimeoutMillis = 150L
+          )
+
+          val summary = service.syncAll(pushToCloud = false)
+          assertTrue("Expected CancellationSignal.cancel() to fire", signalCancelled.get())
+          assertEquals(2, summary.eventsImported)
+          assertTrue(summary.errors.any { it.contains("Timed out reading Outlook Hanging") })
+
+          val events = repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L)
+          assertEquals(
+            setOf("Google Event", "Preserved During Timeout", "Outlook Healthy Event"),
+            events.map { it.title }.toSet()
+          )
+
+          val progress = reporter.progress.value!!
+          assertEquals(CalendarSyncStage.COMPLETED, progress.stage)
+          assertFalse(progress.isRunning)
+          assertEquals(1, progress.timedOutItems)
+          assertTrue(progress.hasWarnings)
+        }
+      } finally {
+        blockLatch.countDown()
+      }
+    }
+
+  @Test
+  fun `IllegalArgumentException on UID_2445 falls back to minimal projection cleanly`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    withTestDb(context) { repo ->
+      val provider = FakeCalendarContentProvider(
+        calendars = listOf(
+          FakeCalendarRow(id = 1, accountName = "alice@gmail.com", accountType = "com.google", displayName = "Legacy Cal")
+        ),
+        onInstancesQuery = { _, projection, _ ->
+          if (projection?.contains(CalendarContract.Instances.UID_2445) == true) {
+            throw IllegalArgumentException("Invalid column uid2445")
+          }
+          instancesCursor(projection, listOf(FakeEventRow(77, 1, "Fallback Event", now + 3_600_000L, now + 7_200_000L)))
+        }
+      )
+      ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, provider)
+
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = null,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = false)
+      assertTrue(summary.errors.isEmpty())
+      assertEquals(1, summary.eventsImported)
+      val events = repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L)
+      assertEquals("Fallback Event", events.single().title)
+    }
+  }
+
+  @Test
+  fun `deleted calendar skipped, access level sets two-way sync, owner email fallback, and disappeared account keeps cache`() =
+    runBlocking {
+      val context = grantCalendarPermission()
+      val now = 1_772_323_200_000L
+      withTestDb(context) { repo ->
+        repo.upsertAccount(
+          ExternalCalendarAccount(
+            id = "device_99",
+            providerType = CalendarProviderType.OUTLOOK,
+            displayName = "Disappeared Corp",
+            accountIdentifier = "old@corp.com",
+            externalCalendarId = "99",
+            isEnabled = true
+          )
+        )
+        repo.upsertEvents(
+          listOf(
+            ExternalCalendarEvent(
+              id = "device_99_old",
+              accountId = "device_99",
+              externalEventId = "old_1",
+              title = "Old Cached Meeting",
+              startMillis = now + 3_600_000L,
+              endMillis = now + 7_200_000L
+            )
+          )
+        )
+
+        val provider = FakeCalendarContentProvider(
+          calendars = listOf(
+            FakeCalendarRow(id = 1, accountName = "deleted@gmail.com", accountType = "com.google", displayName = "Deleted", deleted = 1),
+            FakeCalendarRow(
+              id = 2,
+              accountName = "Corp Read Only",
+              accountType = "com.microsoft.intune",
+              displayName = "Corp RO",
+              ownerAccount = "alice@contoso.onmicrosoft.com",
+              accessLevel = CalendarContract.Calendars.CAL_ACCESS_READ
+            ),
+            FakeCalendarRow(
+              id = 3,
+              accountName = "alice@gmail.com",
+              accountType = "com.google",
+              displayName = "Personal RW",
+              accessLevel = CalendarContract.Calendars.CAL_ACCESS_OWNER
+            )
+          ),
+          onInstancesQuery = { _, projection, _ -> instancesCursor(projection, emptyList()) }
+        )
+        ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, provider)
+
+        val service = DeviceCalendarSyncService(
+          calendarRepository = repo,
+          calendarSyncApi = null,
+          context = context,
+          sessionStore = null,
+          clockMillis = { now }
+        )
+        val summary = service.syncAll(pushToCloud = false)
+        assertEquals(2, summary.accountsDiscovered)
+
+        val accountsById = repo.getExternalAccountsSnapshot().associateBy { it.id }
+        assertNull(accountsById["device_1"])
+        assertFalse(accountsById["device_2"]!!.isTwoWaySync)
+        assertEquals("alice@contoso.onmicrosoft.com", accountsById["device_2"]!!.accountEmail)
+        assertEquals(CalendarProviderType.OUTLOOK, accountsById["device_2"]!!.providerType)
+        assertTrue(accountsById["device_3"]!!.isTwoWaySync)
+
+        val disappeared = accountsById["device_99"]!!
+        assertEquals(
+          "Temporarily unavailable on device — check Outlook/Google account sync",
+          disappeared.syncStatusMessage
+        )
+        assertTrue(summary.errors.any { it.contains("Disappeared Corp") })
+
+        val cachedEvents = repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L)
+        assertEquals(listOf("Old Cached Meeting"), cachedEvents.map { it.title })
+      }
+    }
+
+  @Test
+  fun `cloud push chunks strictly by whole account and truncates oversized fields`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    val recordedRequests = mutableListOf<CalendarSyncPushRequestDto>()
+    val fakeApi = object : CalendarSyncApi {
+      override suspend fun pushSync(request: CalendarSyncPushRequestDto): CalendarSyncPushResponseDto {
+        recordedRequests += request
+        return CalendarSyncPushResponseDto(
+          acceptedAccounts = request.accounts.size,
+          acceptedEvents = request.events.size
+        )
+      }
+
+      override suspend fun status() = CalendarSyncStatusDto()
+      override suspend fun fetchIcsFeed(url: String) = Result.failure<String>(IllegalStateException("unused"))
+    }
+    ShadowContentResolver.registerProviderInternal(
+      CalendarContract.AUTHORITY,
+      FakeCalendarContentProvider(emptyList()) { _, proj, _ -> instancesCursor(proj, emptyList()) }
+    )
+
+    withTestDb(context) { repo ->
+      val accounts = (1..3).map { idx ->
+        ExternalCalendarAccount(
+          id = "acc_$idx",
+          providerType = CalendarProviderType.OUTLOOK,
+          displayName = "Account $idx",
+          accountIdentifier = "user$idx@contoso.com",
+          isEnabled = true
+        )
+      }
+      accounts.forEach { repo.upsertAccount(it) }
+
+      val oversizedDescription = "T".repeat(20_000)
+      val oversizedUid = "u".repeat(150)
+      val oversizedId = "e".repeat(160)
+      val allEvents = accounts.flatMapIndexed { accIndex, acc ->
+        (0 until 220).map { evtIdx ->
+          val isSpecial = accIndex == 0 && evtIdx == 0
+          val start = now + ((accIndex * 1_000L + evtIdx) * 60_000L)
+          ExternalCalendarEvent(
+            id = if (isSpecial) oversizedId else "${acc.id}_evt_$evtIdx",
+            accountId = acc.id,
+            externalEventId = "ext_${accIndex}_$evtIdx",
+            title = if (isSpecial) "M".repeat(600) else "Event $accIndex-$evtIdx",
+            description = if (isSpecial) oversizedDescription else "Normal",
+            location = if (isSpecial) "L".repeat(700) else "Room 1",
+            startMillis = start,
+            endMillis = start + 1_800_000L,
+            iCalUid = if (isSpecial) oversizedUid else "uid-$accIndex-$evtIdx",
+            conferenceUrl = if (isSpecial) "https://teams.microsoft.com/" + "x".repeat(2_500) else null
+          )
+        }
+      }
+      repo.upsertEvents(allEvents)
+
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = fakeApi,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = true)
+      assertTrue("Unexpected errors: ${summary.errors}", summary.errors.isEmpty())
+
+      assertEquals(2, recordedRequests.size)
+      assertEquals(2, recordedRequests[0].accounts.size)
+      assertEquals(440, recordedRequests[0].events.size)
+      assertEquals(1, recordedRequests[1].accounts.size)
+      assertEquals(220, recordedRequests[1].events.size)
+
+      for (batch in recordedRequests) {
+        assertTrue(batch.events.size <= DeviceCalendarSyncService.MAX_EVENTS_PER_CLOUD_BATCH)
+        assertTrue(batch.accounts.size <= DeviceCalendarSyncService.MAX_ACCOUNTS_PER_CLOUD_BATCH)
+        val batchAccountIds = batch.accounts.map { it.id }.toSet()
+        assertTrue(batch.events.all { it.accountId in batchAccountIds })
+        for (evt in batch.events) {
+          assertTrue(evt.id.length <= 128)
+          assertTrue(evt.accountId.length <= 128)
+          assertTrue(evt.description.length <= 16_000)
+          assertTrue(evt.title.length <= 512)
+          assertTrue(evt.location.length <= 512)
+          assertTrue((evt.iCalUid?.length ?: 0) <= 255)
+          assertTrue((evt.conferenceUrl?.length ?: 0) <= 2_048)
+        }
+      }
+      val special = recordedRequests.flatMap { it.events }.first { it.externalEventId == "ext_0_0" }
+      assertEquals(128, special.id.length)
+      assertEquals(16_000, special.description.length)
+      assertEquals(512, special.title.length)
+      assertEquals(512, special.location.length)
+      assertEquals(2_048, special.conferenceUrl!!.length)
+      assertEquals(150, special.iCalUid!!.length)
+
+      // Single-account cap: 2,100 events capped to 2,000 nearest nowMillis in one batch.
+      val bigAccount = accounts.first()
+      val bigEvents = (0 until 2_100).map { idx ->
+        ExternalCalendarEvent(
+          id = "big_$idx",
+          accountId = bigAccount.id,
+          externalEventId = "ext_big_$idx",
+          title = "Big $idx",
+          startMillis = now + idx * 60_000L,
+          endMillis = now + idx * 60_000L + 60_000L
+        )
+      }
+      val singleBatches = DeviceCalendarSyncService.buildCloudPushBatches(listOf(bigAccount), bigEvents, now)
+      assertEquals(1, singleBatches.size)
+      assertEquals(2_000, singleBatches.single().events.size)
+    }
+  }
+
+  @Test
+  fun `HTML SSO page from Outlook ICS URL fails clearly and preserves cached events`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    val htmlSsoApi = object : CalendarSyncApi {
+      override suspend fun pushSync(request: CalendarSyncPushRequestDto) = CalendarSyncPushResponseDto()
+      override suspend fun status() = CalendarSyncStatusDto()
+      override suspend fun fetchIcsFeed(url: String) =
+        Result.success("<!DOCTYPE html><html><head><title>Sign in to Outlook</title></head><body>SSO</body></html>")
+    }
+    ShadowContentResolver.registerProviderInternal(
+      CalendarContract.AUTHORITY,
+      FakeCalendarContentProvider(emptyList()) { _, proj, _ -> instancesCursor(proj, emptyList()) }
+    )
+
+    withTestDb(context) { repo ->
+      val icsAccount = ExternalCalendarAccount(
+        id = "ics_outlook",
+        providerType = CalendarProviderType.ICAL_SUBSCRIPTION,
+        displayName = "Corp Outlook ICS",
+        accountIdentifier = "https://outlook.office365.com/owa/calendar/secret/reachcalendar.ics",
+        subscriptionUrl = "https://outlook.office365.com/owa/calendar/secret/reachcalendar.ics",
+        isTwoWaySync = false,
+        isEnabled = true
+      )
+      repo.upsertAccount(icsAccount)
+      repo.upsertEvents(
+        listOf(
+          ExternalCalendarEvent(
+            id = "ics_outlook_cached",
+            accountId = "ics_outlook",
+            externalEventId = "cached_ics_1",
+            title = "Cached ICS Event",
+            startMillis = now + 3_600_000L,
+            endMillis = now + 7_200_000L
+          )
+        )
+      )
+
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = htmlSsoApi,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = false)
+      assertEquals(0, summary.icsFeedsSynced)
+      assertEquals(1, summary.errors.size)
+      assertTrue(summary.errors.single().contains("valid calendar data"))
+
+      val cached = repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L)
+      assertEquals(listOf("Cached ICS Event"), cached.map { it.title })
+    }
+  }
+
+  @Test
+  fun `concurrent syncAll calls coalesce into a single run`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    val discoveryCalls = AtomicInteger(0)
+    ShadowContentResolver.registerProviderInternal(
+      CalendarContract.AUTHORITY,
+      FakeCalendarContentProvider(
+        calendars = listOf(
+          FakeCalendarRow(id = 1, accountName = "alice@gmail.com", accountType = "com.google", displayName = "Google")
+        ),
+        onCalendarsQuery = { discoveryCalls.incrementAndGet() },
+        onInstancesQuery = { _, projection, _ ->
+          Thread.sleep(150L)
+          instancesCursor(projection, listOf(FakeEventRow(10, 1, "Shared Event", now + 3_600_000L, now + 7_200_000L)))
+        }
+      )
+    )
+
+    withTestDb(context) { repo ->
+      val reporter = CalendarSyncProgressReporter()
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = null,
+        context = context,
+        sessionStore = null,
+        progressReporter = reporter,
+        clockMillis = { now }
+      )
+
+      val (firstSummary, secondSummary) = coroutineScope {
+        val a = async { service.syncAll(pushToCloud = false) }
+        val b = async { service.syncAll(pushToCloud = false) }
+        a.await() to b.await()
+      }
+
+      assertEquals(1, discoveryCalls.get())
+      assertEquals(firstSummary, secondSummary)
+      assertEquals(1, firstSummary.eventsImported)
+      assertEquals(CalendarSyncStage.COMPLETED, reporter.progress.value?.stage)
+      assertFalse(reporter.progress.value?.isRunning == true)
+    }
+  }
+
+  @Test
+  fun `buildCloudPushBatches clamps negative timestamps, attendeeCount, and oversized linkedTaskId`() {
+    val now = 1_772_323_200_000L
+    val account = com.nyx.core.domain.model.ExternalCalendarAccount(
+      id = "device_1",
+      providerType = CalendarProviderType.OUTLOOK,
+      displayName = "Org",
+      accountIdentifier = "user@corp.com"
+    )
+    val event = com.nyx.core.domain.model.ExternalCalendarEvent(
+      id = "evt_pre_epoch",
+      accountId = "device_1",
+      externalEventId = "ext_1",
+      title = "   ",
+      startMillis = -86_400_000L,
+      endMillis = -172_800_000L,
+      attendeeCount = 99_999,
+      linkedTaskId = "task_${"x".repeat(200)}",
+      updatedAtMillis = -10L
+    )
+
+    val batches = DeviceCalendarSyncService.buildCloudPushBatches(
+      accounts = listOf(account),
+      events = listOf(event),
+      nowMillis = now
+    )
+    assertEquals(1, batches.size)
+    val dto = batches.single().events.single()
+    assertEquals("(No title)", dto.title)
+    assertEquals(0L, dto.startMillis)
+    assertEquals(0L, dto.endMillis)
+    assertEquals(10_000, dto.attendeeCount)
+    assertEquals(DeviceCalendarSyncService.MAX_ID_LENGTH, dto.linkedTaskId?.length)
+    assertEquals(0L, dto.updatedAtMillis)
+  }
+
+  private fun grantCalendarPermission(): Context {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    Shadows.shadowOf(context as Application).grantPermissions(Manifest.permission.READ_CALENDAR)
+    return context
+  }
+
+  private suspend fun withTestDb(context: Context, block: suspend (CalendarRepositoryImpl) -> Unit) {
+    val roomDb = Room.inMemoryDatabaseBuilder(context, NyxDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val repo = CalendarRepositoryImpl(
+        calendarDao = roomDb.calendarDao(),
+        widgetRefreshNotifier = object : WidgetRefreshNotifier {
+          override fun notifyDataChanged(scope: String) = Unit
+        }
+      )
+      block(repo)
+    } finally {
+      roomDb.close()
+    }
+  }
+
+  private data class FakeCalendarRow(
+    val id: Long,
+    val accountName: String,
+    val accountType: String,
+    val displayName: String,
+    val color: Int = 0x3B82F6,
+    val visible: Int = 1,
+    val isPrimary: Int = 0,
+    val ownerAccount: String? = null,
+    val accessLevel: Int = CalendarContract.Calendars.CAL_ACCESS_OWNER,
+    val deleted: Int = 0
+  )
+
+  private data class FakeEventRow(
+    val eventId: Long,
+    val calendarId: Long,
+    val title: String,
+    val beginMillis: Long,
+    val endMillis: Long,
+    val allDay: Int = 0,
+    val description: String = "",
+    val location: String = ""
+  )
+
+  private class FakeCalendarContentProvider(
+    private val calendars: List<FakeCalendarRow>,
+    private val onCalendarsQuery: () -> Unit = {},
+    private val onInstancesQuery: (Long, Array<out String>?, CancellationSignal?) -> Cursor
+  ) : ContentProvider() {
+    override fun onCreate(): Boolean = true
+
+    override fun query(
+      uri: Uri,
+      projection: Array<out String>?,
+      selection: String?,
+      selectionArgs: Array<out String>?,
+      sortOrder: String?
+    ): Cursor? = query(uri, projection, selection, selectionArgs, sortOrder, null)
+
+    override fun query(
+      uri: Uri,
+      projection: Array<out String>?,
+      selection: String?,
+      selectionArgs: Array<out String>?,
+      sortOrder: String?,
+      cancellationSignal: CancellationSignal?
+    ): Cursor {
+      val path = uri.path.orEmpty()
+      return if (path.startsWith("/calendars")) {
+        onCalendarsQuery()
+        val cols = projection?.toList()?.toTypedArray() ?: arrayOf(
+          CalendarContract.Calendars._ID,
+          CalendarContract.Calendars.ACCOUNT_NAME,
+          CalendarContract.Calendars.ACCOUNT_TYPE,
+          CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+          CalendarContract.Calendars.CALENDAR_COLOR,
+          CalendarContract.Calendars.VISIBLE,
+          CalendarContract.Calendars.IS_PRIMARY,
+          CalendarContract.Calendars.OWNER_ACCOUNT,
+          CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+          CalendarContract.Calendars.DELETED
+        )
+        MatrixCursor(cols).apply {
+          for (cal in calendars) {
+            addRow(
+              cols.map { col ->
+                when (col) {
+                  CalendarContract.Calendars._ID -> cal.id
+                  CalendarContract.Calendars.ACCOUNT_NAME -> cal.accountName
+                  CalendarContract.Calendars.ACCOUNT_TYPE -> cal.accountType
+                  CalendarContract.Calendars.CALENDAR_DISPLAY_NAME -> cal.displayName
+                  CalendarContract.Calendars.CALENDAR_COLOR -> cal.color
+                  CalendarContract.Calendars.VISIBLE -> cal.visible
+                  CalendarContract.Calendars.IS_PRIMARY -> cal.isPrimary
+                  CalendarContract.Calendars.OWNER_ACCOUNT -> cal.ownerAccount
+                  CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL -> cal.accessLevel
+                  CalendarContract.Calendars.DELETED -> cal.deleted
+                  else -> null
+                }
+              }
+            )
+          }
+        }
+      } else {
+        val calId = selectionArgs?.firstOrNull()?.toLongOrNull() ?: -1L
+        onInstancesQuery(calId, projection, cancellationSignal)
+      }
+    }
+
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+  }
+
+  private fun instancesCursor(projection: Array<out String>?, rows: List<FakeEventRow>): Cursor {
+    val cols = projection?.toList()?.toTypedArray() ?: arrayOf(
+      CalendarContract.Instances.BEGIN,
+      CalendarContract.Instances.END,
+      CalendarContract.Instances.EVENT_ID,
+      CalendarContract.Instances.CALENDAR_ID,
+      CalendarContract.Instances.TITLE,
+      CalendarContract.Instances.DESCRIPTION,
+      CalendarContract.Instances.EVENT_LOCATION,
+      CalendarContract.Instances.ALL_DAY
+    )
+    return MatrixCursor(cols).apply {
+      for (row in rows) {
+        addRow(
+          cols.map { col ->
+            when (col) {
+              CalendarContract.Instances.BEGIN -> row.beginMillis
+              CalendarContract.Instances.END -> row.endMillis
+              CalendarContract.Instances.EVENT_ID -> row.eventId
+              CalendarContract.Instances.CALENDAR_ID -> row.calendarId
+              CalendarContract.Instances.TITLE -> row.title
+              CalendarContract.Instances.DESCRIPTION -> row.description
+              CalendarContract.Instances.EVENT_LOCATION -> row.location
+              CalendarContract.Instances.ALL_DAY -> row.allDay
+              else -> null
+            }
+          }
+        )
+      }
     }
   }
 }

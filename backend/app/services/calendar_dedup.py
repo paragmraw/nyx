@@ -458,14 +458,25 @@ def deduplicate_events(
     normalized_events = [_normalize_event_dict(evt) for evt in events]
     normalized_events.sort(key=lambda e: (e["startMillis"], e["endMillis"], e["id"]))
 
-    groups: list[dict[str, Any]] = []
-    # Each group: {"members": list[dict], "reason": str | None}
+    active_groups: list[dict[str, Any]] = []
+    finished_groups: list[dict[str, Any]] = []
+    # Each group: {"members": list[dict], "reason": str | None, "max_start": int}
     for evt in normalized_events:
+        evt_start = evt["startMillis"]
+        if active_groups:
+            still_active: list[dict[str, Any]] = []
+            for grp in active_groups:
+                if evt_start - grp["max_start"] > TEN_MINUTES_MS:
+                    finished_groups.append(grp)
+                else:
+                    still_active.append(grp)
+            active_groups = still_active
+
         best_idx: int | None = None
         best_reason: str | None = None
         best_priority = 0
 
-        for idx, group in enumerate(groups):
+        for idx, group in enumerate(active_groups):
             group_reason: str | None = None
             group_priority = 0
             compatible = True
@@ -473,7 +484,7 @@ def deduplicate_events(
                 if member["accountId"] == evt["accountId"]:
                     ext_m = member["externalEventId"].strip()
                     ext_e = evt["externalEventId"].strip()
-                    if not (ext_m and ext_m == ext_e and member["startMillis"] == evt["startMillis"]):
+                    if not (ext_m and ext_m == ext_e and member["startMillis"] == evt_start):
                         compatible = False
                         break
             if not compatible:
@@ -497,8 +508,9 @@ def deduplicate_events(
                 best_idx = idx
 
         if best_idx is not None and best_reason is not None:
-            grp = groups[best_idx]
+            grp = active_groups[best_idx]
             grp["members"].append(evt)
+            grp["max_start"] = max(grp["max_start"], evt_start)
             existing_reason = grp["reason"]
             if (
                 existing_reason is None
@@ -506,12 +518,13 @@ def deduplicate_events(
             ):
                 grp["reason"] = best_reason
         else:
-            groups.append({"members": [evt], "reason": None})
+            active_groups.append({"members": [evt], "reason": None, "max_start": evt_start})
 
+    all_groups = finished_groups + active_groups
     merged_events: list[dict[str, Any]] = []
     suppressed_count = 0
 
-    for grp in groups:
+    for grp in all_groups:
         members: list[dict[str, Any]] = grp["members"]
         reason: str | None = grp["reason"]
 

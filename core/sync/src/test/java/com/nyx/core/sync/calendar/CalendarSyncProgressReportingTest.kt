@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkInfo
 import com.nyx.core.database.NyxDatabase
 import com.nyx.core.database.repository.CalendarRepositoryImpl
 import com.nyx.core.domain.model.CalendarProviderType
@@ -167,6 +168,90 @@ class CalendarSyncProgressReportingTest {
     )
     reporter.clear()
     assertEquals(null, reporter.progress.value)
+  }
+
+  @Test
+  fun `reporter recovers stuck running states via stale check, cancel, fail, and no-active-work reconcile`() {
+    val t0 = 10_000L
+    reporter.markQueued(nowMillis = t0)
+    assertFalse(reporter.isStale(nowMillis = t0 + 10_000L))
+    assertTrue(reporter.isStale(nowMillis = t0 + CalendarSyncProgressReporter.DEFAULT_STALE_THRESHOLD_MILLIS))
+
+    // Within grace window, reconcile leaves freshly queued work alone.
+    reporter.reconcileWithNoActiveWork(nowMillis = t0 + 1_000L, graceMillis = 5_000L)
+    assertTrue(reporter.progress.value?.isRunning == true)
+
+    // After grace window with no active work, reconcile flips stuck run to FAILED.
+    reporter.reconcileWithNoActiveWork(nowMillis = t0 + 5_000L, graceMillis = 5_000L)
+    val reconciled = reporter.progress.value!!
+    assertEquals(CalendarSyncStage.FAILED, reconciled.stage)
+    assertFalse(reconciled.isRunning)
+    assertEquals(1, reconciled.errorCount)
+    assertTrue(reconciled.detail.contains("interrupted"))
+
+    // markQueued(force = true) restarts even if a run claims to be active.
+    reporter.markQueued(nowMillis = t0 + 10_000L)
+    reporter.markQueued(nowMillis = t0 + 11_000L, force = false)
+    assertEquals(t0 + 10_000L, reporter.progress.value?.startedAtMillis)
+    reporter.markQueued(nowMillis = t0 + 12_000L, force = true)
+    assertEquals(t0 + 12_000L, reporter.progress.value?.startedAtMillis)
+
+    // markCancelled transitions a running snapshot to FAILED.
+    reporter.markCancelled("Cancelled by user", nowMillis = t0 + 13_000L)
+    val cancelled = reporter.progress.value!!
+    assertEquals(CalendarSyncStage.FAILED, cancelled.stage)
+    assertFalse(cancelled.isRunning)
+    assertEquals("Cancelled by user", cancelled.detail)
+
+    // markCancelled is a no-op once stopped.
+    reporter.markCancelled("Should not overwrite", nowMillis = t0 + 14_000L)
+    assertEquals("Cancelled by user", reporter.progress.value?.detail)
+
+    // markFailed records capped errors and keeps higher errorCount.
+    reporter.markFailed(
+      message = "Provider crashed",
+      errors = (1..12).map { "Err $it" },
+      nowMillis = t0 + 15_000L
+    )
+    val failed = reporter.progress.value!!
+    assertEquals(CalendarSyncStage.FAILED, failed.stage)
+    assertFalse(failed.isRunning)
+    assertEquals(12, failed.errorCount)
+    assertEquals(10, failed.errors.size)
+  }
+
+  @Test
+  fun `isSyncWorkActive ignores idle enqueued periodic work and detects active runs`() {
+    assertFalse(
+      CalendarSyncScheduler.isSyncWorkActive(
+        immediateStates = emptyList(),
+        periodicStates = listOf(WorkInfo.State.ENQUEUED)
+      )
+    )
+    assertFalse(
+      CalendarSyncScheduler.isSyncWorkActive(
+        immediateStates = listOf(WorkInfo.State.SUCCEEDED, WorkInfo.State.CANCELLED),
+        periodicStates = listOf(WorkInfo.State.ENQUEUED)
+      )
+    )
+    assertTrue(
+      CalendarSyncScheduler.isSyncWorkActive(
+        immediateStates = listOf(WorkInfo.State.ENQUEUED),
+        periodicStates = listOf(WorkInfo.State.ENQUEUED)
+      )
+    )
+    assertTrue(
+      CalendarSyncScheduler.isSyncWorkActive(
+        immediateStates = listOf(WorkInfo.State.RUNNING),
+        periodicStates = emptyList()
+      )
+    )
+    assertTrue(
+      CalendarSyncScheduler.isSyncWorkActive(
+        immediateStates = emptyList(),
+        periodicStates = listOf(WorkInfo.State.RUNNING)
+      )
+    )
   }
 
   private fun icsAccount(id: String, name: String, url: String) = ExternalCalendarAccount(

@@ -88,7 +88,6 @@ class CalendarViewModel @Inject constructor(
   private val _viewMode = MutableStateFlow(CalendarViewMode.MONTHLY)
   private val _selectedDateMillis = MutableStateFlow(FilterEvaluator.startOfDay(System.currentTimeMillis()))
   private val _syncBanner = MutableStateFlow<String?>(null)
-  private val _isSyncing = MutableStateFlow(false)
   private val _hideDeclinedEvents = MutableStateFlow(true)
   private val _suppressBlockerMirrors = MutableStateFlow(true)
 
@@ -114,9 +113,9 @@ class CalendarViewModel @Inject constructor(
     _selectedDateMillis,
     _hideDeclinedEvents,
     _suppressBlockerMirrors,
-    combine(_isSyncing, _syncBanner, calendarSyncProgress.progress) { syncing, banner, progress ->
+    combine(_syncBanner, calendarSyncProgress.progress) { banner, progress ->
       SyncFlags(
-        isSyncing = syncing || progress?.isRunning == true,
+        isSyncing = progress?.isRunning == true,
         banner = banner,
         progress = progress
       )
@@ -190,6 +189,18 @@ class CalendarViewModel @Inject constructor(
       syncProgress = flags.syncProgress
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarUiState())
+
+  init {
+    viewModelScope.launch {
+      try {
+        calendarSyncScheduler.observeWorkHealth().collect { }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Throwable) {
+        // Ignore WorkManager initialization failures in preview/test environments.
+      }
+    }
+  }
 
   fun setViewMode(mode: CalendarViewMode) { _viewMode.value = mode }
   fun selectDate(dayStartMillis: Long) { _selectedDateMillis.value = FilterEvaluator.startOfDay(dayStartMillis) }
@@ -441,32 +452,21 @@ class CalendarViewModel @Inject constructor(
       ?: defaultProviderColor(providerType)
 
     viewModelScope.launch {
-      _isSyncing.value = true
-      try {
-        val account = ExternalCalendarAccount(
-          id = "ics_${UUID.randomUUID()}",
-          providerType = providerType,
-          displayName = trimmedName,
-          accountIdentifier = trimmedUrl,
-          subscriptionUrl = trimmedUrl,
-          colorHex = safeColor,
-          isTwoWaySync = false,
-          isEnabled = true,
-          lastSyncedMillis = null,
-          syncStatusMessage = "Added ICS feed"
-        )
-        calendarRepository.upsertAccount(account)
-        val syncResult = runCatching {
-          calendarRepository.syncExternalCalendars(_viewMode.value)
-        }
-        _syncBanner.value = if (syncResult.isSuccess) {
-          "Added & synced \"$trimmedName\""
-        } else {
-          "Added \"$trimmedName\" (sync pending)"
-        }
-      } finally {
-        _isSyncing.value = false
-      }
+      val account = ExternalCalendarAccount(
+        id = "ics_${UUID.randomUUID()}",
+        providerType = providerType,
+        displayName = trimmedName,
+        accountIdentifier = trimmedUrl,
+        subscriptionUrl = trimmedUrl,
+        colorHex = safeColor,
+        isTwoWaySync = false,
+        isEnabled = true,
+        lastSyncedMillis = null,
+        syncStatusMessage = "Added ICS feed"
+      )
+      calendarRepository.upsertAccount(account)
+      calendarSyncScheduler.requestImmediate(forceRestart = false)
+      _syncBanner.value = "Added \"$trimmedName\" — syncing feed…"
     }
     return null
   }
@@ -600,14 +600,61 @@ class CalendarViewModel @Inject constructor(
     }
   }
 
-  fun syncFromAndroidCalendarProvider(context: Context) {
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-      _syncBanner.value = "Calendar permission required to sync device calendars"
+  fun syncFromAndroidCalendarProvider(context: Context, forceRestart: Boolean = false) {
+    val readGranted = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.READ_CALENDAR
+    ) == PackageManager.PERMISSION_GRANTED
+    if (readGranted) {
+      // The import runs in CalendarSyncWorker, not here: it survives the user leaving this screen
+      // and reports its stage and percent complete through CalendarSyncProgressReporter.
+      calendarSyncScheduler.requestImmediate(forceRestart = forceRestart)
       return
     }
-    // The import runs in CalendarSyncWorker, not here: it survives the user leaving this screen and
-    // reports its stage and percent complete through CalendarSyncProgressReporter.
-    calendarSyncScheduler.requestImmediate()
+    viewModelScope.launch {
+      val hasEnabledIcs = try {
+        calendarRepository.getExternalAccountsSnapshot()
+          .any { it.isEnabled && !it.subscriptionUrl.isNullOrBlank() }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Throwable) {
+        false
+      }
+      if (hasEnabledIcs) {
+        calendarSyncScheduler.requestImmediate(forceRestart = forceRestart)
+        _syncBanner.value = "Syncing ICS feeds (grant Calendar permission for Google & Outlook)"
+      } else {
+        _syncBanner.value = "Calendar permission required to sync Google & Outlook calendars"
+      }
+    }
+  }
+
+  fun cancelSync() {
+    calendarSyncScheduler.cancelImmediateSync()
+  }
+
+  fun retrySync(context: Context) {
+    syncFromAndroidCalendarProvider(context, forceRestart = true)
+  }
+
+  fun onCalendarPermissionDenied() {
+    viewModelScope.launch {
+      val hasEnabledIcs = try {
+        calendarRepository.getExternalAccountsSnapshot()
+          .any { it.isEnabled && !it.subscriptionUrl.isNullOrBlank() }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Throwable) {
+        false
+      }
+      if (hasEnabledIcs) {
+        calendarSyncScheduler.requestImmediate(forceRestart = false)
+        _syncBanner.value = "Calendar permission denied — syncing ICS feeds only"
+      } else {
+        _syncBanner.value =
+          "Calendar permission denied. Allow Calendar access in Settings to sync Google & Outlook calendars."
+      }
+    }
   }
 
   private data class CalendarDataBundle(

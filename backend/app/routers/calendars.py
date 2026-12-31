@@ -375,8 +375,29 @@ async def push_calendar_sync(
             )
             await session.flush()
 
+        candidate_ids = [
+            _scoped_event_id(
+                principal.user_id,
+                evt.account_id,
+                evt.external_event_id,
+                evt.start_millis,
+                evt.id,
+            )
+            for evt in body.events
+        ]
+        unique_candidate_ids = list(dict.fromkeys(candidate_ids))
+        existing_db_ids: set[str] = set()
+        for i in range(0, len(unique_candidate_ids), 500):
+            chunk = unique_candidate_ids[i : i + 500]
+            existing_result = await session.execute(
+                select(ExternalCalendarEventModel.id).where(
+                    ExternalCalendarEventModel.id.in_(chunk)
+                )
+            )
+            existing_db_ids.update(existing_result.scalars().all())
+
         inserted_ids: set[str] = set()
-        for evt in body.events:
+        for evt, candidate_id in zip(body.events, candidate_ids):
             end_millis = max(evt.start_millis, evt.end_millis)
             classified = classify_event(
                 title=evt.title,
@@ -397,15 +418,7 @@ async def push_calendar_sync(
                 if evt.is_actionable_candidate is not None
                 else classified["is_actionable_candidate"]
             )
-            candidate_id = _scoped_event_id(
-                principal.user_id,
-                evt.account_id,
-                evt.external_event_id,
-                evt.start_millis,
-                evt.id,
-            )
-            existing_evt = await session.get(ExternalCalendarEventModel, candidate_id)
-            if (existing_evt is not None and existing_evt.user_id != principal.user_id) or candidate_id in inserted_ids:
+            if candidate_id in existing_db_ids or candidate_id in inserted_ids:
                 candidate_id = str(
                     uuid.uuid5(
                         uuid.NAMESPACE_URL,
@@ -420,7 +433,7 @@ async def push_calendar_sync(
                     account_id=evt.account_id,
                     external_event_id=evt.external_event_id,
                     ical_uid=evt.ical_uid.strip() if evt.ical_uid else None,
-                    title=evt.title.strip(),
+                    title=evt.title.strip() or "(No title)",
                     description=evt.description,
                     location=evt.location,
                     conference_url=classified["conference_url"],

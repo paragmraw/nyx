@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.util
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -963,3 +964,303 @@ async def test_nyx_ai_calendar_tools_and_new_control_actions(app, client: AsyncC
     assert conflicts_payload["conflictCount"] == 1
     assert conflicts_payload["duplicatesCancelled"] == 1
     assert len(conflicts_payload["duplicateGroups"]) == 1
+
+
+def test_deduplicate_events_large_multi_provider_scale() -> None:
+    accounts = {
+        "g-1": {"id": "g-1", "providerType": "GOOGLE_CALENDAR", "displayName": "Google Main", "colorHex": "#4285F4"},
+        "g-2": {"id": "g-2", "providerType": "GOOGLE_CALENDAR", "displayName": "Google Side", "colorHex": "#34A853"},
+        "o-1": {"id": "o-1", "providerType": "OUTLOOK", "displayName": "Outlook Work", "colorHex": "#0078D4"},
+        "o-2": {"id": "o-2", "providerType": "OUTLOOK", "displayName": "Outlook Hold", "colorHex": "#005A9E"},
+    }
+    base_ms = _utc_ms(2026, 8, 1, 0, 0)
+    events: list[dict[str, Any]] = []
+
+    slot_count = 500
+    for i in range(slot_count):
+        slot_start = base_ms + i * 60 * 60 * 1000
+        events.append(
+            {
+                "id": f"g1-{i}",
+                "accountId": "g-1",
+                "externalEventId": f"ext-g1-{i}",
+                "iCalUid": f"shared-uid-{i}",
+                "title": f"Architecture Review {i}",
+                "startMillis": slot_start,
+                "endMillis": slot_start + 30 * 60 * 1000,
+            }
+        )
+        events.append(
+            {
+                "id": f"o1-{i}",
+                "accountId": "o-1",
+                "externalEventId": f"ext-o1-{i}",
+                "iCalUid": f"shared-uid-{i}",
+                "title": f"Architecture Review {i}",
+                "conferenceUrl": f"https://teams.microsoft.com/l/meetup-join/room-{i}",
+                "startMillis": slot_start + 2 * 60 * 1000,
+                "endMillis": slot_start + 32 * 60 * 1000,
+            }
+        )
+        events.append(
+            {
+                "id": f"o2-{i}",
+                "accountId": "o-2",
+                "externalEventId": f"ext-o2-{i}",
+                "title": "Busy",
+                "startMillis": slot_start,
+                "endMillis": slot_start + 30 * 60 * 1000,
+            }
+        )
+        if i < 100:
+            events.append(
+                {
+                    "id": f"g2-{i}",
+                    "accountId": "g-2",
+                    "externalEventId": f"ext-g2-{i}",
+                    "title": f"Solo Focus {i}",
+                    "startMillis": slot_start + 35 * 60 * 1000,
+                    "endMillis": slot_start + 55 * 60 * 1000,
+                }
+            )
+
+    # Chain across >10 min total span (0, +7m, +14m) to verify max_start keeps active group open.
+    chain_start = base_ms + (slot_count + 5) * 60 * 60 * 1000
+    events.extend(
+        [
+            {
+                "id": "chain-g1",
+                "accountId": "g-1",
+                "externalEventId": "ext-chain-g1",
+                "title": "Quarterly Sync A",
+                "conferenceUrl": "https://meet.google.com/chain-abc-def",
+                "startMillis": chain_start,
+                "endMillis": chain_start + 60 * 60 * 1000,
+            },
+            {
+                "id": "chain-o1",
+                "accountId": "o-1",
+                "externalEventId": "ext-chain-o1",
+                "title": "Quarterly Sync B",
+                "conferenceUrl": "https://meet.google.com/chain-abc-def",
+                "startMillis": chain_start + 7 * 60 * 1000,
+                "endMillis": chain_start + 67 * 60 * 1000,
+            },
+            {
+                "id": "chain-o2",
+                "accountId": "o-2",
+                "externalEventId": "ext-chain-o2",
+                "title": "Quarterly Sync C",
+                "conferenceUrl": "https://meet.google.com/chain-abc-def",
+                "startMillis": chain_start + 14 * 60 * 1000,
+                "endMillis": chain_start + 74 * 60 * 1000,
+            },
+        ]
+    )
+
+    assert len(events) == 1603
+    started = time.perf_counter()
+    result = deduplicate_events(events, accounts)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 2.0, f"deduplicate_events took {elapsed:.3f}s for {len(events)} events"
+    assert result["suppressed_count"] == 1002
+    assert len(result["merged_events"]) == 601
+    assert len(result["duplicate_groups"]) == 501
+
+    slot_groups = [g for g in result["duplicate_groups"] if g["matchReason"] == "EXACT_ICAL_UID"]
+    assert len(slot_groups) == slot_count
+    assert all(g["primary"]["accountId"] == "o-1" and len(g["duplicates"]) == 2 for g in slot_groups)
+
+    chain_group = next(g for g in result["duplicate_groups"] if g["matchReason"] == "FUZZY_CROSS_PROVIDER")
+    assert {chain_group["primary"]["id"]} | {d["id"] for d in chain_group["duplicates"]} == {
+        "chain-g1",
+        "chain-o1",
+        "chain-o2",
+    }
+
+
+@pytest.mark.asyncio
+async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClient) -> None:
+    alice = await login(client, "batch-alice")
+    bob = await login(client, "batch-bob")
+    day = (2026, 8, 10)
+    day_start = _utc_ms(*day, 0, 0)
+    day_end = _utc_ms(2026, 8, 25, 0, 0)
+
+    # Batch 1: Outlook account + shared event ID + whitespace-only title.
+    b1 = await client.post(
+        "/v1/calendars/sync/push",
+        headers=bearer(alice),
+        json={
+            "accounts": [
+                {
+                    "id": "acc-o1-alice",
+                    "providerType": "OUTLOOK",
+                    "displayName": "Alice Outlook 1",
+                    "accountIdentifier": "alice@corp.com",
+                    "colorHex": "#0078D4",
+                }
+            ],
+            "events": [
+                {
+                    "id": "evt-shared-1",
+                    "accountId": "acc-o1-alice",
+                    "externalEventId": "ext-o1-1",
+                    "title": "Outlook Planning",
+                    "startMillis": _utc_ms(*day, 9, 0),
+                    "endMillis": _utc_ms(*day, 10, 0),
+                },
+                {
+                    "id": "evt-blank-title",
+                    "accountId": "acc-o1-alice",
+                    "externalEventId": "ext-o1-blank",
+                    "title": "   ",
+                    "startMillis": _utc_ms(*day, 11, 0),
+                    "endMillis": _utc_ms(*day, 11, 30),
+                },
+            ],
+        },
+    )
+    assert b1.status_code == 200, b1.text
+    assert b1.json()["eventCount"] == 2
+    assert b1.json()["mergedEventCount"] == 2
+
+    # Batch 2: Google account in a separate push must NOT wipe Batch 1's Outlook account/events.
+    b2 = await client.post(
+        "/v1/calendars/sync/push",
+        headers=bearer(alice),
+        json={
+            "accounts": [
+                {
+                    "id": "acc-g1-alice",
+                    "providerType": "GOOGLE_CALENDAR",
+                    "displayName": "Alice Google",
+                    "accountIdentifier": "alice@gmail.com",
+                    "colorHex": "#4285F4",
+                }
+            ],
+            "events": [
+                {
+                    "id": "evt-g1-batch",
+                    "accountId": "acc-g1-alice",
+                    "externalEventId": "ext-g1-1",
+                    "title": "Google Retrospective",
+                    "startMillis": _utc_ms(*day, 13, 0),
+                    "endMillis": _utc_ms(*day, 14, 0),
+                }
+            ],
+        },
+    )
+    assert b2.status_code == 200, b2.text
+    assert b2.json()["eventCount"] == 1
+    assert b2.json()["mergedEventCount"] == 3
+
+    # Batch 3: Same-user cross-account ID collision ("evt-shared-1") and >500 events (exercises chunking).
+    chunk_events = [
+        {
+            "id": "evt-shared-1",
+            "accountId": "acc-o2-alice",
+            "externalEventId": "ext-o2-collide",
+            "title": "Second Outlook Event",
+            "startMillis": _utc_ms(*day, 15, 0),
+            "endMillis": _utc_ms(*day, 15, 30),
+        }
+    ]
+    for i in range(520):
+        slot = _utc_ms(2026, 8, 11, 0, 0) + i * 30 * 60 * 1000
+        chunk_events.append(
+            {
+                "id": f"evt-o2-bulk-{i}",
+                "accountId": "acc-o2-alice",
+                "externalEventId": f"ext-o2-bulk-{i}",
+                "title": f"Bulk Item {i}",
+                "startMillis": slot,
+                "endMillis": slot + 15 * 60 * 1000,
+            }
+        )
+    # Also collide with an ID inside the same batch.
+    chunk_events.append(
+        {
+            "id": "evt-o2-bulk-0",
+            "accountId": "acc-o2-alice",
+            "externalEventId": "ext-o2-dup-in-batch",
+            "title": "In-Batch Collision",
+            "startMillis": _utc_ms(*day, 16, 0),
+            "endMillis": _utc_ms(*day, 16, 30),
+        }
+    )
+
+    b3 = await client.post(
+        "/v1/calendars/sync/push",
+        headers=bearer(alice),
+        json={
+            "accounts": [
+                {
+                    "id": "acc-o2-alice",
+                    "providerType": "OUTLOOK",
+                    "displayName": "Alice Outlook 2",
+                    "accountIdentifier": "alice2@corp.com",
+                    "colorHex": "#005A9E",
+                }
+            ],
+            "events": chunk_events,
+        },
+    )
+    assert b3.status_code == 200, b3.text
+    assert b3.json()["eventCount"] == 522
+    assert b3.json()["mergedEventCount"] == 525
+
+    # Cross-user ID collision: Bob reuses Alice's "evt-shared-1" without 500 or cross-user overwrite.
+    bob_push = await client.post(
+        "/v1/calendars/sync/push",
+        headers=bearer(bob),
+        json={
+            "accounts": [
+                {
+                    "id": "acc-o-bob",
+                    "providerType": "OUTLOOK",
+                    "displayName": "Bob Outlook",
+                    "accountIdentifier": "bob@corp.com",
+                    "colorHex": "#0078D4",
+                }
+            ],
+            "events": [
+                {
+                    "id": "evt-shared-1",
+                    "accountId": "acc-o-bob",
+                    "externalEventId": "ext-bob-1",
+                    "title": "Bob Private Event",
+                    "startMillis": _utc_ms(*day, 9, 0),
+                    "endMillis": _utc_ms(*day, 10, 0),
+                }
+            ],
+        },
+    )
+    assert bob_push.status_code == 200, bob_push.text
+    assert bob_push.json()["eventCount"] == 1
+
+    alice_accounts = await client.get("/v1/calendars/accounts", headers=bearer(alice))
+    assert {a["id"] for a in alice_accounts.json()} == {"acc-o1-alice", "acc-g1-alice", "acc-o2-alice"}
+
+    alice_events = await client.get(
+        f"/v1/calendars/events?startMillis={day_start}&endMillis={day_end}",
+        headers=bearer(alice),
+    )
+    assert alice_events.status_code == 200
+    alice_titles = {e["primary"]["title"] for e in alice_events.json()["events"]}
+    assert {
+        "Outlook Planning",
+        "(No title)",
+        "Google Retrospective",
+        "Second Outlook Event",
+        "In-Batch Collision",
+    }.issubset(alice_titles)
+    assert "Bob Private Event" not in alice_titles
+
+    bob_events = await client.get(
+        f"/v1/calendars/events?startMillis={day_start}&endMillis={day_end}",
+        headers=bearer(bob),
+    )
+    assert bob_events.status_code == 200
+    assert [e["primary"]["title"] for e in bob_events.json()["events"]] == ["Bob Private Event"]

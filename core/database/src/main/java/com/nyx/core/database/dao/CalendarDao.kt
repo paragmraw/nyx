@@ -46,6 +46,19 @@ interface CalendarDao {
   )
   fun observeAllEnabledEvents(): Flow<List<ExternalCalendarEventEntity>>
 
+  @Query(
+    """
+    SELECT e.* FROM external_calendar_events e
+    INNER JOIN external_calendar_accounts a ON e.accountId = a.id
+    WHERE a.isEnabled = 1 AND e.endMillis >= :startMillis AND e.startMillis <= :endMillis
+    ORDER BY e.startMillis ASC
+    """
+  )
+  suspend fun getEnabledEventsInRangeSnapshot(startMillis: Long, endMillis: Long): List<ExternalCalendarEventEntity>
+
+  @Query("SELECT * FROM external_calendar_events WHERE accountId = :accountId AND linkedTaskId IS NOT NULL AND linkedTaskId != ''")
+  suspend fun getLinkedEventsForAccount(accountId: String): List<ExternalCalendarEventEntity>
+
   @Upsert
   suspend fun upsertEvents(events: List<ExternalCalendarEventEntity>)
 
@@ -68,6 +81,9 @@ interface CalendarDao {
 
   @Query("SELECT * FROM calendar_dedup_overrides ORDER BY createdAtMillis DESC")
   fun observeDedupOverrides(): Flow<List<CalendarDedupOverrideEntity>>
+
+  @Query("SELECT * FROM calendar_dedup_overrides ORDER BY createdAtMillis DESC")
+  suspend fun getDedupOverridesSnapshot(): List<CalendarDedupOverrideEntity>
 
   @Upsert
   suspend fun upsertDedupOverride(override: CalendarDedupOverrideEntity)

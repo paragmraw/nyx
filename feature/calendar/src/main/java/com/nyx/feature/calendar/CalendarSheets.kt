@@ -738,7 +738,9 @@ internal fun CalendarSourcesSheet(
   onSyncDevice: () -> Unit,
   onAddIcsClick: () -> Unit,
   onDismissSyncProgress: () -> Unit,
-  onDismiss: () -> Unit
+  onDismiss: () -> Unit,
+  onCancelSync: (() -> Unit)? = null,
+  onRetrySync: (() -> Unit)? = null
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val fallbackColor = MaterialTheme.colorScheme.secondary
@@ -796,7 +798,9 @@ internal fun CalendarSourcesSheet(
           Box(modifier = Modifier.testTag("calendar_sources_sync_progress")) {
             CalendarSyncProgressCard(
               progress = syncProgress,
-              onDismiss = onDismissSyncProgress
+              onDismiss = onDismissSyncProgress,
+              onCancel = onCancelSync,
+              onRetry = onRetrySync
             )
           }
         }
@@ -882,6 +886,39 @@ internal fun CalendarSourcesSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                   )
                 }
+                account.syncStatusMessage?.takeIf { it.isNotBlank() }?.let { statusMsg ->
+                  val isIssue = isSyncStatusIssue(statusMsg)
+                  if (isIssue) {
+                    Row(
+                      verticalAlignment = Alignment.Top,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                          .padding(top = 2.dp)
+                          .size(12.dp)
+                      )
+                      Text(
+                        text = statusMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                    }
+                  } else {
+                    Text(
+                      text = statusMsg,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 3,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  }
+                }
               }
               Switch(
                 checked = account.isEnabled,
@@ -902,6 +939,29 @@ internal fun CalendarSourcesSheet(
       item { Spacer(Modifier.height(12.dp)) }
     }
   }
+}
+
+private fun isSyncStatusIssue(message: String): Boolean {
+  val trimmed = message.trim()
+  val errorPrefixes = listOf(
+    "Failed",
+    "Timed out",
+    "Access restricted",
+    "Could not",
+    "ICS sync",
+    "Temporarily unavailable",
+    "Feed did not",
+    "Cancelled"
+  )
+  if (errorPrefixes.any { trimmed.startsWith(it, ignoreCase = true) }) return true
+  val lower = trimmed.lowercase(Locale.US)
+  return lower.contains("failed") ||
+    lower.contains("timed out") ||
+    lower.contains("unavailable") ||
+    lower.contains("restricted") ||
+    lower.contains("denied") ||
+    lower.contains("reached ") ||
+    lower.contains("capped at")
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -99,6 +99,10 @@ interface CalendarRepository {
   fun observeExternalEvents(startMillis: Long, endMillis: Long): Flow<List<ExternalCalendarEvent>>
   fun observeMergedEvents(startMillis: Long, endMillis: Long): Flow<CalendarDeduplicationResult>
   fun observeDedupOverrides(): Flow<List<CalendarDedupOverride>>
+  suspend fun getExternalAccountsSnapshot(): List<ExternalCalendarAccount>
+  suspend fun getLinkedEventsForAccount(accountId: String): List<ExternalCalendarEvent>
+  suspend fun getEnabledEventsInRangeSnapshot(startMillis: Long, endMillis: Long): List<ExternalCalendarEvent>
+  suspend fun getDedupOverridesSnapshot(): List<CalendarDedupOverride>
   suspend fun upsertAccount(account: ExternalCalendarAccount)
   suspend fun deleteAccount(accountId: String)
   suspend fun setAccountEnabled(accountId: String, enabled: Boolean)

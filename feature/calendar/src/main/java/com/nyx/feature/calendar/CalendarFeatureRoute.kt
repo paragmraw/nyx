@@ -95,6 +95,7 @@ import com.nyx.core.domain.model.CalendarViewMode
 import com.nyx.core.domain.model.Habit
 import com.nyx.core.domain.model.MergedCalendarEvent
 import com.nyx.core.domain.model.TaskItem
+import com.nyx.core.sync.calendar.CalendarSyncStage
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -142,18 +143,30 @@ fun CalendarFeatureRoute(
   var showAddIcsDialog by rememberSaveable { mutableStateOf(false) }
   var showDedupSheet by rememberSaveable { mutableStateOf(false) }
   var showCreateEventDialog by rememberSaveable { mutableStateOf(false) }
+  var askedOptionalSyncPerms by rememberSaveable { mutableStateOf(false) }
+  var pendingForceRestart by rememberSaveable { mutableStateOf(false) }
   var selectedEvent by remember { mutableStateOf<MergedCalendarEvent?>(null) }
   var taskToTimeBlock by remember { mutableStateOf<TaskItem?>(null) }
 
   val calendarPermLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestMultiplePermissions()
   ) { results ->
-    if (results[Manifest.permission.READ_CALENDAR] == true) {
-      viewModel.syncFromAndroidCalendarProvider(context)
+    val restart = pendingForceRestart
+    pendingForceRestart = false
+    val readGranted = results[Manifest.permission.READ_CALENDAR] == true ||
+      ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.READ_CALENDAR
+      ) == PackageManager.PERMISSION_GRANTED
+    if (readGranted) {
+      if (restart) viewModel.retrySync(context)
+      else viewModel.syncFromAndroidCalendarProvider(context, forceRestart = false)
+    } else {
+      viewModel.onCalendarPermissionDenied()
     }
   }
 
-  fun requestSync() {
+  fun requestSync(forceRestart: Boolean = false) {
     val readGranted = ContextCompat.checkSelfPermission(
       context,
       Manifest.permission.READ_CALENDAR
@@ -167,19 +180,23 @@ fun CalendarFeatureRoute(
         context,
         Manifest.permission.POST_NOTIFICATIONS
       ) == PackageManager.PERMISSION_GRANTED
-    if (readGranted && writeGranted && notificationsGranted) {
-      viewModel.syncFromAndroidCalendarProvider(context)
+    if (readGranted && ((writeGranted && notificationsGranted) || askedOptionalSyncPerms)) {
+      if (forceRestart) viewModel.retrySync(context)
+      else viewModel.syncFromAndroidCalendarProvider(context, forceRestart = false)
     } else {
+      askedOptionalSyncPerms = true
+      pendingForceRestart = forceRestart
       // Ask for write access at the same time: rescheduling a device event now writes back to
       // CalendarContract and silently fails with read-only access. Notifications are requested too
-      // so a sync that keeps running in the background can still show its stage and percent.
-      calendarPermLauncher.launch(
-        arrayOf(
-          Manifest.permission.READ_CALENDAR,
-          Manifest.permission.WRITE_CALENDAR,
-          Manifest.permission.POST_NOTIFICATIONS
-        )
-      )
+      // on API 33+ so a sync that keeps running in the background can still show its stage and percent.
+      val permissions = buildList {
+        add(Manifest.permission.READ_CALENDAR)
+        add(Manifest.permission.WRITE_CALENDAR)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }.toTypedArray()
+      calendarPermLauncher.launch(permissions)
     }
   }
 
@@ -204,8 +221,11 @@ fun CalendarFeatureRoute(
     state.mergedEvents.firstOrNull { it.primary.id == current.primary.id } ?: current
   }
 
-  // The finished summary behaves like a snackbar and clears itself; a running sync stays put.
-  val finishedSyncAt = state.syncProgress?.takeIf { !it.isRunning }?.updatedAtMillis
+  // Only clean completions auto-dismiss like a snackbar; failures and warnings stay visible
+  // until the user dismisses or retries them.
+  val finishedSyncAt = state.syncProgress
+    ?.takeIf { !it.isRunning && it.stage == CalendarSyncStage.COMPLETED && it.errorCount == 0 }
+    ?.updatedAtMillis
   LaunchedEffect(finishedSyncAt) {
     if (finishedSyncAt != null) {
       delay(SYNC_SUMMARY_VISIBLE_MILLIS)
@@ -399,6 +419,8 @@ fun CalendarFeatureRoute(
         CalendarSyncProgressCard(
           progress = progress,
           onDismiss = viewModel::dismissSyncProgress,
+          onCancel = viewModel::cancelSync,
+          onRetry = { requestSync(forceRestart = true) },
           // The card no longer bakes the screen's 16dp gutter into itself, so the sources
           // sheet — which insets its own rows — can reuse the exact same card.
           modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -540,6 +562,8 @@ fun CalendarFeatureRoute(
       // The sheet renders the shared CalendarSyncProgressCard now, so it needs the same
       // dismiss action the calendar screen gives it.
       onDismissSyncProgress = viewModel::dismissSyncProgress,
+      onCancelSync = viewModel::cancelSync,
+      onRetrySync = { requestSync(forceRestart = true) },
       onDismiss = { showSourcesSheet = false }
     )
   }

@@ -34,9 +34,15 @@ data class CalendarSyncProgress(
   val isRunning: Boolean = true,
   val startedAtMillis: Long = 0L,
   val updatedAtMillis: Long = 0L,
-  val message: String? = null
+  val message: String? = null,
+  val errors: List<String> = emptyList(),
+  val timedOutItems: Int = 0
 ) {
   val percent: Int get() = (fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+
+  /** True when the run finished overall but hit one or more per-calendar/feed/cloud warnings. */
+  val hasWarnings: Boolean
+    get() = !isRunning && stage == CalendarSyncStage.COMPLETED && errorCount > 0
 
   /** One-line headline, e.g. "Importing device calendars". */
   val headline: String get() = stage.label
@@ -72,6 +78,8 @@ internal class CalendarSyncProgressEmitter(
   private var currentItem: String? = null
   private var eventsProcessed = 0
   private var errorCount = 0
+  private var timedOutItems = 0
+  private val recordedErrors = mutableListOf<String>()
 
   /** Moves to [next] and resets the per-stage item counter. */
   fun enterStage(next: CalendarSyncStage, itemCount: Int = 0, itemLabel: String? = null) {
@@ -89,16 +97,24 @@ internal class CalendarSyncProgressEmitter(
   }
 
   /** Marks the in-flight item finished and folds its event/error counts into the snapshot. */
-  fun itemFinished(eventsDelta: Int = 0, failed: Boolean = false) {
+  fun itemFinished(
+    eventsDelta: Int = 0,
+    failed: Boolean = false,
+    errorMessage: String? = null,
+    timedOut: Boolean = false
+  ) {
     completedItems += 1
     eventsProcessed += eventsDelta
     if (failed) errorCount += 1
+    if (timedOut) timedOutItems += 1
+    recordErrorMessage(errorMessage)
     currentItem = null
     publish()
   }
 
-  fun noteError(errorDelta: Int = 1) {
+  fun noteError(errorDelta: Int = 1, errorMessage: String? = null) {
     errorCount += errorDelta
+    recordErrorMessage(errorMessage)
     publish()
   }
 
@@ -120,20 +136,36 @@ internal class CalendarSyncProgressEmitter(
           append(" · ${summary.errors.size} issue")
           if (summary.errors.size != 1) append('s')
         }
-      }
+      },
+      errorsOverride = summary.errors.take(MAX_REPORTED_ERRORS)
     )
   }
 
-  fun fail(message: String) {
+  fun fail(message: String, errors: List<String> = listOf(message)) {
     stage = CalendarSyncStage.FAILED
     currentItem = null
-    publish(isRunning = false, fractionOverride = highWaterMark, message = message)
+    errorCount = maxOf(errorCount, errors.size)
+    val sanitizedErrors = errors.take(MAX_REPORTED_ERRORS)
+    publish(
+      isRunning = false,
+      fractionOverride = highWaterMark,
+      message = message,
+      errorsOverride = sanitizedErrors
+    )
+  }
+
+  private fun recordErrorMessage(errorMessage: String?) {
+    val clean = errorMessage?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    if (clean !in recordedErrors && recordedErrors.size < MAX_REPORTED_ERRORS) {
+      recordedErrors += clean
+    }
   }
 
   private fun publish(
     isRunning: Boolean = true,
     fractionOverride: Float? = null,
-    message: String? = null
+    message: String? = null,
+    errorsOverride: List<String>? = null
   ) {
     val computed = fractionOverride ?: bandFraction()
     highWaterMark = maxOf(highWaterMark, computed).coerceIn(0f, 1f)
@@ -149,7 +181,9 @@ internal class CalendarSyncProgressEmitter(
         isRunning = isRunning,
         startedAtMillis = startedAtMillis,
         updatedAtMillis = nowMillis(),
-        message = message
+        message = message,
+        errors = errorsOverride ?: recordedErrors.toList(),
+        timedOutItems = timedOutItems
       )
     )
   }
@@ -170,11 +204,12 @@ internal class CalendarSyncProgressEmitter(
   private fun stageRatio(): Float =
     if (totalItems <= 0) 1f else (completedItems.toFloat() / totalItems).coerceIn(0f, 1f)
 
-  private companion object {
-    const val DISCOVERY_END = 0.05f
-    const val DEVICE_IMPORT_END = 0.72f
-    const val ICS_END = 0.88f
-    const val MERGE_END = 0.94f
-    const val PUSH_END = 0.99f
+  internal companion object {
+    const val MAX_REPORTED_ERRORS = 10
+    private const val DISCOVERY_END = 0.05f
+    private const val DEVICE_IMPORT_END = 0.72f
+    private const val ICS_END = 0.88f
+    private const val MERGE_END = 0.94f
+    private const val PUSH_END = 0.99f
   }
 }

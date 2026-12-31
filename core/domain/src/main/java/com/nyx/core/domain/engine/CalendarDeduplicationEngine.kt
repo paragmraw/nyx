@@ -108,13 +108,18 @@ object CalendarDeduplicationEngine {
         normalizedOrganizer = normOrg,
         overrideKeys = keys
       )
-    }
+    }.sortedWith(
+      compareBy<EventMeta> { it.event.startMillis }
+        .thenBy { it.event.endMillis }
+        .thenBy { it.event.id }
+    )
 
     val candidates = mutableListOf<MatchCandidate>()
     for (i in 0 until metas.size) {
       val a = metas[i]
       for (j in i + 1 until metas.size) {
         val b = metas[j]
+        if (b.event.startMillis - a.event.startMillis > TEN_MINUTES_MS) break
         if (!canConsiderPair(a, b, overrides)) continue
         val match = matchPair(a, b, suppressBlockerMirrors) ?: continue
         candidates.add(MatchCandidate(i, j, match.first, match.second))

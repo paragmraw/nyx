@@ -281,12 +281,16 @@ class CalendarAndAiInstrumentedTest {
     composeRule.onNodeWithTag("calendar_dedup_badge").assertIsDisplayed()
     composeRule.onNodeWithText("3 merged", substring = true).assertIsDisplayed()
     composeRule.onNodeWithTag("calendar_conflict_banner").assertIsDisplayed()
+    composeRule.onNodeWithTag("calendar_agenda_list")
+      .performScrollToNode(hasTestTag("calendar_free_slots_bar"))
     composeRule.onNodeWithTag("calendar_free_slots_bar").assertIsDisplayed()
     assertTrue(
       "Declined event should be hidden by default",
       composeRule.onAllNodesWithText("Optional Town Hall", substring = true)
         .fetchSemanticsNodes().isEmpty()
     )
+    composeRule.onNodeWithTag("calendar_agenda_list")
+      .performScrollToNode(hasTestTag("calendar_dedup_badge"))
     captureScreenshot("01_calendar_monthly_unified")
 
     // 2. Open Dedup Inspector sheet, inspect cancelled duplicates, and Keep Separate one group.
@@ -362,6 +366,8 @@ class CalendarAndAiInstrumentedTest {
 
     // 6. Smoke-switch through all 6 calendar modes without crashing.
     listOf("weekly", "multi_day", "daily", "yearly", "monthly").forEach { mode ->
+      composeRule.onNodeWithTag("calendar_agenda_list")
+        .performScrollToNode(hasTestTag("calendar_mode_$mode"))
       composeRule.onNodeWithTag("calendar_mode_$mode").performClick()
       composeRule.waitForIdle()
     }
@@ -392,8 +398,14 @@ class CalendarAndAiInstrumentedTest {
     composeRule.waitUntil(timeoutMillis = 10_000) {
       composeRule.onAllNodesWithText("Weekly Sync", substring = true).fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNodeWithText("Design Review", substring = true).assertExists()
-    composeRule.onNodeWithText("3", substring = true).assertExists()
+    assertTrue(
+      composeRule.onAllNodesWithText("Design Review", substring = true)
+        .fetchSemanticsNodes().isNotEmpty()
+    )
+    assertTrue(
+      composeRule.onAllNodesWithText("3", substring = true)
+        .fetchSemanticsNodes().isNotEmpty()
+    )
 
     // /free -> genuine free time windows
     send("/free")
