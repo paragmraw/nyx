@@ -79,6 +79,7 @@ data class CalendarEventSyncDto(
 data class CalendarSyncPushRequestDto(
   val accounts: List<CalendarAccountSyncDto> = emptyList(),
   val events: List<CalendarEventSyncDto> = emptyList(),
+  val removeAccountIds: List<String> = emptyList(),
   val syncedAtMillis: Long = System.currentTimeMillis()
 )
 

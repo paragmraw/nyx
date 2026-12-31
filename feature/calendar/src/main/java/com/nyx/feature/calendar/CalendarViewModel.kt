@@ -641,9 +641,9 @@ class CalendarViewModel @Inject constructor(
       }
       if (hasEnabledIcs) {
         calendarSyncScheduler.requestImmediate(forceRestart = forceRestart)
-        _syncBanner.value = "Syncing ICS feeds (grant Calendar permission for Google & Outlook)"
+        _syncBanner.value = "Syncing ICS feeds (grant Calendar permission for Google Calendar)"
       } else {
-        _syncBanner.value = "Calendar permission required to sync Google & Outlook calendars"
+        _syncBanner.value = "Calendar permission required to sync Google Calendar"
       }
     }
   }
@@ -671,7 +671,7 @@ class CalendarViewModel @Inject constructor(
         _syncBanner.value = "Calendar permission denied — syncing ICS feeds only"
       } else {
         _syncBanner.value =
-          "Calendar permission denied. Allow Calendar access in Settings to sync Google & Outlook calendars."
+          "Calendar permission denied. Allow Calendar access in Settings to sync Google Calendar."
       }
     }
   }
@@ -710,7 +710,6 @@ class CalendarViewModel @Inject constructor(
 
     fun defaultProviderColor(providerType: CalendarProviderType): String = when (providerType) {
       CalendarProviderType.GOOGLE_CALENDAR -> "#4285F4"
-      CalendarProviderType.OUTLOOK -> "#0078D4"
       CalendarProviderType.ICAL_SUBSCRIPTION -> "#8B5CF6"
       CalendarProviderType.CALDAV -> "#10B981"
       CalendarProviderType.LOCAL_ANDROID_PROVIDER -> "#6366F1"
@@ -718,7 +717,6 @@ class CalendarViewModel @Inject constructor(
 
     fun providerLabel(providerType: CalendarProviderType): String = when (providerType) {
       CalendarProviderType.GOOGLE_CALENDAR -> "Google Calendar"
-      CalendarProviderType.OUTLOOK -> "Outlook"
       CalendarProviderType.ICAL_SUBSCRIPTION -> "ICS"
       CalendarProviderType.CALDAV -> "CalDAV"
       CalendarProviderType.LOCAL_ANDROID_PROVIDER -> "Device"
@@ -726,7 +724,6 @@ class CalendarViewModel @Inject constructor(
 
     fun shortProviderLabel(providerType: CalendarProviderType): String = when (providerType) {
       CalendarProviderType.GOOGLE_CALENDAR -> "Google"
-      CalendarProviderType.OUTLOOK -> "Outlook"
       CalendarProviderType.ICAL_SUBSCRIPTION -> "ICS"
       CalendarProviderType.CALDAV -> "CalDAV"
       CalendarProviderType.LOCAL_ANDROID_PROVIDER -> "Device"

@@ -376,7 +376,7 @@ object CalendarDeduplicationEngine {
     if (!ev.organizerEmail.isNullOrBlank()) score += 5
     val provider = account?.providerType
     if (preferredProvider != null && provider == preferredProvider) score += 5
-    if (provider == CalendarProviderType.GOOGLE_CALENDAR || provider == CalendarProviderType.OUTLOOK) score += 3
+    if (provider == CalendarProviderType.GOOGLE_CALENDAR) score += 3
     return score
   }
 

@@ -70,10 +70,10 @@ data class SlashCommandOption(
 /** Slash commands understood by both the offline engine and the cloud Nyx AI agent. */
 val NyxAiSlashCommands: List<SlashCommandOption> = listOf(
   SlashCommandOption("/plan", "Plan my day", "Build today's plan from tasks, habits and focus", "/plan"),
-  SlashCommandOption("/calendar", "Calendar", "Unified Google & Outlook schedule for today and tomorrow", "/calendar"),
+  SlashCommandOption("/calendar", "Calendar", "Unified Google Calendar & task schedule for today and tomorrow", "/calendar"),
   SlashCommandOption("/free", "Free windows", "Find open focus windows in today's schedule", "/free"),
   SlashCommandOption("/conflicts", "Conflicts", "Check overlapping events and merged duplicates", "/conflicts"),
-  SlashCommandOption("/sync-calendars", "Sync calendars", "Refresh Google & Outlook feeds and deduplicate", "/sync-calendars"),
+  SlashCommandOption("/sync-calendars", "Sync calendars", "Refresh Google Calendar & ICS feeds and deduplicate", "/sync-calendars"),
   SlashCommandOption("/focus", "Start focus", "Start a sprint, e.g. /focus 25 Write report", "/focus 25 "),
   SlashCommandOption("/habit", "New habit", "Create a habit or get habit coaching", "/habit "),
   SlashCommandOption("/checkin", "Check in habit", "Log today's completion for a habit", "/checkin "),

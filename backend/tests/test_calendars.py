@@ -132,7 +132,7 @@ def test_normalize_title_and_blocker_detection() -> None:
 def test_deduplicate_events_all_four_tiers_and_same_account_guard() -> None:
     accounts = {
         "g-1": {"id": "g-1", "providerType": "GOOGLE_CALENDAR", "displayName": "Google", "colorHex": "#4285F4"},
-        "o-1": {"id": "o-1", "providerType": "OUTLOOK", "displayName": "Outlook", "colorHex": "#0078D4"},
+        "o-1": {"id": "o-1", "providerType": "ICAL_SUBSCRIPTION", "displayName": "Work ICS", "colorHex": "#8B5CF6"},
     }
     day = (2026, 6, 15)
 
@@ -252,7 +252,7 @@ def test_deduplicate_events_all_four_tiers_and_same_account_guard() -> None:
         "FUZZY_CROSS_PROVIDER",
     }
 
-    # Survivor scoring picks richer Outlook event for UID group.
+    # Survivor scoring picks richer ICS event for UID group.
     uid_group = by_reason["EXACT_ICAL_UID"]
     assert uid_group["primary"]["id"] == "uid-o"
     assert uid_group["duplicates"][0]["isDuplicateSuppressed"] is True
@@ -466,7 +466,6 @@ async def test_calendar_crud_isolation_push_dedup_and_events(client: AsyncClient
         "connectedAccountCount": 0,
         "enabledAccountCount": 0,
         "googleOAuthConfigured": False,
-        "outlookOAuthConfigured": False,
         "icsSyncSupported": True,
         "deviceSyncSupported": True,
     }
@@ -505,7 +504,7 @@ async def test_calendar_crud_isolation_push_dedup_and_events(client: AsyncClient
         )
     ).status_code == 409
 
-    # Alice pushes Google + Outlook accounts with duplicate and conflicting events.
+    # Alice pushes Google + ICS accounts with duplicate and conflicting events.
     day = (2026, 7, 10)
     push_resp = await client.post(
         "/v1/calendars/sync/push",
@@ -521,11 +520,11 @@ async def test_calendar_crud_isolation_push_dedup_and_events(client: AsyncClient
                     "isPrimary": True,
                 },
                 {
-                    "id": "acc-outlook-alice",
-                    "providerType": "OUTLOOK",
-                    "displayName": "Alice Outlook",
-                    "accountIdentifier": "alice@corp.com",
-                    "colorHex": "#0078D4",
+                    "id": "acc-ics-alice",
+                    "providerType": "ICAL_SUBSCRIPTION",
+                    "displayName": "Alice ICS",
+                    "accountIdentifier": "https://calendar.example.com/alice.ics",
+                    "colorHex": "#8B5CF6",
                 },
             ],
             "events": [
@@ -540,7 +539,7 @@ async def test_calendar_crud_isolation_push_dedup_and_events(client: AsyncClient
                 },
                 {
                     "id": "evt-o-1",
-                    "accountId": "acc-outlook-alice",
+                    "accountId": "acc-ics-alice",
                     "externalEventId": "o-ext-1",
                     "iCalUid": "sync-uid-99",
                     "title": "Busy",
@@ -612,7 +611,7 @@ async def test_calendar_crud_isolation_push_dedup_and_events(client: AsyncClient
         await client.delete("/v1/calendars/accounts/acc-google-alice", headers=bearer(alice))
     ).status_code == 204
     remaining = await client.get("/v1/calendars/accounts", headers=bearer(alice))
-    assert [a["id"] for a in remaining.json()] == ["acc-outlook-alice"]
+    assert [a["id"] for a in remaining.json()] == ["acc-ics-alice"]
 
 
 @pytest.mark.asyncio
@@ -747,14 +746,11 @@ def test_oauth_config_status_flags() -> None:
         jwt_secret=TEST_JWT_SECRET,
         google_oauth_client_id="gid-123",
         google_oauth_client_secret="gsec-456",
-        microsoft_oauth_client_id="",
-        microsoft_oauth_client_secret="   ",
         calendar_oauth_redirect_base_url="https://api.nyx.test",
     )
     assert settings.google_oauth_client_id == "gid-123"
     assert settings.google_oauth_client_secret is not None
     assert settings.google_oauth_client_secret.get_secret_value() == "gsec-456"
-    assert settings.microsoft_oauth_client_secret is None
     assert settings.calendar_oauth_redirect_base_url == "https://api.nyx.test"
 
 
@@ -768,7 +764,7 @@ async def test_nyx_ai_calendar_tools_and_new_control_actions(app, client: AsyncC
     tokens = await login(client, "ai-cal-user")
     day = (2026, 7, 20)
 
-    # Seed persisted Google + Outlook events with 1 duplicate and 1 conflict.
+    # Seed persisted Google + ICS events with 1 duplicate and 1 conflict.
     await client.post(
         "/v1/calendars/sync/push",
         headers=bearer(tokens),
@@ -782,9 +778,9 @@ async def test_nyx_ai_calendar_tools_and_new_control_actions(app, client: AsyncC
                 },
                 {
                     "id": "o-ai",
-                    "providerType": "OUTLOOK",
-                    "displayName": "Outlook",
-                    "accountIdentifier": "o@example.com",
+                    "providerType": "ICAL_SUBSCRIPTION",
+                    "displayName": "Work ICS",
+                    "accountIdentifier": "https://calendar.example.com/o.ics",
                 },
             ],
             "events": [
@@ -970,8 +966,8 @@ def test_deduplicate_events_large_multi_provider_scale() -> None:
     accounts = {
         "g-1": {"id": "g-1", "providerType": "GOOGLE_CALENDAR", "displayName": "Google Main", "colorHex": "#4285F4"},
         "g-2": {"id": "g-2", "providerType": "GOOGLE_CALENDAR", "displayName": "Google Side", "colorHex": "#34A853"},
-        "o-1": {"id": "o-1", "providerType": "OUTLOOK", "displayName": "Outlook Work", "colorHex": "#0078D4"},
-        "o-2": {"id": "o-2", "providerType": "OUTLOOK", "displayName": "Outlook Hold", "colorHex": "#005A9E"},
+        "o-1": {"id": "o-1", "providerType": "ICAL_SUBSCRIPTION", "displayName": "Work ICS", "colorHex": "#8B5CF6"},
+        "o-2": {"id": "o-2", "providerType": "LOCAL_ANDROID_PROVIDER", "displayName": "Hold Feed", "colorHex": "#6366F1"},
     }
     base_ms = _utc_ms(2026, 8, 1, 0, 0)
     events: list[dict[str, Any]] = []
@@ -1088,7 +1084,7 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
     day_start = _utc_ms(*day, 0, 0)
     day_end = _utc_ms(2026, 8, 25, 0, 0)
 
-    # Batch 1: Outlook account + shared event ID + whitespace-only title.
+    # Batch 1: ICS account + shared event ID + whitespace-only title.
     b1 = await client.post(
         "/v1/calendars/sync/push",
         headers=bearer(alice),
@@ -1096,10 +1092,10 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
             "accounts": [
                 {
                     "id": "acc-o1-alice",
-                    "providerType": "OUTLOOK",
-                    "displayName": "Alice Outlook 1",
-                    "accountIdentifier": "alice@corp.com",
-                    "colorHex": "#0078D4",
+                    "providerType": "ICAL_SUBSCRIPTION",
+                    "displayName": "Alice ICS 1",
+                    "accountIdentifier": "https://calendar.example.com/alice1.ics",
+                    "colorHex": "#8B5CF6",
                 }
             ],
             "events": [
@@ -1107,7 +1103,7 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
                     "id": "evt-shared-1",
                     "accountId": "acc-o1-alice",
                     "externalEventId": "ext-o1-1",
-                    "title": "Outlook Planning",
+                    "title": "Team Planning",
                     "startMillis": _utc_ms(*day, 9, 0),
                     "endMillis": _utc_ms(*day, 10, 0),
                 },
@@ -1126,7 +1122,7 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
     assert b1.json()["eventCount"] == 2
     assert b1.json()["mergedEventCount"] == 2
 
-    # Batch 2: Google account in a separate push must NOT wipe Batch 1's Outlook account/events.
+    # Batch 2: Google account in a separate push must NOT wipe Batch 1's ICS account/events.
     b2 = await client.post(
         "/v1/calendars/sync/push",
         headers=bearer(alice),
@@ -1162,7 +1158,7 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
             "id": "evt-shared-1",
             "accountId": "acc-o2-alice",
             "externalEventId": "ext-o2-collide",
-            "title": "Second Outlook Event",
+            "title": "Second Feed Event",
             "startMillis": _utc_ms(*day, 15, 0),
             "endMillis": _utc_ms(*day, 15, 30),
         }
@@ -1198,10 +1194,10 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
             "accounts": [
                 {
                     "id": "acc-o2-alice",
-                    "providerType": "OUTLOOK",
-                    "displayName": "Alice Outlook 2",
-                    "accountIdentifier": "alice2@corp.com",
-                    "colorHex": "#005A9E",
+                    "providerType": "ICAL_SUBSCRIPTION",
+                    "displayName": "Alice ICS 2",
+                    "accountIdentifier": "https://calendar.example.com/alice2.ics",
+                    "colorHex": "#6366F1",
                 }
             ],
             "events": chunk_events,
@@ -1219,10 +1215,10 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
             "accounts": [
                 {
                     "id": "acc-o-bob",
-                    "providerType": "OUTLOOK",
-                    "displayName": "Bob Outlook",
-                    "accountIdentifier": "bob@corp.com",
-                    "colorHex": "#0078D4",
+                    "providerType": "GOOGLE_CALENDAR",
+                    "displayName": "Bob Google",
+                    "accountIdentifier": "bob@gmail.com",
+                    "colorHex": "#4285F4",
                 }
             ],
             "events": [
@@ -1250,10 +1246,10 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
     assert alice_events.status_code == 200
     alice_titles = {e["primary"]["title"] for e in alice_events.json()["events"]}
     assert {
-        "Outlook Planning",
+        "Team Planning",
         "(No title)",
         "Google Retrospective",
-        "Second Outlook Event",
+        "Second Feed Event",
         "In-Batch Collision",
     }.issubset(alice_titles)
     assert "Bob Private Event" not in alice_titles
@@ -1264,3 +1260,170 @@ async def test_push_sync_sequential_batches_and_id_collisions(client: AsyncClien
     )
     assert bob_events.status_code == 200
     assert [e["primary"]["title"] for e in bob_events.json()["events"]] == ["Bob Private Event"]
+
+
+@pytest.mark.asyncio
+async def test_rejects_outlook_provider_and_purges_stale_accounts_scoped_to_user(app, client: AsyncClient) -> None:
+    from app.models import ExternalCalendarAccountModel, ExternalCalendarEventModel, utc_now
+
+    alice = await login(client, "purge-alice")
+    bob = await login(client, "purge-bob")
+
+    # 1. POST /v1/calendars/accounts rejects OUTLOOK with 400.
+    rejected = await client.post(
+        "/v1/calendars/accounts",
+        headers=bearer(alice),
+        json={
+            "id": "acc-out-reject",
+            "providerType": "OUTLOOK",
+            "displayName": "Blocked Outlook",
+            "accountIdentifier": "alice@corp.com",
+        },
+    )
+    assert rejected.status_code == 400
+    assert rejected.json()["detail"] == "unsupported_calendar_provider"
+
+    # 2. Pre-seed legacy OUTLOOK + secondary accounts in DB for Alice, and another account for Bob.
+    # Extract user IDs from /v1/calendars/accounts after creating normal accounts.
+    alice_keep = await client.post(
+        "/v1/calendars/accounts",
+        headers=bearer(alice),
+        json={
+            "id": "acc-alice-google",
+            "providerType": "GOOGLE_CALENDAR",
+            "displayName": "Alice Google",
+            "accountIdentifier": "alice@gmail.com",
+            "isPrimary": True,
+        },
+    )
+    alice_remove = await client.post(
+        "/v1/calendars/accounts",
+        headers=bearer(alice),
+        json={
+            "id": "acc-alice-secondary",
+            "providerType": "GOOGLE_CALENDAR",
+            "displayName": "Birthdays",
+            "accountIdentifier": "alice@gmail.com",
+        },
+    )
+    bob_keep = await client.post(
+        "/v1/calendars/accounts",
+        headers=bearer(bob),
+        json={
+            "id": "acc-bob-google",
+            "providerType": "GOOGLE_CALENDAR",
+            "displayName": "Bob Google",
+            "accountIdentifier": "bob@gmail.com",
+            "isPrimary": True,
+        },
+    )
+    assert alice_keep.status_code == 201
+    assert alice_remove.status_code == 201
+    assert bob_keep.status_code == 201
+
+    now_dt = utc_now()
+    day_ms = _utc_ms(2026, 9, 1, 10, 0)
+    async with app.state.database.sessions() as session:
+        async with session.begin():
+            from sqlalchemy import select
+            alice_row = (
+                await session.execute(
+                    select(ExternalCalendarAccountModel).where(ExternalCalendarAccountModel.id == "acc-alice-google")
+                )
+            ).scalar_one()
+            session.add(
+                ExternalCalendarAccountModel(
+                    id="acc-alice-legacy-outlook",
+                    user_id=alice_row.user_id,
+                    provider_type="OUTLOOK",
+                    display_name="Legacy Outlook",
+                    account_identifier="alice@corp.com",
+                    color_hex="#0078D4",
+                    is_enabled=True,
+                    is_primary=False,
+                    created_at=now_dt,
+                    updated_at=now_dt,
+                )
+            )
+            session.add(
+                ExternalCalendarEventModel(
+                    id="evt-alice-legacy-outlook",
+                    user_id=alice_row.user_id,
+                    account_id="acc-alice-legacy-outlook",
+                    external_event_id="legacy-1",
+                    title="Old Outlook Event",
+                    description="",
+                    location="",
+                    start_millis=day_ms,
+                    end_millis=day_ms + 3_600_000,
+                    is_all_day=False,
+                    category="MEETING",
+                    response_status="ACCEPTED",
+                    availability="BUSY",
+                    is_actionable_candidate=False,
+                    color_hex="#0078D4",
+                    is_read_only=True,
+                    updated_at_millis=day_ms,
+                )
+            )
+
+    # 3. Push sync as Alice with a skipped OUTLOOK payload, removeAccountIds including both her
+    #    secondary account and Bob's account (must NOT delete Bob's account).
+    push_resp = await client.post(
+        "/v1/calendars/sync/push",
+        headers=bearer(alice),
+        json={
+            "accounts": [
+                {
+                    "id": "acc-alice-google",
+                    "providerType": "GOOGLE_CALENDAR",
+                    "displayName": "Alice Google",
+                    "accountIdentifier": "alice@gmail.com",
+                    "isPrimary": True,
+                },
+                {
+                    "id": "acc-alice-incoming-outlook",
+                    "providerType": "OUTLOOK",
+                    "displayName": "Old Client Outlook",
+                    "accountIdentifier": "alice@corp.com",
+                },
+            ],
+            "events": [
+                {
+                    "id": "evt-alice-g-keep",
+                    "accountId": "acc-alice-google",
+                    "externalEventId": "g-keep-1",
+                    "title": "Google Standup",
+                    "startMillis": day_ms,
+                    "endMillis": day_ms + 1_800_000,
+                },
+                {
+                    "id": "evt-alice-o-skip",
+                    "accountId": "acc-alice-incoming-outlook",
+                    "externalEventId": "o-skip-1",
+                    "title": "Skipped Outlook Event",
+                    "startMillis": day_ms,
+                    "endMillis": day_ms + 1_800_000,
+                },
+            ],
+            "removeAccountIds": ["acc-alice-secondary", "acc-bob-google"],
+        },
+    )
+    assert push_resp.status_code == 200, push_resp.text
+    assert push_resp.json()["accountCount"] == 1
+    assert push_resp.json()["eventCount"] == 1
+
+    alice_accs = (await client.get("/v1/calendars/accounts", headers=bearer(alice))).json()
+    assert [a["id"] for a in alice_accs] == ["acc-alice-google"]
+
+    bob_accs = (await client.get("/v1/calendars/accounts", headers=bearer(bob))).json()
+    assert [a["id"] for a in bob_accs] == ["acc-bob-google"]
+
+    alice_evts = (
+        await client.get(
+            f"/v1/calendars/events?startMillis={day_ms - 3_600_000}&endMillis={day_ms + 86_400_000}",
+            headers=bearer(alice),
+        )
+    ).json()["events"]
+    assert [e["primary"]["title"] for e in alice_evts] == ["Google Standup"]
+

@@ -1041,7 +1041,7 @@ NYX_AI_TOOLS: list[dict[str, Any]] = [
             "name": "list_calendar_events",
             "description": (
                 "List deduplicated external calendar commitments across connected providers "
-                "(Google, Outlook, ICS, device). Events are non-task commitments."
+                "(Google Calendar, ICS, device). Events are non-task commitments."
             ),
             "parameters": {
                 "type": "object",
@@ -1064,7 +1064,7 @@ NYX_AI_TOOLS: list[dict[str, Any]] = [
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Optional provider filter (e.g. GOOGLE_CALENDAR, OUTLOOK, ICS).",
+                        "description": "Optional provider filter (e.g. GOOGLE_CALENDAR, ICS).",
                     },
                     "includeDeclined": {
                         "type": "boolean",

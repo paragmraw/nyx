@@ -59,7 +59,7 @@ class CalendarSyncProgressEmitterTest {
     emitter.itemFinished(eventsDelta = 12)
     assertEquals("1/4 · 12 events", snapshots.last().detail)
 
-    emitter.itemStarted("Personal (Outlook)")
+    emitter.itemStarted("Personal (Google)")
     assertTrue(snapshots.last().fraction > 0.05f)
     assertTrue(snapshots.last().fraction < 0.72f)
   }
@@ -94,10 +94,10 @@ class CalendarSyncProgressEmitterTest {
   @Test
   fun `emitter records error messages, timedOutItems, and sets hasWarnings on partial success`() {
     emitter.enterStage(CalendarSyncStage.IMPORTING_DEVICE_CALENDARS, itemCount = 3)
-    emitter.itemStarted("Outlook Slow")
-    emitter.itemFinished(failed = true, errorMessage = "Timed out reading Outlook Slow", timedOut = true)
-    emitter.itemStarted("Outlook Policy")
-    emitter.itemFinished(failed = true, errorMessage = "Access restricted for Outlook Policy")
+    emitter.itemStarted("Google Slow")
+    emitter.itemFinished(failed = true, errorMessage = "Timed out reading Google Slow", timedOut = true)
+    emitter.itemStarted("Google Policy")
+    emitter.itemFinished(failed = true, errorMessage = "Access restricted for Google Policy")
     emitter.itemStarted("Google Work")
     emitter.itemFinished(eventsDelta = 5)
     emitter.noteError(errorMessage = "Cloud warning")
@@ -106,7 +106,7 @@ class CalendarSyncProgressEmitterTest {
     assertEquals(1, inFlight.timedOutItems)
     assertEquals(3, inFlight.errorCount)
     assertEquals(
-      listOf("Timed out reading Outlook Slow", "Access restricted for Outlook Policy", "Cloud warning"),
+      listOf("Timed out reading Google Slow", "Access restricted for Google Policy", "Cloud warning"),
       inFlight.errors
     )
 

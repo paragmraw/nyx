@@ -25,6 +25,7 @@ import androidx.work.WorkManager
 import com.nyx.core.domain.engine.FilterEvaluator
 import com.nyx.core.domain.model.CalendarProviderType
 import com.nyx.core.domain.model.ExternalCalendarAccount
+import com.nyx.core.domain.model.ExternalCalendarEvent
 import com.nyx.core.domain.repository.CalendarRepository
 import com.nyx.core.sync.calendar.CalendarSyncProgress
 import com.nyx.core.sync.calendar.CalendarSyncProgressReporter
@@ -48,8 +49,8 @@ import org.junit.runner.RunWith
 /**
  * Rigorous end-to-end tests on the Pixel 9 virtual device exercising the real Android
  * CalendarProvider2, WorkManager CalendarSyncWorker, DeviceCalendarSyncService, Room persistence,
- * multi-Outlook + Google deduplication, truncation, error surfacing, Cancel/Retry controls, and
- * stuck-work health recovery even while PERIODIC_WORK sits ENQUEUED.
+ * default Google Calendar filtering, stale Outlook purge, truncation, error surfacing,
+ * Cancel/Retry controls, and stuck-work health recovery even while PERIODIC_WORK sits ENQUEUED.
  */
 @RunWith(AndroidJUnit4::class)
 class CalendarSyncInstrumentedTest {
@@ -112,7 +113,8 @@ class CalendarSyncInstrumentedTest {
     for (acc in existingAccounts) {
       if (acc.id in seededAccountIds ||
         acc.displayName.endsWith(" E2E") ||
-        acc.displayName.startsWith("Org Outlook ")
+        acc.displayName.startsWith("Org Outlook ") ||
+        acc.id == "device_999001"
       ) {
         runCatching { calendarRepository.deleteAccount(acc.id) }
       }
@@ -132,7 +134,9 @@ class CalendarSyncInstrumentedTest {
     accountType: String,
     displayName: String,
     accessLevel: Int,
-    color: Int
+    color: Int,
+    isPrimary: Int = 1,
+    ownerAccount: String = accountName
   ): Long {
     val values = ContentValues().apply {
       put(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
@@ -141,7 +145,8 @@ class CalendarSyncInstrumentedTest {
       put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, displayName)
       put(CalendarContract.Calendars.CALENDAR_COLOR, color)
       put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, accessLevel)
-      put(CalendarContract.Calendars.OWNER_ACCOUNT, accountName)
+      put(CalendarContract.Calendars.OWNER_ACCOUNT, ownerAccount)
+      put(CalendarContract.Calendars.IS_PRIMARY, isPrimary)
       put(CalendarContract.Calendars.VISIBLE, 1)
       put(CalendarContract.Calendars.SYNC_EVENTS, 1)
       put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, TimeZone.getDefault().id)
@@ -202,7 +207,7 @@ class CalendarSyncInstrumentedTest {
   }
 
   @Test
-  fun realMultiCalendarSync_importsGoogleAndReadOnlyOutlook_skipsDeleted_truncatesAndMerges() {
+  fun realDefaultGoogleCalendarSync_ignoresOutlookAndSecondary_purgesStale_truncatesAndMerges() {
     val todayStart = FilterEvaluator.startOfDay(System.currentTimeMillis())
     fun atHour(hour: Int, minute: Int = 0): Long = Calendar.getInstance().apply {
       timeInMillis = todayStart
@@ -220,14 +225,46 @@ class CalendarSyncInstrumentedTest {
     val allDayStartUtc = utcCal.timeInMillis
     val allDayEndUtc = allDayStartUtc + 86_400_000L
 
-    // 1. Writable Google calendar
+    // Pre-seed a stale legacy Outlook row (deserialized as LOCAL_ANDROID_PROVIDER) that sync must purge.
+    val staleAccountId = "device_999001"
+    seededAccountIds += staleAccountId
+    runBlocking {
+      calendarRepository.upsertAccount(
+        ExternalCalendarAccount(
+          id = staleAccountId,
+          providerType = CalendarProviderType.LOCAL_ANDROID_PROVIDER,
+          displayName = "Stale Legacy Outlook",
+          accountIdentifier = "old@org-alpha.com",
+          externalCalendarId = "999001",
+          isEnabled = true
+        )
+      )
+      calendarRepository.upsertEvents(
+        listOf(
+          ExternalCalendarEvent(
+            id = "e2e_stale_outlook_evt",
+            accountId = staleAccountId,
+            externalEventId = "stale-1",
+            title = "Stale Outlook Meeting",
+            startMillis = atHour(9, 0),
+            endMillis = atHour(9, 30)
+          )
+        )
+      )
+    }
+
+    // 1. Default primary writable Google Calendar with 20KB Teams body + all-day event.
     val googleCalId = insertDeviceCalendar(
       accountName = "parag.sync.e2e@gmail.com",
       accountType = "com.google",
       displayName = "Google Personal E2E",
       accessLevel = CalendarContract.Calendars.CAL_ACCESS_OWNER,
-      color = 0x4285F4
+      color = 0x4285F4,
+      isPrimary = 1,
+      ownerAccount = "parag.sync.e2e@gmail.com"
     )
+    val hugeTeamsBody = "Join Teams: https://teams.microsoft.com/l/meetup-join/e2e-room\n" +
+      "A".repeat(20_000)
     insertDeviceEvent(
       calendarId = googleCalId,
       accountName = "parag.sync.e2e@gmail.com",
@@ -235,7 +272,8 @@ class CalendarSyncInstrumentedTest {
       title = "Weekly Architecture Sync",
       startMillis = atHour(10, 0),
       endMillis = atHour(10, 45),
-      uid = "uid-sync-e2e-1"
+      uid = "uid-sync-e2e-1",
+      description = hugeTeamsBody
     )
     insertDeviceEvent(
       calendarId = googleCalId,
@@ -255,25 +293,33 @@ class CalendarSyncInstrumentedTest {
       allDay = true
     )
 
-    // 2. Read-only org-protected Outlook calendar with 20KB Teams HTML body
+    // 2. Secondary Google "Birthdays E2E" calendar (must be ignored).
+    val birthdaysCalId = insertDeviceCalendar(
+      accountName = "parag.sync.e2e@gmail.com",
+      accountType = "com.google",
+      displayName = "Birthdays E2E",
+      accessLevel = CalendarContract.Calendars.CAL_ACCESS_READ,
+      color = 0xF59E0B,
+      isPrimary = 0,
+      ownerAccount = "addressbook#contacts@group.v.calendar.google.com"
+    )
+    insertDeviceEvent(
+      calendarId = birthdaysCalId,
+      accountName = "parag.sync.e2e@gmail.com",
+      accountType = "com.google",
+      title = "Ignored Birthday E2E",
+      startMillis = allDayStartUtc,
+      endMillis = allDayEndUtc,
+      allDay = true
+    )
+
+    // 3. Read-only org-protected Outlook calendar (must be ignored).
     val outlookAlphaId = insertDeviceCalendar(
       accountName = "parag@org-alpha.com",
       accountType = "com.microsoft.office.outlook.USER_ACCOUNT",
       displayName = "Org Outlook Alpha",
       accessLevel = CalendarContract.Calendars.CAL_ACCESS_READ,
       color = 0x0078D4
-    )
-    val hugeTeamsBody = "Join Teams: https://teams.microsoft.com/l/meetup-join/e2e-room\n" +
-      "A".repeat(20_000)
-    insertDeviceEvent(
-      calendarId = outlookAlphaId,
-      accountName = "parag@org-alpha.com",
-      accountType = "com.microsoft.office.outlook.USER_ACCOUNT",
-      title = "Weekly Architecture Sync",
-      startMillis = atHour(10, 0),
-      endMillis = atHour(10, 45),
-      uid = "uid-sync-e2e-1",
-      description = hugeTeamsBody
     )
     insertDeviceEvent(
       calendarId = outlookAlphaId,
@@ -284,7 +330,7 @@ class CalendarSyncInstrumentedTest {
       endMillis = atHour(16, 0)
     )
 
-    // 3. Read-only Intune/MAM Outlook calendar with a blocker mirror ("Busy")
+    // 4. Read-only Intune/MAM Outlook calendar (must be ignored).
     val outlookBetaId = insertDeviceCalendar(
       accountName = "parag@org-beta.com",
       accountType = "com.microsoft.intune.mam",
@@ -300,21 +346,13 @@ class CalendarSyncInstrumentedTest {
       startMillis = atHour(16, 30),
       endMillis = atHour(17, 30)
     )
-    insertDeviceEvent(
-      calendarId = outlookBetaId,
-      accountName = "parag@org-beta.com",
-      accountType = "com.microsoft.intune.mam",
-      title = "Busy",
-      startMillis = atHour(13, 0),
-      endMillis = atHour(14, 0)
-    )
 
-    // 4. Soft-deleted Outlook calendar (DELETED = 1 via non-sync-adapter delete)
+    // 5. Soft-deleted Google calendar (DELETED = 1 via non-sync-adapter delete; must be ignored).
     val deletedCalId = insertDeviceCalendar(
-      accountName = "deleted@org-alpha.com",
-      accountType = "com.microsoft.office.outlook.USER_ACCOUNT",
-      displayName = "Deleted Outlook E2E",
-      accessLevel = CalendarContract.Calendars.CAL_ACCESS_READ,
+      accountName = "deleted@gmail.com",
+      accountType = "com.google",
+      displayName = "Deleted Google E2E",
+      accessLevel = CalendarContract.Calendars.CAL_ACCESS_OWNER,
       color = 0xEF4444
     )
     context.contentResolver.delete(
@@ -341,59 +379,54 @@ class CalendarSyncInstrumentedTest {
 
     val accounts = runBlocking { calendarRepository.getExternalAccountsSnapshot() }
     val googleAcc = accounts.firstOrNull { it.displayName == "Google Personal E2E" }
-    val alphaAcc = accounts.firstOrNull { it.displayName == "Org Outlook Alpha" }
-    val betaAcc = accounts.firstOrNull { it.displayName == "Org Outlook Beta" }
-    val deletedAcc = accounts.firstOrNull { it.displayName == "Deleted Outlook E2E" }
-
-    assertNotNull("Google calendar must be discovered", googleAcc)
-    assertNotNull("Org Outlook Alpha must be discovered", alphaAcc)
-    assertNotNull("Org Outlook Beta (Intune) must be discovered", betaAcc)
-    assertEquals("Deleted calendar must be ignored", null, deletedAcc)
-
+    assertNotNull("Default Google Calendar must be discovered", googleAcc)
     assertEquals(CalendarProviderType.GOOGLE_CALENDAR, googleAcc!!.providerType)
-    assertTrue(googleAcc.isTwoWaySync)
-    assertEquals(CalendarProviderType.OUTLOOK, alphaAcc!!.providerType)
-    assertFalse("Read-only Org Alpha must not be marked two-way", alphaAcc.isTwoWaySync)
-    assertEquals(CalendarProviderType.OUTLOOK, betaAcc!!.providerType)
-    assertFalse("Read-only Org Beta must not be marked two-way", betaAcc.isTwoWaySync)
+    assertTrue("Default Google Calendar must be primary", googleAcc.isPrimary)
+    assertTrue("Writable Google Calendar must be two-way", googleAcc.isTwoWaySync)
+
+    for (ignored in listOf("Birthdays E2E", "Org Outlook Alpha", "Org Outlook Beta", "Deleted Google E2E", "Stale Legacy Outlook")) {
+      assertTrue(
+        "Ignored/stale calendar '$ignored' must not remain in Room",
+        accounts.none { it.displayName == ignored }
+      )
+    }
 
     val allEvents = runBlocking {
       calendarRepository.getEnabledEventsInRangeSnapshot(0L, Long.MAX_VALUE)
     }
-    val alphaWeekly = allEvents.firstOrNull {
-      it.accountId == alphaAcc.id && it.title == "Weekly Architecture Sync"
+    val weekly = allEvents.firstOrNull {
+      it.accountId == googleAcc.id && it.title == "Weekly Architecture Sync"
     }
-    assertNotNull(alphaWeekly)
+    assertNotNull(weekly)
     assertTrue(
       "20KB Teams description must be truncated to <= 12,000 chars",
-      alphaWeekly!!.description.length <= 12_000
+      weekly!!.description.length <= 12_000
     )
     assertEquals(
       "https://teams.microsoft.com/l/meetup-join/e2e-room",
-      alphaWeekly.conferenceUrl
+      weekly.conferenceUrl
     )
-
-    val merged = runBlocking {
-      calendarRepository.observeMergedEvents(0L, Long.MAX_VALUE).first()
-    }
     assertTrue(
-      "Expected at least 2 duplicates suppressed (UID + Busy mirror), got ${merged.suppressedCount}",
-      merged.suppressedCount >= 2
+      "All-day event must be imported",
+      allEvents.any { it.accountId == googleAcc.id && it.title == "Holiday E2E" && it.isAllDay }
+    )
+    assertTrue(
+      "Stale Outlook event must be purged",
+      allEvents.none { it.title == "Stale Outlook Meeting" || it.title.startsWith("Org ") }
     )
 
-    // Verify all 3 live sources appear in CalendarSourcesSheet with "Synced" status message.
+    // Verify Sources sheet shows only Google Personal E2E and "Sync Google Calendar" with zero Outlook copy.
     composeRule.onNodeWithTag("calendar_sources_button").performClick()
     composeRule.waitUntil(timeoutMillis = 5_000) {
       composeRule.onAllNodesWithTag("calendar_sources_sheet").fetchSemanticsNodes().isNotEmpty()
     }
-    for (name in listOf("Google Personal E2E", "Org Outlook Alpha", "Org Outlook Beta")) {
-      composeRule.onNodeWithTag("calendar_sources_sheet")
-        .performScrollToNode(hasText(name, substring = true))
-      composeRule.onNodeWithText(name, substring = true).assertIsDisplayed()
-    }
+    composeRule.onNodeWithText("Sync Google Calendar", substring = false).assertIsDisplayed()
+    composeRule.onNodeWithTag("calendar_sources_sheet")
+      .performScrollToNode(hasText("Google Personal E2E", substring = true))
+    composeRule.onNodeWithText("Google Personal E2E", substring = true).assertIsDisplayed()
     assertTrue(
-      "Deleted calendar must not show in CalendarSourcesSheet",
-      composeRule.onAllNodesWithText("Deleted Outlook E2E", substring = true)
+      "Outlook text must not appear in CalendarSourcesSheet",
+      composeRule.onAllNodesWithText("Outlook", substring = true, ignoreCase = true)
         .fetchSemanticsNodes().isEmpty()
     )
     Espresso.pressBack()
@@ -411,7 +444,7 @@ class CalendarSyncInstrumentedTest {
         fraction = 0.45f,
         completedItems = 1,
         totalItems = 3,
-        currentItem = "Org Outlook Alpha",
+        currentItem = "Google Personal E2E",
         isRunning = true,
         startedAtMillis = now,
         updatedAtMillis = now
@@ -428,20 +461,20 @@ class CalendarSyncInstrumentedTest {
     }
     composeRule.onNodeWithTag("calendar_sync_button").assertIsEnabled()
 
-    // 2. Seed org-protected error account + publish warning snapshot -> verify no duplicate bullet,
+    // 2. Seed error account + publish warning snapshot -> verify no duplicate bullet,
     // Retry button present, card persists past normal auto-dismiss window, and Sources sheet shows error.
-    val errAccId = "e2e_err_outlook"
-    val errMsg = "Access restricted for Org Outlook Alpha (check organization / Intune calendar policy)"
+    val errAccId = "e2e_err_google"
+    val errMsg = "Access restricted for Google Personal E2E (check Google Calendar permission)"
     seededAccountIds += errAccId
     runBlocking {
       calendarRepository.upsertAccount(
         ExternalCalendarAccount(
           id = errAccId,
-          providerType = CalendarProviderType.OUTLOOK,
-          displayName = "Org Outlook Alpha",
-          accountIdentifier = "parag@org-alpha.com",
-          colorHex = "#0078D4",
-          isTwoWaySync = false,
+          providerType = CalendarProviderType.GOOGLE_CALENDAR,
+          displayName = "Google Personal E2E",
+          accountIdentifier = "parag.sync.e2e@gmail.com",
+          colorHex = "#4285F4",
+          isTwoWaySync = true,
           isEnabled = true,
           syncStatusMessage = errMsg
         )

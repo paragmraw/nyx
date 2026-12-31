@@ -845,11 +845,11 @@ class NyxAiRepositoryImpl(
       "/free" -> buildFreeSlotsReply()
       "/conflicts" -> buildConflictsReply()
       "/sync-calendars" -> OfflineReply(
-        text = "Ready to sync your connected Google & Outlook calendars and re-run deduplication.",
+        text = "Ready to sync your Google Calendar and re-run deduplication.",
         actions = listOf(
           newControlAction(
             type = AssistantActionType.SYNC_CALENDARS,
-            label = "Sync Google & Outlook calendars",
+            label = "Sync Google Calendar",
             description = "Refresh events across connected accounts and merge duplicates."
           )
         ),
@@ -1867,13 +1867,13 @@ class NyxAiRepositoryImpl(
       lower.contains("conflict") || lower.contains("double booked") || lower.contains("double-booked") ||
         lower.contains("overlap") || lower.contains("duplicate") ->
         buildConflictsReply()
-      lower.contains("sync google") || lower.contains("sync outlook") ||
+      lower.contains("sync google") ||
         lower.contains("sync calendar") || lower.contains("sync my calendar") -> OfflineReply(
-        text = "Ready to sync your connected Google & Outlook calendars and merge duplicates.",
+        text = "Ready to sync your Google Calendar and merge duplicates.",
         actions = listOf(
           newControlAction(
             type = AssistantActionType.SYNC_CALENDARS,
-            label = "Sync Google & Outlook calendars",
+            label = "Sync Google Calendar",
             description = "Refresh events across connected accounts."
           )
         ),
@@ -1973,7 +1973,7 @@ class NyxAiRepositoryImpl(
 
     val suppressed = dedup?.suppressedCount ?: 0
     val text = buildString {
-      append("**Unified Calendar (Google & Outlook)**")
+      append("**Unified Calendar (Google Calendar)**")
       if (suppressed > 0) append(" • $suppressed duplicate(s) merged")
       append("\n\n**Today** (${todayEvents.size} event(s), ${todayTasks.size} task(s))")
       if (todayEvents.isEmpty() && todayTasks.isEmpty()) {
@@ -2006,7 +2006,7 @@ class NyxAiRepositoryImpl(
       newControlAction(
         type = AssistantActionType.SYNC_CALENDARS,
         label = "Sync calendars",
-        description = "Refresh Google & Outlook events and re-run deduplication."
+        description = "Refresh Google Calendar events and re-run deduplication."
       )
     )
     val scheduleItems = buildList {
@@ -2333,7 +2333,6 @@ class NyxAiRepositoryImpl(
 
   private fun shortProviderLabel(provider: CalendarProviderType): String = when (provider) {
     CalendarProviderType.GOOGLE_CALENDAR -> "Google"
-    CalendarProviderType.OUTLOOK -> "Outlook"
     CalendarProviderType.ICAL_SUBSCRIPTION -> "ICS"
     CalendarProviderType.CALDAV -> "CalDAV"
     CalendarProviderType.LOCAL_ANDROID_PROVIDER -> "Device"

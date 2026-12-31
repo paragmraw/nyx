@@ -265,16 +265,10 @@ async def get_calendar_status(
         and settings.google_oauth_client_secret is not None
         and settings.google_oauth_client_secret.get_secret_value().strip()
     )
-    outlook_configured = bool(
-        settings.microsoft_oauth_client_id
-        and settings.microsoft_oauth_client_secret is not None
-        and settings.microsoft_oauth_client_secret.get_secret_value().strip()
-    )
     return CalendarStatusResponse(
         connected_account_count=len(accounts),
         enabled_account_count=sum(1 for a in accounts if a.is_enabled),
         google_oauth_configured=google_configured,
-        outlook_oauth_configured=outlook_configured,
         ics_sync_supported=True,
         device_sync_supported=True,
     )
@@ -308,6 +302,11 @@ async def upsert_account(
     principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_session),
 ) -> CalendarAccountResponse:
+    if body.provider_type.strip().upper() == "OUTLOOK":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="unsupported_calendar_provider",
+        )
     async with session.begin():
         account = await _upsert_account_row(session, principal.user_id, body)
         return CalendarAccountResponse.model_validate(account)
@@ -341,13 +340,53 @@ async def push_calendar_sync(
 
     async with session.begin():
         pushed_account_ids: set[str] = set()
+        skipped_outlook_account_ids: set[str] = set()
         for acc_req in body.accounts:
+            if acc_req.provider_type.strip().upper() == "OUTLOOK":
+                if acc_req.id:
+                    skipped_outlook_account_ids.add(acc_req.id.strip())
+                continue
             account = await _upsert_account_row(session, principal.user_id, acc_req)
             account.last_synced_at = now_dt
             pushed_account_ids.add(account.id)
 
+        # Purge pre-existing OUTLOOK accounts for this user and honor remove_account_ids.
+        outlook_rows = await session.execute(
+            select(ExternalCalendarAccountModel.id).where(
+                ExternalCalendarAccountModel.user_id == principal.user_id,
+                ExternalCalendarAccountModel.provider_type == "OUTLOOK",
+            )
+        )
+        accounts_to_remove: set[str] = set(outlook_rows.scalars().all())
+        for raw_id in body.remove_account_ids:
+            cleaned = raw_id.strip()
+            if cleaned and cleaned not in pushed_account_ids:
+                accounts_to_remove.add(cleaned)
+        if accounts_to_remove:
+            await session.execute(
+                delete(ExternalCalendarEventModel).where(
+                    ExternalCalendarEventModel.user_id == principal.user_id,
+                    ExternalCalendarEventModel.account_id.in_(accounts_to_remove),
+                )
+            )
+            await session.execute(
+                delete(ExternalCalendarAccountModel).where(
+                    ExternalCalendarAccountModel.user_id == principal.user_id,
+                    ExternalCalendarAccountModel.id.in_(accounts_to_remove),
+                )
+            )
+            await session.flush()
+
+        # Filter out events referencing skipped OUTLOOK accounts or accounts just removed.
+        events_to_insert = [
+            evt
+            for evt in body.events
+            if evt.account_id not in skipped_outlook_account_ids
+            and evt.account_id not in accounts_to_remove
+        ]
+
         # Ensure every event references an account owned by this user.
-        event_account_ids = {evt.account_id for evt in body.events}
+        event_account_ids = {evt.account_id for evt in events_to_insert}
         missing_account_ids = event_account_ids - pushed_account_ids
         if missing_account_ids:
             existing_result = await session.execute(
@@ -383,7 +422,7 @@ async def push_calendar_sync(
                 evt.start_millis,
                 evt.id,
             )
-            for evt in body.events
+            for evt in events_to_insert
         ]
         unique_candidate_ids = list(dict.fromkeys(candidate_ids))
         existing_db_ids: set[str] = set()
@@ -397,7 +436,7 @@ async def push_calendar_sync(
             existing_db_ids.update(existing_result.scalars().all())
 
         inserted_ids: set[str] = set()
-        for evt, candidate_id in zip(body.events, candidate_ids):
+        for evt, candidate_id in zip(events_to_insert, candidate_ids):
             end_millis = max(evt.start_millis, evt.end_millis)
             classified = classify_event(
                 title=evt.title,
@@ -482,13 +521,13 @@ async def push_calendar_sync(
             "event": "calendar_sync_push",
             "user_id": principal.user_id,
             "accounts": len(pushed_account_ids),
-            "events": len(body.events),
+            "events": len(events_to_insert),
             "duplicates_cancelled": dedup["suppressed_count"],
         },
     )
     return CalendarSyncPushResponse(
         account_count=len(pushed_account_ids),
-        event_count=len(body.events),
+        event_count=len(events_to_insert),
         merged_event_count=len(dedup["merged_events"]),
         duplicates_cancelled=dedup["suppressed_count"],
         conflicts_count=len(conflicts),

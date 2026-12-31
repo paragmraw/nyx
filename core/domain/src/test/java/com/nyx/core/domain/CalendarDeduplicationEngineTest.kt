@@ -31,12 +31,12 @@ class CalendarDeduplicationEngineTest {
     isPrimary = true
   )
 
-  private val outlookAccount = ExternalCalendarAccount(
-    id = "acc_outlook",
-    providerType = CalendarProviderType.OUTLOOK,
-    displayName = "Outlook Corp",
-    accountIdentifier = "work@corp.com",
-    colorHex = "#0078D4",
+  private val icsAccount = ExternalCalendarAccount(
+    id = "acc_ics",
+    providerType = CalendarProviderType.ICAL_SUBSCRIPTION,
+    displayName = "Subscribed Calendar",
+    accountIdentifier = "https://calendar.example.com/work.ics",
+    colorHex = "#8B5CF6",
     accountEmail = "work@corp.com"
   )
 
@@ -50,7 +50,7 @@ class CalendarDeduplicationEngineTest {
 
   private val accounts = mapOf(
     googleAccount.id to googleAccount,
-    outlookAccount.id to outlookAccount,
+    icsAccount.id to icsAccount,
     localAccount.id to localAccount
   )
 
@@ -144,7 +144,7 @@ class CalendarDeduplicationEngineTest {
     )
     val day2 = ExternalCalendarEvent(
       id = "r2",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "out-rec-2",
       title = "Daily Standup",
       startMillis = baseStart + dayMs,
@@ -172,7 +172,7 @@ class CalendarDeduplicationEngineTest {
     )
     val ev2 = ExternalCalendarEvent(
       id = "t2",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "o-2",
       title = "FW: weekly sync",
       startMillis = baseStart + 4 * minMs,
@@ -182,7 +182,7 @@ class CalendarDeduplicationEngineTest {
     val result = CalendarDeduplicationEngine.deduplicate(
       listOf(ev1, ev2),
       accounts,
-      preferredProvider = CalendarProviderType.OUTLOOK
+      preferredProvider = CalendarProviderType.ICAL_SUBSCRIPTION
     )
 
     assertEquals(1, result.mergedEvents.size)
@@ -206,7 +206,7 @@ class CalendarDeduplicationEngineTest {
     )
     val blocker = ExternalCalendarEvent(
       id = "blk",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "o-3",
       title = "Busy",
       startMillis = baseStart + 2 * minMs,
@@ -244,7 +244,7 @@ class CalendarDeduplicationEngineTest {
     )
     val jaccardB = ExternalCalendarEvent(
       id = "j2",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "o-j2",
       title = "Product Roadmap Planning",
       startMillis = baseStart + 5 * minMs,
@@ -267,7 +267,7 @@ class CalendarDeduplicationEngineTest {
     )
     val confB = ExternalCalendarEvent(
       id = "c2",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "o-c2",
       title = "1:1 with Sam",
       conferenceUrl = "https://zoom.us/j/123456789/",
@@ -289,7 +289,7 @@ class CalendarDeduplicationEngineTest {
     )
     val orgB = ExternalCalendarEvent(
       id = "org2",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "o-org2",
       title = "Budget Review Sync",
       organizerEmail = "CFO@CORP.COM",
@@ -344,7 +344,7 @@ class CalendarDeduplicationEngineTest {
     )
     val b = ExternalCalendarEvent(
       id = "ov_b",
-      accountId = outlookAccount.id,
+      accountId = icsAccount.id,
       externalEventId = "o-ov",
       title = "Team Sync",
       iCalUid = "uid-ov-1",
@@ -415,27 +415,27 @@ class CalendarDeduplicationEngineTest {
   }
 
   @Test
-  fun `deduplicates 2500 events across 3 outlook and 1 google calendar quickly and accurately`() {
-    val outlook1 = ExternalCalendarAccount(
-      id = "acc_outlook_1",
-      providerType = CalendarProviderType.OUTLOOK,
-      displayName = "Outlook Exec",
-      accountIdentifier = "exec@corp.com",
-      colorHex = "#0078D4"
+  fun `deduplicates 2500 events across 4 calendar sources quickly and accurately`() {
+    val ics1 = ExternalCalendarAccount(
+      id = "acc_ics_1",
+      providerType = CalendarProviderType.ICAL_SUBSCRIPTION,
+      displayName = "ICS Exec",
+      accountIdentifier = "https://calendar.example.com/exec.ics",
+      colorHex = "#8B5CF6"
     )
-    val outlook2 = ExternalCalendarAccount(
-      id = "acc_outlook_2",
-      providerType = CalendarProviderType.OUTLOOK,
-      displayName = "Outlook Team",
+    val caldav2 = ExternalCalendarAccount(
+      id = "acc_caldav_2",
+      providerType = CalendarProviderType.CALDAV,
+      displayName = "CalDAV Team",
       accountIdentifier = "team@corp.com",
-      colorHex = "#2B88D8"
+      colorHex = "#10B981"
     )
-    val outlook3 = ExternalCalendarAccount(
-      id = "acc_outlook_3",
-      providerType = CalendarProviderType.OUTLOOK,
-      displayName = "Outlook Ops",
+    val local3 = ExternalCalendarAccount(
+      id = "acc_local_3",
+      providerType = CalendarProviderType.LOCAL_ANDROID_PROVIDER,
+      displayName = "Local Ops",
       accountIdentifier = "ops@corp.com",
-      colorHex = "#005A9E"
+      colorHex = "#6366F1"
     )
     val google1 = ExternalCalendarAccount(
       id = "acc_google_1",
@@ -445,8 +445,8 @@ class CalendarDeduplicationEngineTest {
       colorHex = "#4285F4",
       isPrimary = true
     )
-    val multiAccounts = listOf(outlook1, outlook2, outlook3, google1).associateBy { it.id }
-    val accountList = listOf(outlook1, outlook2, outlook3, google1)
+    val multiAccounts = listOf(ics1, caldav2, local3, google1).associateBy { it.id }
+    val accountList = listOf(ics1, caldav2, local3, google1)
 
     val events = ArrayList<ExternalCalendarEvent>(2_500)
     // 500 cross-provider exact-UID duplicate pairs (1,000 events)
@@ -456,7 +456,7 @@ class CalendarDeduplicationEngineTest {
       events.add(
         ExternalCalendarEvent(
           id = "o1_uid_$i",
-          accountId = outlook1.id,
+          accountId = ics1.id,
           externalEventId = "o1-ext-$i",
           title = "Leadership Sync $i",
           startMillis = slotStart,
@@ -485,7 +485,7 @@ class CalendarDeduplicationEngineTest {
       events.add(
         ExternalCalendarEvent(
           id = "o2_blk_$i",
-          accountId = outlook2.id,
+          accountId = caldav2.id,
           externalEventId = "o2-blk-$i",
           title = "Busy",
           startMillis = slotStart,
@@ -495,7 +495,7 @@ class CalendarDeduplicationEngineTest {
       events.add(
         ExternalCalendarEvent(
           id = "o3_real_$i",
-          accountId = outlook3.id,
+          accountId = local3.id,
           externalEventId = "o3-real-$i",
           title = "Client Design Review $i",
           startMillis = slotStart,

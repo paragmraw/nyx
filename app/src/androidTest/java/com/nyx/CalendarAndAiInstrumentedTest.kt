@@ -41,7 +41,7 @@ import java.io.FileOutputStream
 import java.util.Calendar
 
 /**
- * End-to-end virtual device verification for unified Google + Outlook calendar sync,
+ * End-to-end virtual device verification for unified Google Calendar + ICS sync,
  * cross-calendar deduplication, non-task event separation, and Nyx AI calendar access.
  */
 @RunWith(AndroidJUnit4::class)
@@ -54,7 +54,7 @@ class CalendarAndAiInstrumentedTest {
   private lateinit var taskRepository: TaskRepository
 
   private val googleAccountId = "e2e_google_acc"
-  private val outlookAccountId = "e2e_outlook_acc"
+  private val icsAccountId = "e2e_ics_acc"
 
   @Before
   fun seedCalendars() = runBlocking {
@@ -96,11 +96,11 @@ class CalendarAndAiInstrumentedTest {
     )
     calendarRepository.upsertAccount(
       ExternalCalendarAccount(
-        id = outlookAccountId,
-        providerType = CalendarProviderType.OUTLOOK,
-        displayName = "Work Outlook",
-        accountIdentifier = "parag@company.com",
-        accountEmail = "parag@company.com",
+        id = icsAccountId,
+        providerType = CalendarProviderType.ICAL_SUBSCRIPTION,
+        displayName = "Work ICS Feed",
+        accountIdentifier = "https://calendar.example.com/work.ics",
+        subscriptionUrl = "https://calendar.example.com/work.ics",
         colorHex = "#8B5CF6",
         isPrimary = false,
         isEnabled = true,
@@ -109,7 +109,7 @@ class CalendarAndAiInstrumentedTest {
     )
 
     val events = listOf(
-      // 1. Exact iCal UID duplicate (Google + Outlook; Outlook has Teams link so it should win).
+      // 1. Exact iCal UID duplicate (Google + ICS; ICS has Teams link so it should win).
       ExternalCalendarEvent(
         id = "e2e_g_weekly",
         accountId = googleAccountId,
@@ -124,8 +124,8 @@ class CalendarAndAiInstrumentedTest {
         updatedAtMillis = now
       ),
       ExternalCalendarEvent(
-        id = "e2e_o_weekly",
-        accountId = outlookAccountId,
+        id = "e2e_ics_weekly",
+        accountId = icsAccountId,
         externalEventId = "o-weekly-1",
         iCalUid = "uid-weekly-sync-e2e",
         title = "Weekly Sync",
@@ -156,8 +156,8 @@ class CalendarAndAiInstrumentedTest {
         updatedAtMillis = now
       ),
       ExternalCalendarEvent(
-        id = "e2e_o_design",
-        accountId = outlookAccountId,
+        id = "e2e_ics_design",
+        accountId = icsAccountId,
         externalEventId = "o-design-1",
         title = "Design Review",
         description = "Review unified calendar UX mocks",
@@ -169,7 +169,7 @@ class CalendarAndAiInstrumentedTest {
         updatedAtMillis = now
       ),
 
-      // 3. Blocker mirror ("Busy" on Google mirrors real event on Outlook).
+      // 3. Blocker mirror ("Busy" on Google mirrors real event on ICS feed).
       ExternalCalendarEvent(
         id = "e2e_g_busy",
         accountId = googleAccountId,
@@ -183,8 +183,8 @@ class CalendarAndAiInstrumentedTest {
         updatedAtMillis = now
       ),
       ExternalCalendarEvent(
-        id = "e2e_o_arch",
-        accountId = outlookAccountId,
+        id = "e2e_ics_arch",
+        accountId = icsAccountId,
         externalEventId = "o-arch-1",
         title = "Architecture Deep Dive",
         description = "Sync protocol scaling review",
@@ -212,8 +212,8 @@ class CalendarAndAiInstrumentedTest {
 
       // 5. Declined event (should be hidden by default).
       ExternalCalendarEvent(
-        id = "e2e_o_declined",
-        accountId = outlookAccountId,
+        id = "e2e_ics_declined",
+        accountId = icsAccountId,
         externalEventId = "o-dec-1",
         title = "Optional Town Hall",
         startMillis = atHour(16, 0),
@@ -299,20 +299,20 @@ class CalendarAndAiInstrumentedTest {
       composeRule.onAllNodesWithTag("calendar_dedup_sheet").fetchSemanticsNodes().isNotEmpty()
     }
     captureScreenshot("02_calendar_dedup_sheet")
-    composeRule.onNodeWithTag("keep_separate_e2e_o_weekly").performClick()
+    composeRule.onNodeWithTag("keep_separate_e2e_ics_weekly").performClick()
     composeRule.waitUntil(timeoutMillis = 5_000) {
       composeRule.onAllNodesWithText("2 merged", substring = true).fetchSemanticsNodes().isNotEmpty()
     }
     // Dismiss sheet properly via focused Dialog back event.
     dismissSheet("calendar_dedup_sheet")
 
-    // 3. Open Calendar Sources sheet and verify Google + Outlook accounts show up.
+    // 3. Open Calendar Sources sheet and verify Google + ICS accounts show up.
     composeRule.onNodeWithTag("calendar_sources_button").performClick()
     composeRule.waitUntil(timeoutMillis = 5_000) {
       composeRule.onAllNodesWithTag("calendar_sources_sheet").fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onNodeWithText("Personal Google", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Work Outlook", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Work ICS Feed", substring = true).assertIsDisplayed()
     captureScreenshot("03_calendar_sources_sheet")
     dismissSheet("calendar_sources_sheet")
 
@@ -393,7 +393,7 @@ class CalendarAndAiInstrumentedTest {
       composeRule.waitForIdle()
     }
 
-    // /calendar -> unified deduplicated Google + Outlook schedule
+    // /calendar -> unified deduplicated Google Calendar + ICS schedule
     send("/calendar")
     composeRule.waitUntil(timeoutMillis = 10_000) {
       composeRule.onAllNodesWithText("Weekly Sync", substring = true).fetchSemanticsNodes().isNotEmpty()

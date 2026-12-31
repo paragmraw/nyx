@@ -120,13 +120,25 @@ class DeviceCalendarSyncService internal constructor(
     val warning: String? = null
   )
 
+  private data class RawGoogleCalendarCandidate(
+    val calendarId: Long,
+    val accountName: String,
+    val ownerAccount: String?,
+    val displayName: String,
+    val colorInt: Int?,
+    val visible: Boolean,
+    val hasIsPrimaryColumn: Boolean,
+    val isPrimary: Boolean,
+    val hasOwnerAccountColumn: Boolean,
+    val accessLevel: Int?
+  )
+
   private data class CalendarDiscoveryResult(
     val accounts: List<ExternalCalendarAccount>,
     val cursorWasNull: Boolean,
     val rawRowCount: Int,
     val deletedRowCount: Int,
-    val checkedEnterprise: Boolean = false,
-    val enterpriseCount: Int = 0
+    val filteredOutRowCount: Int = 0
   )
 
   private val syncLock = Mutex()
@@ -190,17 +202,30 @@ class DeviceCalendarSyncService internal constructor(
       val existingAccountsById = calendarRepository.getExternalAccountsSnapshot()
         .associateBy { it.id }
 
+      // Always purge legacy/non-Google device accounts (including pre-upgrade Outlook rows
+      // deserialized as LOCAL_ANDROID_PROVIDER) and enterprise Work Profile entries.
+      val prunedAccountIds = linkedSetOf<String>()
+      existingAccountsById.values
+        .filter { existing -> isLegacyOrNonGoogleDeviceAccount(existing) }
+        .forEach { stale ->
+          runCatching { calendarRepository.deleteAccount(stale.id) }
+          prunedAccountIds += stale.id
+        }
+
       val hasPermission = ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.READ_CALENDAR
       ) == PackageManager.PERMISSION_GRANTED
 
-      val hadExistingDeviceAccounts = existingAccountsById.values.any { existing ->
-        isManagedDeviceAccount(existing.id) && existing.isEnabled
+      val remainingGoogleDeviceAccounts = existingAccountsById.values.filter { existing ->
+        existing.id !in prunedAccountIds &&
+          existing.id.startsWith(DEVICE_ACCOUNT_PREFIX) &&
+          existing.providerType == CalendarProviderType.GOOGLE_CALENDAR
       }
+      val hadExistingDeviceAccounts = remainingGoogleDeviceAccounts.any { it.isEnabled }
 
       if (!hasPermission) {
-        val msg = "Calendar permission (READ_CALENDAR) not granted; skipped device calendar import."
+        val msg = "Calendar permission (READ_CALENDAR) not granted; skipped Google Calendar import."
         errors += msg
         emitter.noteError(errorMessage = msg)
       } else if (isReadCalendarAppOpBlocked()) {
@@ -217,9 +242,27 @@ class DeviceCalendarSyncService internal constructor(
             nowMillis = nowMillis,
             hadExistingDeviceAccounts = hadExistingDeviceAccounts
           )
-          val discoveredAccounts = discovery.accounts
+          val rawDiscoveredAccounts = discovery.accounts
+          val discoveredIds = rawDiscoveredAccounts.mapTo(mutableSetOf()) { it.id }
+
+          // Preserve disabled state across Google Calendar re-IDs before importing.
+          val migratedEnabledByNewId = mutableMapOf<String, Boolean>()
+          if (rawDiscoveredAccounts.isNotEmpty()) {
+            val missingBeforeImport = remainingGoogleDeviceAccounts.filter { it.id !in discoveredIds }
+            for (missing in missingBeforeImport) {
+              val replacement = findReIdReplacement(missing, rawDiscoveredAccounts)
+              if (replacement != null && replacement.id !in existingAccountsById) {
+                migratedEnabledByNewId[replacement.id] = missing.isEnabled
+                Log.i(TAG, "Migrating stale Google Calendar ${missing.id} -> ${replacement.id} (${missing.displayName})")
+              }
+            }
+          }
+          val discoveredAccounts = rawDiscoveredAccounts.map { account ->
+            migratedEnabledByNewId[account.id]?.let { inheritedEnabled ->
+              account.copy(isEnabled = inheritedEnabled)
+            } ?: account
+          }
           accountsDiscovered = discoveredAccounts.size
-          val discoveredIds = discoveredAccounts.mapTo(mutableSetOf()) { it.id }
 
           emitter.enterStage(
             CalendarSyncStage.IMPORTING_DEVICE_CALENDARS,
@@ -237,8 +280,7 @@ class DeviceCalendarSyncService internal constructor(
                 account = account,
                 windowStartMillis = windowStartMillis,
                 windowEndMillis = windowEndMillis,
-                nowMillis = nowMillis,
-                isEnterprise = account.id.startsWith(ENTERPRISE_ACCOUNT_PREFIX)
+                nowMillis = nowMillis
               )
               val reconciled = reconcileLinkedEventsAndTasks(
                 calendarRepository = calendarRepository,
@@ -269,7 +311,7 @@ class DeviceCalendarSyncService internal constructor(
               calendarRepository.upsertAccount(account.copy(syncStatusMessage = msg))
               emitter.itemFinished(failed = true, errorMessage = msg, timedOut = true)
             } catch (_: SecurityException) {
-              val msg = "Access restricted for ${account.displayName} (check organization / Intune calendar policy)"
+              val msg = "Access restricted for ${account.displayName} (check Google Calendar permission)"
               errors += msg
               calendarRepository.upsertAccount(account.copy(syncStatusMessage = msg))
               emitter.itemFinished(failed = true, errorMessage = msg)
@@ -288,25 +330,22 @@ class DeviceCalendarSyncService internal constructor(
             }
           }
 
-          val missingAccounts = existingAccountsById.values.filter { existing ->
-            isManagedDeviceAccount(existing.id) &&
-              existing.isEnabled &&
-              existing.id !in discoveredIds
+          val missingAccounts = remainingGoogleDeviceAccounts.filter { existing ->
+            existing.id !in discoveredIds
           }
 
           if (discoveredAccounts.isEmpty() && missingAccounts.isNotEmpty()) {
-            // Avoid spamming 10+ identical per-account errors when CalendarProvider2 returned nothing.
-            val missingCount = missingAccounts.size
+            val missingCount = missingAccounts.count { it.isEnabled }.takeIf { it > 0 } ?: missingAccounts.size
             val diagnostic = when {
               discovery.cursorWasNull ->
-                "Android Calendar storage did not respond (returned null cursor; kept $missingCount cached calendar(s)). Try restarting the device or reopening Google/Outlook Calendar."
+                "Android Calendar storage did not respond (returned null cursor; kept $missingCount cached Google Calendar(s)). Try restarting the device or reopening Google Calendar."
               discovery.rawRowCount > 0 && discovery.deletedRowCount >= discovery.rawRowCount ->
-                "All ${discovery.deletedRowCount} device calendar(s) are marked deleted in Android Calendar storage (kept $missingCount cached calendar(s))."
+                "All ${discovery.deletedRowCount} device calendar(s) are marked deleted in Android Calendar storage (kept $missingCount cached Google Calendar(s))."
               else ->
-                "Android Calendar storage returned 0 calendars (kept $missingCount cached calendar(s)). Check Calendar permission, Work Profile, or Google/Outlook 'Sync calendars' in device Settings."
+                "Android Calendar storage returned 0 default Google Calendars (kept $missingCount cached calendar(s)). Check Calendar permission or Google Calendar 'Sync calendars' in device Settings."
             }
             Log.w(TAG, diagnostic)
-            missingAccounts.forEach { missing ->
+            missingAccounts.filter { it.isEnabled }.forEach { missing ->
               calendarRepository.upsertAccount(
                 missing.copy(syncStatusMessage = "Not currently reported by Android Calendar storage")
               )
@@ -314,67 +353,29 @@ class DeviceCalendarSyncService internal constructor(
             errors += diagnostic
             emitter.noteError(errorMessage = diagnostic)
           } else if (missingAccounts.isNotEmpty()) {
-            val remainingMissing = mutableListOf<ExternalCalendarAccount>()
-            for (missing in missingAccounts) {
-              val replacement = findReIdReplacement(missing, discoveredAccounts)
-              if (replacement != null) {
-                Log.i(TAG, "Migrating stale calendar account ${missing.id} -> ${replacement.id} (${missing.displayName})")
-                if (replacement.id !in existingAccountsById) {
-                  calendarRepository.upsertAccount(replacement.copy(isEnabled = missing.isEnabled))
-                }
-                runCatching { calendarRepository.deleteAccount(missing.id) }
-              } else {
-                remainingMissing += missing
-              }
-            }
-
-            remainingMissing.forEach { missing ->
-              calendarRepository.upsertAccount(
-                missing.copy(
-                  syncStatusMessage = "Temporarily unavailable on device — check Outlook/Google account sync"
-                )
-              )
-            }
-
-            if (remainingMissing.size <= 2) {
-              remainingMissing.forEach { missing ->
-                val detail =
-                  "${missing.displayName}: Temporarily unavailable on device — check Outlook/Google account sync"
-                errors += detail
-                emitter.noteError(errorMessage = detail)
-              }
-            } else {
-              val preview = remainingMissing.take(3).joinToString(", ") { it.displayName }
-              val extra = if (remainingMissing.size > 3) ", +${remainingMissing.size - 3} more" else ""
-              val grouped =
-                "${remainingMissing.size} calendars unavailable on device ($preview$extra) — check Outlook/Google sync or remove stale sources"
-              errors += grouped
-              emitter.noteError(errorMessage = grouped)
+            // Discovery returned at least one default Google Calendar: cleanly prune stale,
+            // secondary (Birthdays/Holidays/shared), or re-IDed device accounts.
+            missingAccounts.forEach { missing ->
+              runCatching { calendarRepository.deleteAccount(missing.id) }
+              prunedAccountIds += missing.id
             }
           }
-
-          // Retire legacy/duplicate device calendar accounts so events are not stored twice.
-          existingAccountsById.keys
-            .filter { id -> id == LEGACY_ANDROID_ACCOUNT_ID || id.startsWith(LEGACY_ANDROID_CAL_PREFIX) }
-            .forEach { legacyId ->
-              runCatching { calendarRepository.deleteAccount(legacyId) }
-            }
         } catch (_: TimeoutCancellationException) {
-          val msg = "Timed out discovering device calendars (calendar provider busy/unresponsive)"
+          val msg = "Timed out discovering Google Calendar (calendar provider busy/unresponsive)"
           errors += msg
           emitter.noteError(errorMessage = msg)
         } catch (_: SecurityException) {
-          val msg = "Access restricted while discovering device calendars (check organization / Intune calendar policy)"
+          val msg = "Access restricted while discovering Google Calendar (check Calendar permission)"
           errors += msg
           emitter.noteError(errorMessage = msg)
         } catch (_: OperationCanceledException) {
-          val msg = "Cancelled while discovering device calendars"
+          val msg = "Cancelled while discovering Google Calendar"
           errors += msg
           emitter.noteError(errorMessage = msg)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (error: Throwable) {
-          val msg = "Device calendar discovery failed: ${error.message ?: error::class.simpleName}"
+          val msg = "Google Calendar discovery failed: ${error.message ?: error::class.simpleName}"
           errors += msg
           emitter.noteError(errorMessage = msg)
         }
@@ -491,6 +492,7 @@ class DeviceCalendarSyncService internal constructor(
             accounts = snapshotAccounts,
             events = eventsForCloud,
             nowMillis = nowMillis,
+            removeAccountIds = prunedAccountIds.toList(),
             errors = errors,
             emitter = emitter
           )
@@ -523,10 +525,16 @@ class DeviceCalendarSyncService internal constructor(
     accounts: List<ExternalCalendarAccount>,
     events: List<ExternalCalendarEvent>,
     nowMillis: Long,
+    removeAccountIds: List<String>,
     errors: MutableList<String>,
     emitter: CalendarSyncProgressEmitter
   ) {
-    val batches = buildCloudPushBatches(accounts = accounts, events = events, nowMillis = nowMillis)
+    val batches = buildCloudPushBatches(
+      accounts = accounts,
+      events = events,
+      nowMillis = nowMillis,
+      removeAccountIds = removeAccountIds
+    )
     if (batches.isEmpty()) return
     try {
       withTimeout(cloudPushTimeoutMillis) {
@@ -609,8 +617,18 @@ class DeviceCalendarSyncService internal constructor(
     mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED
   }.getOrDefault(false)
 
-  private fun isManagedDeviceAccount(accountId: String): Boolean =
-    accountId.startsWith(DEVICE_ACCOUNT_PREFIX) || accountId.startsWith(ENTERPRISE_ACCOUNT_PREFIX)
+  private fun isLegacyOrNonGoogleDeviceAccount(account: ExternalCalendarAccount): Boolean {
+    val id = account.id
+    if (
+      id == LEGACY_ANDROID_ACCOUNT_ID ||
+      id.startsWith(LEGACY_ANDROID_CAL_PREFIX) ||
+      id.startsWith(LEGACY_ENTERPRISE_ACCOUNT_PREFIX)
+    ) {
+      return true
+    }
+    return id.startsWith(DEVICE_ACCOUNT_PREFIX) &&
+      account.providerType != CalendarProviderType.GOOGLE_CALENDAR
+  }
 
   private fun findReIdReplacement(
     missing: ExternalCalendarAccount,
@@ -671,13 +689,10 @@ class DeviceCalendarSyncService internal constructor(
     fun attempt(projection: Array<String>?, useSignal: Boolean): CalendarDiscoveryResult? {
       return try {
         val result = executeCalendarsQuery(
-          uri = CalendarContract.Calendars.CONTENT_URI,
           projection = projection,
           existingAccountsById = existingAccountsById,
           nowMillis = nowMillis,
-          signal = if (useSignal) signal else null,
-          idPrefix = DEVICE_ACCOUNT_PREFIX,
-          forceReadOnly = false
+          signal = if (useSignal) signal else null
         )
         if (best == null || result.accounts.isNotEmpty() || (best!!.cursorWasNull && !result.cursorWasNull)) {
           best = result
@@ -713,78 +728,35 @@ class DeviceCalendarSyncService internal constructor(
       }
     }
 
-    val personalResult = best ?: run {
+    val summary = best ?: run {
       throw lastRecoverableError ?: IllegalStateException("Calendar discovery returned no result")
     }
-
-    var checkedEnterprise = false
-    var enterpriseAccounts: List<ExternalCalendarAccount> = emptyList()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      checkedEnterprise = true
-      val enterpriseProjection = arrayOf(
-        CalendarContract.Calendars._ID,
-        CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
-        CalendarContract.Calendars.CALENDAR_COLOR,
-        CalendarContract.Calendars.VISIBLE,
-        CalendarContract.Calendars.IS_PRIMARY,
-        CalendarContract.Calendars.CALENDAR_TIME_ZONE
-      )
-      enterpriseAccounts = try {
-        executeCalendarsQuery(
-          uri = CalendarContract.Calendars.ENTERPRISE_CONTENT_URI,
-          projection = enterpriseProjection,
-          existingAccountsById = existingAccountsById,
-          nowMillis = nowMillis,
-          signal = null,
-          idPrefix = ENTERPRISE_ACCOUNT_PREFIX,
-          forceReadOnly = true
-        ).accounts
-      } catch (cancelled: OperationCanceledException) {
-        throw cancelled
-      } catch (_: UnsupportedOperationException) {
-        emptyList()
-      } catch (_: SecurityException) {
-        emptyList()
-      } catch (_: IllegalArgumentException) {
-        emptyList()
-      } catch (_: SQLiteException) {
-        emptyList()
-      }
-    }
-
-    val merged = (personalResult.accounts + enterpriseAccounts).distinctBy { it.id }
-    val summary = personalResult.copy(
-      accounts = merged,
-      checkedEnterprise = checkedEnterprise,
-      enterpriseCount = enterpriseAccounts.size
-    )
     if (summary.accounts.isEmpty()) {
       Log.w(
         TAG,
-        "Calendar discovery returned 0 accounts (cursorNull=${summary.cursorWasNull}, rawRows=${summary.rawRowCount}, deletedRows=${summary.deletedRowCount}, enterprise=${summary.enterpriseCount})"
+        "Google Calendar discovery returned 0 default accounts (cursorNull=${summary.cursorWasNull}, rawRows=${summary.rawRowCount}, deletedRows=${summary.deletedRowCount}, filteredOut=${summary.filteredOutRowCount})"
       )
     } else {
       Log.i(
         TAG,
-        "Discovered ${summary.accounts.size} calendar(s) (rawRows=${summary.rawRowCount}, deletedRows=${summary.deletedRowCount}, enterprise=${summary.enterpriseCount})"
+        "Discovered ${summary.accounts.size} default Google Calendar(s) (rawRows=${summary.rawRowCount}, deletedRows=${summary.deletedRowCount}, filteredOut=${summary.filteredOutRowCount})"
       )
     }
     summary
   }
 
   private fun executeCalendarsQuery(
-    uri: Uri,
     projection: Array<String>?,
     existingAccountsById: Map<String, ExternalCalendarAccount>,
     nowMillis: Long,
-    signal: CancellationSignal?,
-    idPrefix: String,
-    forceReadOnly: Boolean
+    signal: CancellationSignal?
   ): CalendarDiscoveryResult {
-    val discovered = mutableListOf<ExternalCalendarAccount>()
+    val candidates = mutableListOf<RawGoogleCalendarCandidate>()
     var rawRowCount = 0
     var deletedRowCount = 0
+    var filteredOutRowCount = 0
 
+    val uri = CalendarContract.Calendars.CONTENT_URI
     val cursor = if (signal != null) {
       context.contentResolver.query(uri, projection, null, null, null, signal)
     } else {
@@ -800,6 +772,9 @@ class DeviceCalendarSyncService internal constructor(
     }
 
     cursor.use { c ->
+      val hasIsPrimaryCol = c.getColumnIndex(CalendarContract.Calendars.IS_PRIMARY) >= 0
+      val hasOwnerAccountCol = c.getColumnIndex(CalendarContract.Calendars.OWNER_ACCOUNT) >= 0
+
       while (c.moveToNext()) {
         if (signal?.isCanceled == true) throw OperationCanceledException()
         rawRowCount++
@@ -812,60 +787,126 @@ class DeviceCalendarSyncService internal constructor(
         val calendarId = c.getLongOrNull(CalendarContract.Calendars._ID) ?: continue
         val accountName = c.getStringOrNull(CalendarContract.Calendars.ACCOUNT_NAME).orEmpty()
         val accountType = c.getStringOrNull(CalendarContract.Calendars.ACCOUNT_TYPE)
+        if (!isGoogleCalendarAccount(accountType, accountName)) {
+          filteredOutRowCount++
+          continue
+        }
+
         val ownerAccount = c.getStringOrNull(CalendarContract.Calendars.OWNER_ACCOUNT)
         val displayName = c.getStringOrNull(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
           ?.takeIf { it.isNotBlank() }
-          ?: accountName.ifBlank { if (forceReadOnly) "Work Calendar $calendarId" else "Calendar $calendarId" }
+          ?: accountName.ifBlank { "Google Calendar $calendarId" }
         val colorInt = c.getIntOrNull(CalendarContract.Calendars.CALENDAR_COLOR)
         val visible = (c.getIntOrNull(CalendarContract.Calendars.VISIBLE) ?: 1) == 1
         val isPrimary = (c.getIntOrNull(CalendarContract.Calendars.IS_PRIMARY) ?: 0) == 1
         val accessLevel = c.getIntOrNull(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
-        val defaultTwoWay = !forceReadOnly &&
-          (accessLevel == null || accessLevel >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR)
 
-        val id = "$idPrefix$calendarId"
-        val existing = existingAccountsById[id]
-          ?: existingAccountsById["$LEGACY_ANDROID_CAL_PREFIX$calendarId"]
-        val classified = classifyProvider(accountType, accountName)
-        val provider = if (forceReadOnly && classified == CalendarProviderType.LOCAL_ANDROID_PROVIDER) {
-          val lowerName = displayName.lowercase(Locale.US)
-          when {
-            lowerName.contains("outlook") || lowerName.contains("exchange") || lowerName.contains("office") ->
-              CalendarProviderType.OUTLOOK
-            lowerName.contains("google") || lowerName.contains("gmail") ->
-              CalendarProviderType.GOOGLE_CALENDAR
-            else -> CalendarProviderType.LOCAL_ANDROID_PROVIDER
-          }
-        } else {
-          classified
-        }
-        val colorHex = colorInt?.let(::toHexColor) ?: existing?.colorHex ?: DEFAULT_COLOR_HEX
-        val accountEmail = accountName.trim().takeIf { it.contains('@') }
-          ?: ownerAccount?.trim()?.takeIf { it.contains('@') }
-
-        discovered += ExternalCalendarAccount(
-          id = id,
-          providerType = provider,
+        candidates += RawGoogleCalendarCandidate(
+          calendarId = calendarId,
+          accountName = accountName,
+          ownerAccount = ownerAccount,
           displayName = displayName,
-          accountIdentifier = accountName.ifBlank { if (forceReadOnly) "Work profile ($calendarId)" else calendarId.toString() },
-          subscriptionUrl = existing?.subscriptionUrl,
-          colorHex = colorHex,
-          isTwoWaySync = if (forceReadOnly) false else (existing?.isTwoWaySync ?: defaultTwoWay),
-          isEnabled = existing?.isEnabled ?: visible,
-          lastSyncedMillis = existing?.lastSyncedMillis ?: nowMillis,
-          externalCalendarId = calendarId.toString(),
-          accountEmail = accountEmail,
+          colorInt = colorInt,
+          visible = visible,
+          hasIsPrimaryColumn = hasIsPrimaryCol,
           isPrimary = isPrimary,
-          syncStatusMessage = existing?.syncStatusMessage
+          hasOwnerAccountColumn = hasOwnerAccountCol,
+          accessLevel = accessLevel
         )
       }
     }
+
+    val selected = selectDefaultGoogleCalendars(candidates)
+    val selectedIds = selected.mapTo(mutableSetOf()) { it.calendarId }
+    filteredOutRowCount += candidates.count { it.calendarId !in selectedIds }
+
+    val discovered = selected.map { candidate ->
+      val id = "$DEVICE_ACCOUNT_PREFIX${candidate.calendarId}"
+      val existing = existingAccountsById[id]
+        ?: existingAccountsById["$LEGACY_ANDROID_CAL_PREFIX${candidate.calendarId}"]
+      val defaultTwoWay = candidate.accessLevel == null ||
+        candidate.accessLevel >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR
+      val colorHex = candidate.colorInt?.let(::toHexColor) ?: existing?.colorHex ?: DEFAULT_COLOR_HEX
+      val accountEmail = candidate.accountName.trim().takeIf { it.contains('@') }
+        ?: candidate.ownerAccount?.trim()?.takeIf { it.contains('@') }
+
+      ExternalCalendarAccount(
+        id = id,
+        providerType = CalendarProviderType.GOOGLE_CALENDAR,
+        displayName = candidate.displayName,
+        accountIdentifier = candidate.accountName.ifBlank { candidate.calendarId.toString() },
+        subscriptionUrl = existing?.subscriptionUrl,
+        colorHex = colorHex,
+        isTwoWaySync = existing?.isTwoWaySync ?: defaultTwoWay,
+        isEnabled = existing?.isEnabled ?: candidate.visible,
+        lastSyncedMillis = existing?.lastSyncedMillis ?: nowMillis,
+        externalCalendarId = candidate.calendarId.toString(),
+        accountEmail = accountEmail,
+        isPrimary = true,
+        syncStatusMessage = existing?.syncStatusMessage
+      )
+    }
+
     return CalendarDiscoveryResult(
       accounts = discovered,
       cursorWasNull = false,
       rawRowCount = rawRowCount,
-      deletedRowCount = deletedRowCount
+      deletedRowCount = deletedRowCount,
+      filteredOutRowCount = filteredOutRowCount
     )
+  }
+
+  private fun selectDefaultGoogleCalendars(
+    candidates: List<RawGoogleCalendarCandidate>
+  ): List<RawGoogleCalendarCandidate> {
+    if (candidates.isEmpty()) return emptyList()
+    val grouped = candidates.groupBy { candidate ->
+      candidate.accountName.trim().lowercase(Locale.US)
+        .ifEmpty { "cal_${candidate.calendarId}" }
+    }
+    return grouped.values.mapNotNull { accountCandidates ->
+      val eligible = accountCandidates.filterNot {
+        isAuxiliaryGoogleCalendar(it.ownerAccount, it.displayName)
+      }
+      if (eligible.isEmpty()) return@mapNotNull null
+
+      val primaryRows = eligible.filter { it.isPrimary }
+      if (primaryRows.isNotEmpty()) {
+        return@mapNotNull primaryRows.minWithOrNull(
+          compareByDescending<RawGoogleCalendarCandidate> {
+            it.ownerAccount != null && it.ownerAccount.equals(it.accountName, ignoreCase = true)
+          }
+            .thenByDescending { it.visible }
+            .thenBy { it.calendarId }
+        )
+      }
+
+      val ownerMatches = eligible.filter {
+        it.accountName.isNotBlank() &&
+          it.ownerAccount != null &&
+          it.ownerAccount.trim().equals(it.accountName.trim(), ignoreCase = true)
+      }
+      if (ownerMatches.isNotEmpty()) {
+        return@mapNotNull ownerMatches.minWithOrNull(
+          compareByDescending<RawGoogleCalendarCandidate> { it.visible }
+            .thenBy { it.calendarId }
+        )
+      }
+
+      val lacksPrimaryAndOwnerMetadata = eligible.all { !it.hasIsPrimaryColumn && !it.hasOwnerAccountColumn }
+      if (lacksPrimaryAndOwnerMetadata) {
+        return@mapNotNull eligible.minWithOrNull(
+          compareByDescending<RawGoogleCalendarCandidate> {
+            it.accountName.isNotBlank() &&
+              it.displayName.trim().equals(it.accountName.trim(), ignoreCase = true)
+          }
+            .thenByDescending { it.visible }
+            .thenBy { it.calendarId }
+        )
+      }
+
+      null
+    }
   }
 
   private suspend fun queryInstancesForCalendar(
@@ -873,33 +914,12 @@ class DeviceCalendarSyncService internal constructor(
     account: ExternalCalendarAccount,
     windowStartMillis: Long,
     windowEndMillis: Long,
-    nowMillis: Long,
-    isEnterprise: Boolean = false
+    nowMillis: Long
   ): CalendarQueryResult = runCancellableQuery(calendarQueryTimeoutMillis) { signal ->
-    val baseUri = if (isEnterprise && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      CalendarContract.Instances.ENTERPRISE_CONTENT_URI
-    } else {
-      CalendarContract.Instances.CONTENT_URI
-    }
-    val uriBuilder = baseUri.buildUpon()
+    val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
     ContentUris.appendId(uriBuilder, windowStartMillis)
     ContentUris.appendId(uriBuilder, windowEndMillis)
     val uri = uriBuilder.build()
-
-    if (isEnterprise) {
-      val enterpriseProjection = arrayOf(
-        CalendarContract.Instances.BEGIN,
-        CalendarContract.Instances.END,
-        CalendarContract.Instances.EVENT_ID,
-        CalendarContract.Instances.CALENDAR_ID,
-        CalendarContract.Instances.TITLE,
-        CalendarContract.Instances.EVENT_LOCATION,
-        CalendarContract.Instances.ALL_DAY,
-        CalendarContract.Instances.AVAILABILITY,
-        CalendarContract.Instances.DISPLAY_COLOR
-      )
-      return@runCancellableQuery executeInstancesQuery(uri, enterpriseProjection, calendarId, account, nowMillis, signal)
-    }
 
     val fullProjection = arrayOf(
       CalendarContract.Instances.BEGIN,
@@ -1160,7 +1180,7 @@ class DeviceCalendarSyncService internal constructor(
     private const val DEFAULT_EVENT_DURATION_MS = 60L * 60_000L
     private const val DEFAULT_COLOR_HEX = "#6366F1"
     private const val DEVICE_ACCOUNT_PREFIX = "device_"
-    private const val ENTERPRISE_ACCOUNT_PREFIX = "enterprise_"
+    private const val LEGACY_ENTERPRISE_ACCOUNT_PREFIX = "enterprise_"
     private const val LEGACY_ANDROID_ACCOUNT_ID = "android_local_calendar"
     private const val LEGACY_ANDROID_CAL_PREFIX = "android_cal_"
 
@@ -1190,9 +1210,24 @@ class DeviceCalendarSyncService internal constructor(
     internal fun buildCloudPushBatches(
       accounts: List<ExternalCalendarAccount>,
       events: List<ExternalCalendarEvent>,
-      nowMillis: Long
+      nowMillis: Long,
+      removeAccountIds: List<String> = emptyList()
     ): List<CalendarSyncPushRequestDto> {
-      if (accounts.isEmpty()) return emptyList()
+      val cleanRemovals = removeAccountIds.map { boundedId(it) }.distinct()
+      if (accounts.isEmpty()) {
+        return if (cleanRemovals.isEmpty()) {
+          emptyList()
+        } else {
+          listOf(
+            CalendarSyncPushRequestDto(
+              accounts = emptyList(),
+              events = emptyList(),
+              removeAccountIds = cleanRemovals,
+              syncedAtMillis = nowMillis
+            )
+          )
+        }
+      }
       val eventsByAccountId = events.groupBy { it.accountId }
       val batches = mutableListOf<CalendarSyncPushRequestDto>()
       val batchAccounts = mutableListOf<CalendarAccountSyncDto>()
@@ -1203,6 +1238,7 @@ class DeviceCalendarSyncService internal constructor(
         batches += CalendarSyncPushRequestDto(
           accounts = batchAccounts.toList(),
           events = batchEvents.toList(),
+          removeAccountIds = if (batches.isEmpty()) cleanRemovals else emptyList(),
           syncedAtMillis = nowMillis
         )
         batchAccounts.clear()
@@ -1322,7 +1358,7 @@ class DeviceCalendarSyncService internal constructor(
     /**
      * Preserves `linkedTaskId` across full account event replacements (matching by `externalEventId`
      * or normalized `iCalUid`) and propagates external schedule/title changes into active linked
-     * Nyx tasks so reschedules made in Google/Outlook Calendar reflect inside Nyx.
+     * Nyx tasks so reschedules made in Google Calendar reflect inside Nyx.
      */
     suspend fun reconcileLinkedEventsAndTasks(
       calendarRepository: CalendarRepository,
@@ -1381,46 +1417,48 @@ class DeviceCalendarSyncService internal constructor(
       }
     }
 
-    fun classifyProvider(accountType: String?, accountName: String?): CalendarProviderType {
+    internal fun isGoogleCalendarAccount(accountType: String?, accountName: String?): Boolean {
       val type = accountType?.trim()?.lowercase(Locale.US).orEmpty()
       val name = accountName?.trim()?.lowercase(Locale.US).orEmpty()
-
       if (
-        type == "com.microsoft" ||
-        type.startsWith("com.microsoft.") ||
-        type == "com.outlook" ||
-        type.startsWith("com.outlook.") ||
-        type == "com.samsung.android.exchange" ||
-        type == "com.android.exchange" ||
+        type.contains("exchange") ||
+        type.contains("outlook") ||
+        type.contains("microsoft") ||
+        type.contains("intune") ||
+        type.contains("activesync") ||
+        type.contains("office365") ||
+        type.contains("workaccount") ||
         type == "eas" ||
         type.startsWith("eas.") ||
         type.endsWith(".eas") ||
         type.contains(".eas.") ||
-        type.contains("_eas") ||
-        type.contains("intune") ||
-        type.contains("workaccount") ||
-        type.contains("exchange") ||
-        type.contains("activesync") ||
-        type.contains("office365") ||
-        name.endsWith("@outlook.com") ||
-        name.endsWith("@hotmail.com") ||
-        name.endsWith("@live.com") ||
-        name.endsWith("@onmicrosoft.com") ||
-        name.contains(".onmicrosoft.com")
+        type.contains("_eas")
       ) {
-        return CalendarProviderType.OUTLOOK
+        return false
       }
-
-      if (
-        type == "com.google" ||
-        type.startsWith("com.google.") ||
-        name.endsWith("@gmail.com") ||
-        name.endsWith("@googlemail.com")
-      ) {
-        return CalendarProviderType.GOOGLE_CALENDAR
-      }
-
-      return CalendarProviderType.LOCAL_ANDROID_PROVIDER
+      if (type == "com.google") return true
+      return type.isEmpty() && (name.endsWith("@gmail.com") || name.endsWith("@googlemail.com"))
     }
+
+    internal fun isAuxiliaryGoogleCalendar(ownerAccount: String?, displayName: String?): Boolean {
+      val owner = ownerAccount?.trim()?.lowercase(Locale.US).orEmpty()
+      if (owner.isNotEmpty()) {
+        return owner.contains("#contacts@group") ||
+          owner.contains("#holiday@group") ||
+          owner.contains("#other@group") ||
+          owner.endsWith("@group.calendar.google.com") ||
+          owner.endsWith("@group.v.calendar.google.com") ||
+          owner.endsWith("@import.calendar.google.com")
+      }
+      val name = displayName?.trim()?.lowercase(Locale.US).orEmpty()
+      return name == "birthdays" || name == "contacts" || name.startsWith("holidays in ")
+    }
+
+    fun classifyProvider(accountType: String?, accountName: String?): CalendarProviderType =
+      if (isGoogleCalendarAccount(accountType, accountName)) {
+        CalendarProviderType.GOOGLE_CALENDAR
+      } else {
+        CalendarProviderType.LOCAL_ANDROID_PROVIDER
+      }
   }
 }

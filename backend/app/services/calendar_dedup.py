@@ -442,7 +442,7 @@ def _survivor_score(
     provider = account_info.get("providerType", "").upper()
     if preferred_provider and provider == preferred_provider.upper():
         score += 5
-    if provider in ("GOOGLE_CALENDAR", "OUTLOOK"):
+    if provider == "GOOGLE_CALENDAR":
         score += 3
     return score
 

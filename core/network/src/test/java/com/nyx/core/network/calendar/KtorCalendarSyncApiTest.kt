@@ -66,7 +66,7 @@ class KtorCalendarSyncApiTest {
                 accountCount = 2,
                 eventCount = 12,
                 lastSyncedAtMillis = 999L,
-                providerCounts = mapOf("GOOGLE_CALENDAR" to 1, "OUTLOOK" to 1)
+                providerCounts = mapOf("GOOGLE_CALENDAR" to 1, "ICAL_SUBSCRIPTION" to 1)
               )
             ),
             HttpStatusCode.OK,
@@ -100,6 +100,7 @@ class KtorCalendarSyncApiTest {
             category = "MEETING"
           )
         ),
+        removeAccountIds = listOf("device_old_1"),
         syncedAtMillis = 999L
       )
     )
@@ -109,7 +110,7 @@ class KtorCalendarSyncApiTest {
     val statusResp = calendarApi.status()
     assertEquals(2, statusResp.accountCount)
     assertEquals(12, statusResp.eventCount)
-    assertEquals(1, statusResp.providerCounts["OUTLOOK"])
+    assertEquals(1, statusResp.providerCounts["ICAL_SUBSCRIPTION"])
     assertEquals(listOf("POST /v1/calendars/sync/push", "GET /v1/calendars/status"), calls)
   }
 

@@ -564,7 +564,6 @@ class CalendarStatusResponse(ApiModel):
     connected_account_count: int
     enabled_account_count: int
     google_oauth_configured: bool = Field(alias="googleOAuthConfigured")
-    outlook_oauth_configured: bool = Field(alias="outlookOAuthConfigured")
     ics_sync_supported: bool = True
     device_sync_supported: bool = True
 
@@ -629,6 +628,7 @@ class CalendarEventPushItem(RequestModel):
 class CalendarSyncPushRequest(RequestModel):
     accounts: list[CalendarAccountUpsertRequest] = Field(default_factory=list, max_length=50)
     events: list[CalendarEventPushItem] = Field(default_factory=list, max_length=2000)
+    remove_account_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class CalendarSyncPushResponse(ApiModel):

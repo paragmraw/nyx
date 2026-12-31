@@ -105,7 +105,7 @@ class CalendarSyncNotifierTest {
         fraction = 0.5f,
         completedItems = 1,
         totalItems = 2,
-        currentItem = "Outlook Corp",
+        currentItem = "Google Work",
         isRunning = true,
         errorCount = 0
       )
@@ -119,16 +119,16 @@ class CalendarSyncNotifierTest {
         fraction = 0.5f,
         completedItems = 1,
         totalItems = 2,
-        currentItem = "Outlook Corp",
+        currentItem = "Google Work",
         isRunning = true,
         errorCount = 1,
-        errors = listOf("Access restricted for Outlook Corp")
+        errors = listOf("Access restricted for Google Work")
       )
     )
     val updated = posted()
     val updatedBigText = updated.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
     assertTrue(updatedBigText.contains("1 issue"))
-    assertTrue(updatedBigText.contains("Access restricted for Outlook Corp"))
+    assertTrue(updatedBigText.contains("Access restricted for Google Work"))
   }
 
   @Test

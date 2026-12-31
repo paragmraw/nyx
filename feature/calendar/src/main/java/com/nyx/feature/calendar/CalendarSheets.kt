@@ -766,7 +766,7 @@ internal fun CalendarSourcesSheet(
         Text("Calendar Sources", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(4.dp))
         Text(
-          text = "Connect Google Calendar, Outlook, or private ICS links. Duplicates across accounts are merged automatically.",
+          text = "Connect your default Google Calendar or private ICS links. Duplicates across accounts are merged automatically.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -788,7 +788,7 @@ internal fun CalendarSourcesSheet(
           Button(onClick = onSyncDevice, enabled = !isSyncing) {
             Icon(Icons.Outlined.Sync, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (isSyncing) "Syncing…" else "Sync Device Google & Outlook")
+            Text(if (isSyncing) "Syncing…" else "Sync Google Calendar")
           }
           OutlinedButton(onClick = onAddIcsClick) {
             Icon(Icons.Outlined.AddLink, null, Modifier.size(18.dp))
@@ -847,7 +847,7 @@ internal fun CalendarSourcesSheet(
       if (accounts.isEmpty()) {
         item {
           Text(
-            text = "No calendars connected yet. Tap Sync Device Google & Outlook or Add ICS Link above.",
+            text = "No calendars connected yet. Tap Sync Google Calendar or Add ICS Link above.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 12.dp)
@@ -1025,7 +1025,7 @@ internal fun AddIcsAccountDialog(
             errorMessage = null
           },
           label = { Text("Calendar name") },
-          placeholder = { Text("e.g. Work Outlook") },
+          placeholder = { Text("e.g. Holidays") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth()
         )
@@ -1036,7 +1036,6 @@ internal fun AddIcsAccountDialog(
         ) {
           listOf(
             CalendarProviderType.GOOGLE_CALENDAR,
-            CalendarProviderType.OUTLOOK,
             CalendarProviderType.ICAL_SUBSCRIPTION
           ).forEach { type ->
             FilterChip(

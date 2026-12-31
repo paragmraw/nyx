@@ -719,17 +719,17 @@ fun SettingsScreen(
       }
     }
 
-    // Connected Calendars (Google & Outlook)
+    // Connected Calendars (Google Calendar)
     item {
       NyxSectionHeader(
-        title = "Calendars (Google & Outlook)",
+        title = "Google Calendar",
         subtitle = "Unified sync, cross-provider deduplication and private ICS feeds"
       )
       Spacer(Modifier.height(10.dp))
       SettingsNavCard(
         icon = Icons.Outlined.CalendarMonth,
         title = "Manage Connected Calendars",
-        subtitle = "Sync Google Calendar & Outlook, inspect merged duplicates, or add .ics links",
+        subtitle = "Sync your default Google Calendar, inspect merged duplicates, or add .ics links",
         testTag = "settings_calendars_card",
         onClick = onOpenCalendar
       )

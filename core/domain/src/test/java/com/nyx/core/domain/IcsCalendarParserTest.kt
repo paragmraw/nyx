@@ -36,14 +36,14 @@ class IcsCalendarParserTest {
     assertTrue(IcsCalendarParser.isValidIcsPayload(validIcs))
     assertTrue(IcsCalendarParser.isValidIcsPayload("  \r\nbegin:vcalendar\r\nend:vcalendar"))
 
-    val outlookSsoHtml = """
+    val ssoHtml = """
       <!DOCTYPE html>
       <html lang="en">
-      <head><title>Sign in to Outlook</title></head>
+      <head><title>Sign in</title></head>
       <body><form action="/login">Sign in</form></body>
       </html>
     """.trimIndent()
-    assertFalse(IcsCalendarParser.isValidIcsPayload(outlookSsoHtml))
+    assertFalse(IcsCalendarParser.isValidIcsPayload(ssoHtml))
 
     val htmlMentioningVCalendar = """
       <html><body><div>BEGIN:VCALENDAR is not supported here</div></body></html>
@@ -94,7 +94,7 @@ class IcsCalendarParserTest {
 
     val events = IcsCalendarParser.parse(
       icsContent = ics,
-      accountId = "outlook_1",
+      accountId = "ics_feed_1",
       windowStartMillis = utcMillis(2026, 1, 1),
       windowEndMillis = utcMillis(2026, 12, 31)
     ).associateBy { it.externalEventId }
@@ -215,8 +215,8 @@ class IcsCalendarParserTest {
   }
 
   @Test
-  fun `long Outlook UIDs produce bounded deterministic event IDs`() {
-    val longAccountId = "outlook_enterprise_account_with_a_very_long_identifier_string"
+  fun `long ICS UIDs produce bounded deterministic event IDs`() {
+    val longAccountId = "long_feed_account_with_a_very_long_identifier_string"
     val longUid = "040000008200E00074C5B7101A82E00800000000" + "A1B2C3D4".repeat(25)
     val ics = """
       BEGIN:VCALENDAR

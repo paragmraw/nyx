@@ -1086,7 +1086,7 @@ private fun LazyListScope.dayAgendaFeedItems(
       NyxEmptyState(
         icon = Icons.Outlined.CalendarMonth,
         title = "Open day",
-        subtitle = "Tap Arrange to drag tasks onto hourly slots or sync your Google & Outlook calendars.",
+        subtitle = "Tap Arrange to drag tasks onto hourly slots or sync your Google Calendar.",
         modifier = rowPadding
       )
     }
@@ -1197,7 +1197,7 @@ private fun LazyListScope.agendaItems(
       NyxEmptyState(
         icon = Icons.Outlined.CalendarMonth,
         title = "No upcoming agenda items",
-        subtitle = "Schedule tasks, tap + to add an event, or connect Google & Outlook calendars.",
+        subtitle = "Schedule tasks, tap + to add an event, or connect your Google Calendar.",
         modifier = rowPadding
       )
     }

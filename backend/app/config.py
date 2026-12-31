@@ -75,8 +75,6 @@ class Settings(BaseSettings):
     # External Calendar OAuth (optional)
     google_oauth_client_id: str = ""
     google_oauth_client_secret: SecretStr | None = None
-    microsoft_oauth_client_id: str = ""
-    microsoft_oauth_client_secret: SecretStr | None = None
     calendar_oauth_redirect_base_url: str = ""
 
 
@@ -108,7 +106,6 @@ class Settings(BaseSettings):
         "ollama_base_url",
         "ollama_model",
         "google_oauth_client_id",
-        "microsoft_oauth_client_id",
         "calendar_oauth_redirect_base_url",
         mode="before",
     )
@@ -164,7 +161,6 @@ class Settings(BaseSettings):
     @field_validator(
         "ollama_api_key",
         "google_oauth_client_secret",
-        "microsoft_oauth_client_secret",
         mode="before",
     )
     @classmethod

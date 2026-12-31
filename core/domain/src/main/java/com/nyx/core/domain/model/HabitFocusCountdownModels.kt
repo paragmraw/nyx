@@ -160,7 +160,6 @@ enum class CalendarViewMode(val displayName: String) {
 enum class CalendarProviderType {
   LOCAL_ANDROID_PROVIDER,
   GOOGLE_CALENDAR,
-  OUTLOOK,
   CALDAV,
   ICAL_SUBSCRIPTION
 }
