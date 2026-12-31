@@ -564,6 +564,7 @@ fun CalendarFeatureRoute(
       onDismissSyncProgress = viewModel::dismissSyncProgress,
       onCancelSync = viewModel::cancelSync,
       onRetrySync = { requestSync(forceRestart = true) },
+      onRemoveUnavailableAccounts = viewModel::removeUnavailableDeviceAccounts,
       onDismiss = { showSourcesSheet = false }
     )
   }

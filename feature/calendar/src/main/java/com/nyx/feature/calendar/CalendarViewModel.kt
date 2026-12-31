@@ -435,6 +435,25 @@ class CalendarViewModel @Inject constructor(
     }
   }
 
+  fun removeUnavailableDeviceAccounts() {
+    viewModelScope.launch {
+      val unavailable = calendarRepository.getExternalAccountsSnapshot().filter { account ->
+        val isDevice = account.id.startsWith("device_") || account.id.startsWith("enterprise_")
+        val msg = account.syncStatusMessage.orEmpty()
+        isDevice && (
+          msg.startsWith("Temporarily unavailable", ignoreCase = true) ||
+            msg.startsWith("Not currently reported", ignoreCase = true)
+          )
+      }
+      unavailable.forEach { calendarRepository.deleteAccount(it.id) }
+      _syncBanner.value = if (unavailable.isEmpty()) {
+        "No unavailable calendar sources to remove"
+      } else {
+        "Removed ${unavailable.size} unavailable calendar source(s)"
+      }
+    }
+  }
+
   fun addIcsCalendarAccount(
     displayName: String,
     providerType: CalendarProviderType,

@@ -13,11 +13,14 @@ import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -49,8 +52,9 @@ class CalendarSyncWorker @AssistedInject constructor(
     // Every progress snapshot the service emits is pushed to the notification from here so the
     // notification stays in lockstep with the in-app card without both knowing about each other.
     val notificationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    notificationScope.launch {
+    val notificationJob = notificationScope.launch {
       progressReporter.progress.filterNotNull().collect { progress ->
+        if (!progress.isRunning) return@collect
         runCatching { notifier.update(progress) }
           .onFailure { error -> Log.w(TAG, "Could not update sync notification", error) }
       }
@@ -82,8 +86,11 @@ class CalendarSyncWorker @AssistedInject constructor(
         Result.success()
       }
     } finally {
-      notificationScope.cancel()
-      notifier.cancel()
+      withContext(NonCancellable) {
+        notificationJob.cancelAndJoin()
+        notificationScope.cancel()
+        notifier.cancel()
+      }
     }
   }
 

@@ -1,6 +1,7 @@
 package com.nyx.core.sync.calendar
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -9,6 +10,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.CancellationSignal
+import android.os.Process
 import android.provider.CalendarContract
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -960,6 +962,254 @@ class DeviceCalendarSyncServiceTest {
     assertEquals(10_000, dto.attendeeCount)
     assertEquals(DeviceCalendarSyncService.MAX_ID_LENGTH, dto.linkedTaskId?.length)
     assertEquals(0L, dto.updatedAtMillis)
+  }
+
+  @Test
+  fun `AppOps MODE_IGNORED emits single actionable error and preserves cached accounts`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    Shadows.shadowOf(appOps).setMode(
+      AppOpsManager.OPSTR_READ_CALENDAR,
+      Process.myUid(),
+      context.packageName,
+      AppOpsManager.MODE_IGNORED
+    )
+
+    withTestDb(context) { repo ->
+      repo.upsertAccount(
+        ExternalCalendarAccount(
+          id = "device_10",
+          providerType = CalendarProviderType.OUTLOOK,
+          displayName = "Work Outlook",
+          accountIdentifier = "user@corp.com",
+          externalCalendarId = "10",
+          syncStatusMessage = "Synced 5 events"
+        )
+      )
+      repo.upsertEvents(
+        listOf(
+          ExternalCalendarEvent(
+            id = "device_10_e1",
+            accountId = "device_10",
+            externalEventId = "e1",
+            title = "Cached Meeting",
+            startMillis = now + 3_600_000L,
+            endMillis = now + 7_200_000L
+          )
+        )
+      )
+
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = null,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = false)
+
+      assertEquals(1, summary.errors.size)
+      assertTrue(summary.errors.single().contains("AppOps", ignoreCase = true))
+      assertEquals(
+        "Synced 5 events",
+        repo.getExternalAccountsSnapshot().single().syncStatusMessage
+      )
+      assertEquals(
+        listOf("Cached Meeting"),
+        repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L).map { it.title }
+      )
+    }
+  }
+
+  @Test
+  fun `discovery falls back from null full projection to legacy 7-column projection`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    val provider = object : ContentProvider() {
+      override fun onCreate(): Boolean = true
+      override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+      ): Cursor? = query(uri, projection, selection, selectionArgs, sortOrder, null)
+
+      override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
+        cancellationSignal: CancellationSignal?
+      ): Cursor? {
+        if (uri.path.orEmpty().startsWith("/calendars")) {
+          // Simulate OEM provider returning null when DELETED / CancellationSignal is passed.
+          if (projection?.contains(CalendarContract.Calendars.DELETED) == true || cancellationSignal != null) {
+            return null
+          }
+          val cols = projection?.toList()?.toTypedArray() ?: arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.ACCOUNT_NAME,
+            CalendarContract.Calendars.ACCOUNT_TYPE,
+            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Calendars.CALENDAR_COLOR,
+            CalendarContract.Calendars.VISIBLE,
+            CalendarContract.Calendars.IS_PRIMARY
+          )
+          return MatrixCursor(cols).apply {
+            addRow(
+              cols.map { col ->
+                when (col) {
+                  CalendarContract.Calendars._ID -> 7L
+                  CalendarContract.Calendars.ACCOUNT_NAME -> "alice@gmail.com"
+                  CalendarContract.Calendars.ACCOUNT_TYPE -> "com.google"
+                  CalendarContract.Calendars.CALENDAR_DISPLAY_NAME -> "Google Legacy"
+                  CalendarContract.Calendars.CALENDAR_COLOR -> 0x4285F4
+                  CalendarContract.Calendars.VISIBLE -> 1
+                  CalendarContract.Calendars.IS_PRIMARY -> 1
+                  else -> null
+                }
+              }
+            )
+          }
+        }
+        return instancesCursor(
+          projection,
+          listOf(FakeEventRow(1, 7, "Recovered Event", now + 3_600_000L, now + 7_200_000L))
+        )
+      }
+
+      override fun getType(uri: Uri): String? = null
+      override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+      override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+      override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    }
+    ShadowContentResolver.registerProviderInternal(CalendarContract.AUTHORITY, provider)
+
+    withTestDb(context) { repo ->
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = null,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = false)
+      assertEquals(1, summary.accountsDiscovered)
+      assertEquals(1, summary.eventsImported)
+      assertTrue(summary.errors.isEmpty())
+    }
+  }
+
+  @Test
+  fun `empty discovery across all fallbacks emits one diagnostic error instead of per-account spam`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    ShadowContentResolver.registerProviderInternal(
+      CalendarContract.AUTHORITY,
+      FakeCalendarContentProvider(emptyList()) { _, proj, _ -> instancesCursor(proj, emptyList()) }
+    )
+
+    withTestDb(context) { repo ->
+      for (i in 1..5) {
+        repo.upsertAccount(
+          ExternalCalendarAccount(
+            id = "device_$i",
+            providerType = CalendarProviderType.OUTLOOK,
+            displayName = "Calendar $i",
+            accountIdentifier = "user$i@corp.com",
+            externalCalendarId = i.toString(),
+            isEnabled = true
+          )
+        )
+        repo.upsertEvents(
+          listOf(
+            ExternalCalendarEvent(
+              id = "device_${i}_e",
+              accountId = "device_$i",
+              externalEventId = "e_$i",
+              title = "Cached $i",
+              startMillis = now + i * 3_600_000L,
+              endMillis = now + (i + 1) * 3_600_000L
+            )
+          )
+        )
+      }
+
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = null,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = false)
+
+      assertEquals(0, summary.accountsDiscovered)
+      assertEquals(1, summary.errors.size)
+      assertTrue(summary.errors.single().contains("returned 0 calendars"))
+      assertTrue(summary.errors.single().contains("5 cached calendar"))
+      assertEquals(
+        5,
+        repo.getEnabledEventsInRangeSnapshot(now - 86_400_000L, now + 86_400_000L).size
+      )
+      assertTrue(
+        repo.getExternalAccountsSnapshot().all {
+          it.syncStatusMessage == "Not currently reported by Android Calendar storage"
+        }
+      )
+    }
+  }
+
+  @Test
+  fun `re-IDed Outlook calendar migrates stale device account without reporting error`() = runBlocking {
+    val context = grantCalendarPermission()
+    val now = 1_772_323_200_000L
+    ShadowContentResolver.registerProviderInternal(
+      CalendarContract.AUTHORITY,
+      FakeCalendarContentProvider(
+        calendars = listOf(
+          FakeCalendarRow(
+            id = 9,
+            accountName = "alice@contoso.com",
+            accountType = "com.microsoft.office.outlook.USER_ACCOUNT",
+            displayName = "Calendar"
+          )
+        ),
+        onInstancesQuery = { _, proj, _ ->
+          instancesCursor(proj, listOf(FakeEventRow(99, 9, "Migrated Sync", now + 3_600_000L, now + 7_200_000L)))
+        }
+      )
+    )
+
+    withTestDb(context) { repo ->
+      repo.upsertAccount(
+        ExternalCalendarAccount(
+          id = "device_1",
+          providerType = CalendarProviderType.OUTLOOK,
+          displayName = "Calendar",
+          accountIdentifier = "alice@contoso.com",
+          externalCalendarId = "1",
+          isEnabled = true
+        )
+      )
+
+      val service = DeviceCalendarSyncService(
+        calendarRepository = repo,
+        calendarSyncApi = null,
+        context = context,
+        sessionStore = null,
+        clockMillis = { now }
+      )
+      val summary = service.syncAll(pushToCloud = false)
+      assertEquals(1, summary.accountsDiscovered)
+      assertEquals(1, summary.eventsImported)
+      assertTrue("Expected 0 errors after zombie migration, got ${summary.errors}", summary.errors.isEmpty())
+      val ids = repo.getExternalAccountsSnapshot().map { it.id }
+      assertEquals(listOf("device_9"), ids)
+    }
   }
 
   private fun grantCalendarPermission(): Context {

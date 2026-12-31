@@ -181,13 +181,18 @@ internal fun CalendarSyncProgressCard(
         emptyList()
       }
       if (visibleErrors.isNotEmpty()) {
+        val shownErrors = visibleErrors.take(3)
+        val remainingCount = maxOf(
+          visibleErrors.size - shownErrors.size,
+          progress.errorCount - shownErrors.size
+        )
         Column(
           modifier = Modifier
             .fillMaxWidth()
             .padding(end = endGutter),
           verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-          visibleErrors.take(3).forEach { error ->
+          shownErrors.forEach { error ->
             Text(
               text = "• $error",
               style = MaterialTheme.typography.labelSmall,
@@ -196,9 +201,9 @@ internal fun CalendarSyncProgressCard(
               overflow = TextOverflow.Ellipsis
             )
           }
-          if (visibleErrors.size > 3) {
+          if (remainingCount > 0) {
             Text(
-              text = "+${visibleErrors.size - 3} more in Sources",
+              text = "+$remainingCount more in Sources",
               style = MaterialTheme.typography.labelSmall,
               color = contentColor.copy(alpha = 0.8f)
             )

@@ -740,7 +740,8 @@ internal fun CalendarSourcesSheet(
   onDismissSyncProgress: () -> Unit,
   onDismiss: () -> Unit,
   onCancelSync: (() -> Unit)? = null,
-  onRetrySync: (() -> Unit)? = null
+  onRetrySync: (() -> Unit)? = null,
+  onRemoveUnavailableAccounts: (() -> Unit)? = null
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val fallbackColor = MaterialTheme.colorScheme.secondary
@@ -772,6 +773,14 @@ internal fun CalendarSourcesSheet(
       }
 
       item {
+        val unavailableCount = accounts.count { account ->
+          val isDevice = account.id.startsWith("device_") || account.id.startsWith("enterprise_")
+          val msg = account.syncStatusMessage.orEmpty()
+          isDevice && (
+            msg.startsWith("Temporarily unavailable", ignoreCase = true) ||
+              msg.startsWith("Not currently reported", ignoreCase = true)
+            )
+        }
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -785,6 +794,13 @@ internal fun CalendarSourcesSheet(
             Icon(Icons.Outlined.AddLink, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Add ICS Link")
+          }
+          if (onRemoveUnavailableAccounts != null && unavailableCount > 0) {
+            OutlinedButton(onClick = onRemoveUnavailableAccounts) {
+              Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Remove unavailable ($unavailableCount)")
+            }
           }
         }
       }
@@ -950,6 +966,7 @@ private fun isSyncStatusIssue(message: String): Boolean {
     "Could not",
     "ICS sync",
     "Temporarily unavailable",
+    "Not currently reported",
     "Feed did not",
     "Cancelled"
   )
@@ -958,6 +975,7 @@ private fun isSyncStatusIssue(message: String): Boolean {
   return lower.contains("failed") ||
     lower.contains("timed out") ||
     lower.contains("unavailable") ||
+    lower.contains("not currently reported") ||
     lower.contains("restricted") ||
     lower.contains("denied") ||
     lower.contains("reached ") ||

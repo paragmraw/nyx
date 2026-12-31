@@ -38,6 +38,11 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
+    <!-- Android 11+ package visibility for querying the device Calendar Provider. -->
+    <queries>
+        <provider android:authorities="com.android.calendar" />
+    </queries>
+
     <application
         android:name=".NyxApplication"
         android:allowBackup="true"

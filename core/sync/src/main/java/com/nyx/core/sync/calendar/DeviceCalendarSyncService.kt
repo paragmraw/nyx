@@ -1,15 +1,20 @@
 package com.nyx.core.sync.calendar
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.sqlite.SQLiteBlobTooBigException
+import android.database.sqlite.SQLiteException
 import android.net.Uri
+import android.os.Build
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.os.Process
 import android.provider.CalendarContract
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.nyx.core.domain.engine.CalendarDeduplicationEngine
 import com.nyx.core.domain.engine.CalendarEventClassifier
@@ -115,6 +120,15 @@ class DeviceCalendarSyncService internal constructor(
     val warning: String? = null
   )
 
+  private data class CalendarDiscoveryResult(
+    val accounts: List<ExternalCalendarAccount>,
+    val cursorWasNull: Boolean,
+    val rawRowCount: Int,
+    val deletedRowCount: Int,
+    val checkedEnterprise: Boolean = false,
+    val enterpriseCount: Int = 0
+  )
+
   private val syncLock = Mutex()
   @Volatile
   private var activeSync: ActiveSync? = null
@@ -181,13 +195,29 @@ class DeviceCalendarSyncService internal constructor(
         Manifest.permission.READ_CALENDAR
       ) == PackageManager.PERMISSION_GRANTED
 
+      val hadExistingDeviceAccounts = existingAccountsById.values.any { existing ->
+        isManagedDeviceAccount(existing.id) && existing.isEnabled
+      }
+
       if (!hasPermission) {
         val msg = "Calendar permission (READ_CALENDAR) not granted; skipped device calendar import."
         errors += msg
         emitter.noteError(errorMessage = msg)
+      } else if (isReadCalendarAppOpBlocked()) {
+        val msg =
+          "Calendar access is blocked by Android AppOps / privacy settings (READ_CALENDAR ignored). " +
+            "Open App Info \u2192 Permissions \u2192 Calendar and re-allow access."
+        Log.w(TAG, msg)
+        errors += msg
+        emitter.noteError(errorMessage = msg)
       } else {
         try {
-          val discoveredAccounts = queryDeviceCalendars(existingAccountsById, nowMillis)
+          val discovery = queryDeviceCalendars(
+            existingAccountsById = existingAccountsById,
+            nowMillis = nowMillis,
+            hadExistingDeviceAccounts = hadExistingDeviceAccounts
+          )
+          val discoveredAccounts = discovery.accounts
           accountsDiscovered = discoveredAccounts.size
           val discoveredIds = discoveredAccounts.mapTo(mutableSetOf()) { it.id }
 
@@ -207,7 +237,8 @@ class DeviceCalendarSyncService internal constructor(
                 account = account,
                 windowStartMillis = windowStartMillis,
                 windowEndMillis = windowEndMillis,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                isEnterprise = account.id.startsWith(ENTERPRISE_ACCOUNT_PREFIX)
               )
               val reconciled = reconcileLinkedEventsAndTasks(
                 calendarRepository = calendarRepository,
@@ -257,20 +288,70 @@ class DeviceCalendarSyncService internal constructor(
             }
           }
 
-          // Surface previously enabled device accounts that disappeared without wiping their cached events.
-          existingAccountsById.values
-            .filter { existing ->
-              existing.id.startsWith(DEVICE_ACCOUNT_PREFIX) &&
-                existing.isEnabled &&
-                existing.id !in discoveredIds
+          val missingAccounts = existingAccountsById.values.filter { existing ->
+            isManagedDeviceAccount(existing.id) &&
+              existing.isEnabled &&
+              existing.id !in discoveredIds
+          }
+
+          if (discoveredAccounts.isEmpty() && missingAccounts.isNotEmpty()) {
+            // Avoid spamming 10+ identical per-account errors when CalendarProvider2 returned nothing.
+            val missingCount = missingAccounts.size
+            val diagnostic = when {
+              discovery.cursorWasNull ->
+                "Android Calendar storage did not respond (returned null cursor; kept $missingCount cached calendar(s)). Try restarting the device or reopening Google/Outlook Calendar."
+              discovery.rawRowCount > 0 && discovery.deletedRowCount >= discovery.rawRowCount ->
+                "All ${discovery.deletedRowCount} device calendar(s) are marked deleted in Android Calendar storage (kept $missingCount cached calendar(s))."
+              else ->
+                "Android Calendar storage returned 0 calendars (kept $missingCount cached calendar(s)). Check Calendar permission, Work Profile, or Google/Outlook 'Sync calendars' in device Settings."
             }
-            .forEach { missing ->
-              val msg = "Temporarily unavailable on device — check Outlook/Google account sync"
-              val detail = "${missing.displayName}: $msg"
-              errors += detail
-              calendarRepository.upsertAccount(missing.copy(syncStatusMessage = msg))
-              emitter.noteError(errorMessage = detail)
+            Log.w(TAG, diagnostic)
+            missingAccounts.forEach { missing ->
+              calendarRepository.upsertAccount(
+                missing.copy(syncStatusMessage = "Not currently reported by Android Calendar storage")
+              )
             }
+            errors += diagnostic
+            emitter.noteError(errorMessage = diagnostic)
+          } else if (missingAccounts.isNotEmpty()) {
+            val remainingMissing = mutableListOf<ExternalCalendarAccount>()
+            for (missing in missingAccounts) {
+              val replacement = findReIdReplacement(missing, discoveredAccounts)
+              if (replacement != null) {
+                Log.i(TAG, "Migrating stale calendar account ${missing.id} -> ${replacement.id} (${missing.displayName})")
+                if (replacement.id !in existingAccountsById) {
+                  calendarRepository.upsertAccount(replacement.copy(isEnabled = missing.isEnabled))
+                }
+                runCatching { calendarRepository.deleteAccount(missing.id) }
+              } else {
+                remainingMissing += missing
+              }
+            }
+
+            remainingMissing.forEach { missing ->
+              calendarRepository.upsertAccount(
+                missing.copy(
+                  syncStatusMessage = "Temporarily unavailable on device — check Outlook/Google account sync"
+                )
+              )
+            }
+
+            if (remainingMissing.size <= 2) {
+              remainingMissing.forEach { missing ->
+                val detail =
+                  "${missing.displayName}: Temporarily unavailable on device — check Outlook/Google account sync"
+                errors += detail
+                emitter.noteError(errorMessage = detail)
+              }
+            } else {
+              val preview = remainingMissing.take(3).joinToString(", ") { it.displayName }
+              val extra = if (remainingMissing.size > 3) ", +${remainingMissing.size - 3} more" else ""
+              val grouped =
+                "${remainingMissing.size} calendars unavailable on device ($preview$extra) — check Outlook/Google sync or remove stale sources"
+              errors += grouped
+              emitter.noteError(errorMessage = grouped)
+            }
+          }
 
           // Retire legacy/duplicate device calendar accounts so events are not stored twice.
           existingAccountsById.keys
@@ -509,10 +590,51 @@ class DeviceCalendarSyncService internal constructor(
     }
   }
 
+  @Suppress("DEPRECATION")
+  private fun isReadCalendarAppOpBlocked(): Boolean = runCatching {
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return@runCatching false
+    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      appOps.unsafeCheckOpNoThrow(
+        AppOpsManager.OPSTR_READ_CALENDAR,
+        Process.myUid(),
+        context.packageName
+      )
+    } else {
+      appOps.checkOpNoThrow(
+        AppOpsManager.OPSTR_READ_CALENDAR,
+        Process.myUid(),
+        context.packageName
+      )
+    }
+    mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED
+  }.getOrDefault(false)
+
+  private fun isManagedDeviceAccount(accountId: String): Boolean =
+    accountId.startsWith(DEVICE_ACCOUNT_PREFIX) || accountId.startsWith(ENTERPRISE_ACCOUNT_PREFIX)
+
+  private fun findReIdReplacement(
+    missing: ExternalCalendarAccount,
+    discovered: List<ExternalCalendarAccount>
+  ): ExternalCalendarAccount? {
+    val missingName = missing.displayName.trim().lowercase(Locale.US)
+    val missingIdent = missing.accountIdentifier.trim().lowercase(Locale.US)
+    val missingEmail = missing.accountEmail?.trim()?.lowercase(Locale.US).orEmpty()
+    if (missingName.isEmpty() || (missingIdent.isEmpty() && missingEmail.isEmpty())) return null
+    return discovered.firstOrNull { candidate ->
+      val candName = candidate.displayName.trim().lowercase(Locale.US)
+      if (candName != missingName) return@firstOrNull false
+      val candIdent = candidate.accountIdentifier.trim().lowercase(Locale.US)
+      val candEmail = candidate.accountEmail?.trim()?.lowercase(Locale.US).orEmpty()
+      (missingIdent.isNotEmpty() && missingIdent == candIdent) ||
+        (missingEmail.isNotEmpty() && missingEmail == candEmail)
+    }
+  }
+
   private suspend fun queryDeviceCalendars(
     existingAccountsById: Map<String, ExternalCalendarAccount>,
-    nowMillis: Long
-  ): List<ExternalCalendarAccount> = runCancellableQuery(discoveryTimeoutMillis) { signal ->
+    nowMillis: Long,
+    hadExistingDeviceAccounts: Boolean
+  ): CalendarDiscoveryResult = runCancellableQuery(discoveryTimeoutMillis) { signal ->
     val fullProjection = arrayOf(
       CalendarContract.Calendars._ID,
       CalendarContract.Calendars.ACCOUNT_NAME,
@@ -525,6 +647,15 @@ class DeviceCalendarSyncService internal constructor(
       CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
       CalendarContract.Calendars.DELETED
     )
+    val legacyProjection = arrayOf(
+      CalendarContract.Calendars._ID,
+      CalendarContract.Calendars.ACCOUNT_NAME,
+      CalendarContract.Calendars.ACCOUNT_TYPE,
+      CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+      CalendarContract.Calendars.CALENDAR_COLOR,
+      CalendarContract.Calendars.VISIBLE,
+      CalendarContract.Calendars.IS_PRIMARY
+    )
     val minimalProjection = arrayOf(
       CalendarContract.Calendars._ID,
       CalendarContract.Calendars.ACCOUNT_NAME,
@@ -534,54 +665,180 @@ class DeviceCalendarSyncService internal constructor(
       CalendarContract.Calendars.VISIBLE
     )
 
-    try {
-      executeCalendarsQuery(fullProjection, existingAccountsById, nowMillis, signal)
-    } catch (cancelled: OperationCanceledException) {
-      throw cancelled
-    } catch (security: SecurityException) {
-      throw security
-    } catch (_: IllegalArgumentException) {
-      executeCalendarsQuery(minimalProjection, existingAccountsById, nowMillis, signal)
+    var best: CalendarDiscoveryResult? = null
+    var lastRecoverableError: Throwable? = null
+
+    fun attempt(projection: Array<String>?, useSignal: Boolean): CalendarDiscoveryResult? {
+      return try {
+        val result = executeCalendarsQuery(
+          uri = CalendarContract.Calendars.CONTENT_URI,
+          projection = projection,
+          existingAccountsById = existingAccountsById,
+          nowMillis = nowMillis,
+          signal = if (useSignal) signal else null,
+          idPrefix = DEVICE_ACCOUNT_PREFIX,
+          forceReadOnly = false
+        )
+        if (best == null || result.accounts.isNotEmpty() || (best!!.cursorWasNull && !result.cursorWasNull)) {
+          best = result
+        }
+        result
+      } catch (cancelled: OperationCanceledException) {
+        throw cancelled
+      } catch (security: SecurityException) {
+        throw security
+      } catch (error: IllegalArgumentException) {
+        lastRecoverableError = error
+        null
+      } catch (error: SQLiteException) {
+        lastRecoverableError = error
+        null
+      } catch (error: UnsupportedOperationException) {
+        lastRecoverableError = error
+        null
+      }
     }
+
+    val r1 = attempt(fullProjection, useSignal = true)
+    val needFallback = r1 == null || r1.cursorWasNull || (r1.accounts.isEmpty() && hadExistingDeviceAccounts)
+    if (needFallback) {
+      val r2 = attempt(legacyProjection, useSignal = false)
+      val stillNeedFallback = r2 == null || r2.cursorWasNull || (r2.accounts.isEmpty() && hadExistingDeviceAccounts)
+      if (stillNeedFallback) {
+        val r3 = attempt(minimalProjection, useSignal = false)
+        val needWildcard = r3 == null || r3.cursorWasNull || (r3.accounts.isEmpty() && hadExistingDeviceAccounts)
+        if (needWildcard) {
+          attempt(projection = null, useSignal = false)
+        }
+      }
+    }
+
+    val personalResult = best ?: run {
+      throw lastRecoverableError ?: IllegalStateException("Calendar discovery returned no result")
+    }
+
+    var checkedEnterprise = false
+    var enterpriseAccounts: List<ExternalCalendarAccount> = emptyList()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      checkedEnterprise = true
+      val enterpriseProjection = arrayOf(
+        CalendarContract.Calendars._ID,
+        CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+        CalendarContract.Calendars.CALENDAR_COLOR,
+        CalendarContract.Calendars.VISIBLE,
+        CalendarContract.Calendars.IS_PRIMARY,
+        CalendarContract.Calendars.CALENDAR_TIME_ZONE
+      )
+      enterpriseAccounts = try {
+        executeCalendarsQuery(
+          uri = CalendarContract.Calendars.ENTERPRISE_CONTENT_URI,
+          projection = enterpriseProjection,
+          existingAccountsById = existingAccountsById,
+          nowMillis = nowMillis,
+          signal = null,
+          idPrefix = ENTERPRISE_ACCOUNT_PREFIX,
+          forceReadOnly = true
+        ).accounts
+      } catch (cancelled: OperationCanceledException) {
+        throw cancelled
+      } catch (_: UnsupportedOperationException) {
+        emptyList()
+      } catch (_: SecurityException) {
+        emptyList()
+      } catch (_: IllegalArgumentException) {
+        emptyList()
+      } catch (_: SQLiteException) {
+        emptyList()
+      }
+    }
+
+    val merged = (personalResult.accounts + enterpriseAccounts).distinctBy { it.id }
+    val summary = personalResult.copy(
+      accounts = merged,
+      checkedEnterprise = checkedEnterprise,
+      enterpriseCount = enterpriseAccounts.size
+    )
+    if (summary.accounts.isEmpty()) {
+      Log.w(
+        TAG,
+        "Calendar discovery returned 0 accounts (cursorNull=${summary.cursorWasNull}, rawRows=${summary.rawRowCount}, deletedRows=${summary.deletedRowCount}, enterprise=${summary.enterpriseCount})"
+      )
+    } else {
+      Log.i(
+        TAG,
+        "Discovered ${summary.accounts.size} calendar(s) (rawRows=${summary.rawRowCount}, deletedRows=${summary.deletedRowCount}, enterprise=${summary.enterpriseCount})"
+      )
+    }
+    summary
   }
 
   private fun executeCalendarsQuery(
-    projection: Array<String>,
+    uri: Uri,
+    projection: Array<String>?,
     existingAccountsById: Map<String, ExternalCalendarAccount>,
     nowMillis: Long,
-    signal: CancellationSignal
-  ): List<ExternalCalendarAccount> {
+    signal: CancellationSignal?,
+    idPrefix: String,
+    forceReadOnly: Boolean
+  ): CalendarDiscoveryResult {
     val discovered = mutableListOf<ExternalCalendarAccount>()
-    context.contentResolver.query(
-      CalendarContract.Calendars.CONTENT_URI,
-      projection,
-      null,
-      null,
-      null,
-      signal
-    )?.use { cursor ->
-      while (cursor.moveToNext()) {
-        if (signal.isCanceled) throw OperationCanceledException()
-        val deleted = (cursor.getIntOrNull(CalendarContract.Calendars.DELETED) ?: 0) == 1
-        if (deleted) continue
+    var rawRowCount = 0
+    var deletedRowCount = 0
 
-        val calendarId = cursor.getLongOrNull(CalendarContract.Calendars._ID) ?: continue
-        val accountName = cursor.getStringOrNull(CalendarContract.Calendars.ACCOUNT_NAME).orEmpty()
-        val accountType = cursor.getStringOrNull(CalendarContract.Calendars.ACCOUNT_TYPE)
-        val ownerAccount = cursor.getStringOrNull(CalendarContract.Calendars.OWNER_ACCOUNT)
-        val displayName = cursor.getStringOrNull(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
+    val cursor = if (signal != null) {
+      context.contentResolver.query(uri, projection, null, null, null, signal)
+    } else {
+      context.contentResolver.query(uri, projection, null, null, null)
+    }
+    if (cursor == null) {
+      return CalendarDiscoveryResult(
+        accounts = emptyList(),
+        cursorWasNull = true,
+        rawRowCount = 0,
+        deletedRowCount = 0
+      )
+    }
+
+    cursor.use { c ->
+      while (c.moveToNext()) {
+        if (signal?.isCanceled == true) throw OperationCanceledException()
+        rawRowCount++
+        val deleted = (c.getIntOrNull(CalendarContract.Calendars.DELETED) ?: 0) == 1
+        if (deleted) {
+          deletedRowCount++
+          continue
+        }
+
+        val calendarId = c.getLongOrNull(CalendarContract.Calendars._ID) ?: continue
+        val accountName = c.getStringOrNull(CalendarContract.Calendars.ACCOUNT_NAME).orEmpty()
+        val accountType = c.getStringOrNull(CalendarContract.Calendars.ACCOUNT_TYPE)
+        val ownerAccount = c.getStringOrNull(CalendarContract.Calendars.OWNER_ACCOUNT)
+        val displayName = c.getStringOrNull(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
           ?.takeIf { it.isNotBlank() }
-          ?: accountName.ifBlank { "Calendar $calendarId" }
-        val colorInt = cursor.getIntOrNull(CalendarContract.Calendars.CALENDAR_COLOR)
-        val visible = (cursor.getIntOrNull(CalendarContract.Calendars.VISIBLE) ?: 1) == 1
-        val isPrimary = (cursor.getIntOrNull(CalendarContract.Calendars.IS_PRIMARY) ?: 0) == 1
-        val accessLevel = cursor.getIntOrNull(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
-        val defaultTwoWay = accessLevel == null || accessLevel >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR
+          ?: accountName.ifBlank { if (forceReadOnly) "Work Calendar $calendarId" else "Calendar $calendarId" }
+        val colorInt = c.getIntOrNull(CalendarContract.Calendars.CALENDAR_COLOR)
+        val visible = (c.getIntOrNull(CalendarContract.Calendars.VISIBLE) ?: 1) == 1
+        val isPrimary = (c.getIntOrNull(CalendarContract.Calendars.IS_PRIMARY) ?: 0) == 1
+        val accessLevel = c.getIntOrNull(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
+        val defaultTwoWay = !forceReadOnly &&
+          (accessLevel == null || accessLevel >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR)
 
-        val id = "$DEVICE_ACCOUNT_PREFIX$calendarId"
+        val id = "$idPrefix$calendarId"
         val existing = existingAccountsById[id]
           ?: existingAccountsById["$LEGACY_ANDROID_CAL_PREFIX$calendarId"]
-        val provider = classifyProvider(accountType, accountName)
+        val classified = classifyProvider(accountType, accountName)
+        val provider = if (forceReadOnly && classified == CalendarProviderType.LOCAL_ANDROID_PROVIDER) {
+          val lowerName = displayName.lowercase(Locale.US)
+          when {
+            lowerName.contains("outlook") || lowerName.contains("exchange") || lowerName.contains("office") ->
+              CalendarProviderType.OUTLOOK
+            lowerName.contains("google") || lowerName.contains("gmail") ->
+              CalendarProviderType.GOOGLE_CALENDAR
+            else -> CalendarProviderType.LOCAL_ANDROID_PROVIDER
+          }
+        } else {
+          classified
+        }
         val colorHex = colorInt?.let(::toHexColor) ?: existing?.colorHex ?: DEFAULT_COLOR_HEX
         val accountEmail = accountName.trim().takeIf { it.contains('@') }
           ?: ownerAccount?.trim()?.takeIf { it.contains('@') }
@@ -590,10 +847,10 @@ class DeviceCalendarSyncService internal constructor(
           id = id,
           providerType = provider,
           displayName = displayName,
-          accountIdentifier = accountName.ifBlank { calendarId.toString() },
+          accountIdentifier = accountName.ifBlank { if (forceReadOnly) "Work profile ($calendarId)" else calendarId.toString() },
           subscriptionUrl = existing?.subscriptionUrl,
           colorHex = colorHex,
-          isTwoWaySync = existing?.isTwoWaySync ?: defaultTwoWay,
+          isTwoWaySync = if (forceReadOnly) false else (existing?.isTwoWaySync ?: defaultTwoWay),
           isEnabled = existing?.isEnabled ?: visible,
           lastSyncedMillis = existing?.lastSyncedMillis ?: nowMillis,
           externalCalendarId = calendarId.toString(),
@@ -603,7 +860,12 @@ class DeviceCalendarSyncService internal constructor(
         )
       }
     }
-    return discovered
+    return CalendarDiscoveryResult(
+      accounts = discovered,
+      cursorWasNull = false,
+      rawRowCount = rawRowCount,
+      deletedRowCount = deletedRowCount
+    )
   }
 
   private suspend fun queryInstancesForCalendar(
@@ -611,12 +873,33 @@ class DeviceCalendarSyncService internal constructor(
     account: ExternalCalendarAccount,
     windowStartMillis: Long,
     windowEndMillis: Long,
-    nowMillis: Long
+    nowMillis: Long,
+    isEnterprise: Boolean = false
   ): CalendarQueryResult = runCancellableQuery(calendarQueryTimeoutMillis) { signal ->
-    val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+    val baseUri = if (isEnterprise && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      CalendarContract.Instances.ENTERPRISE_CONTENT_URI
+    } else {
+      CalendarContract.Instances.CONTENT_URI
+    }
+    val uriBuilder = baseUri.buildUpon()
     ContentUris.appendId(uriBuilder, windowStartMillis)
     ContentUris.appendId(uriBuilder, windowEndMillis)
     val uri = uriBuilder.build()
+
+    if (isEnterprise) {
+      val enterpriseProjection = arrayOf(
+        CalendarContract.Instances.BEGIN,
+        CalendarContract.Instances.END,
+        CalendarContract.Instances.EVENT_ID,
+        CalendarContract.Instances.CALENDAR_ID,
+        CalendarContract.Instances.TITLE,
+        CalendarContract.Instances.EVENT_LOCATION,
+        CalendarContract.Instances.ALL_DAY,
+        CalendarContract.Instances.AVAILABILITY,
+        CalendarContract.Instances.DISPLAY_COLOR
+      )
+      return@runCancellableQuery executeInstancesQuery(uri, enterpriseProjection, calendarId, account, nowMillis, signal)
+    }
 
     val fullProjection = arrayOf(
       CalendarContract.Instances.BEGIN,
@@ -660,22 +943,36 @@ class DeviceCalendarSyncService internal constructor(
     } catch (security: SecurityException) {
       throw security
     } catch (_: IllegalArgumentException) {
-      try {
-        executeInstancesQuery(uri, minimalProjection, calendarId, account, nowMillis, signal)
-      } catch (cancelled: OperationCanceledException) {
-        throw cancelled
-      } catch (security: SecurityException) {
-        throw security
-      } catch (_: SQLiteBlobTooBigException) {
-        executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
-      } catch (_: IllegalStateException) {
-        executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
-      }
+      fallbackInstancesQuery(uri, minimalProjection, ultraMinimalProjection, calendarId, account, nowMillis, signal)
+    } catch (_: SQLiteException) {
+      fallbackInstancesQuery(uri, minimalProjection, ultraMinimalProjection, calendarId, account, nowMillis, signal)
     } catch (_: SQLiteBlobTooBigException) {
       executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
     } catch (_: IllegalStateException) {
       executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
     }
+  }
+
+  private fun fallbackInstancesQuery(
+    uri: Uri,
+    minimalProjection: Array<String>,
+    ultraMinimalProjection: Array<String>,
+    calendarId: Long,
+    account: ExternalCalendarAccount,
+    nowMillis: Long,
+    signal: CancellationSignal
+  ): CalendarQueryResult = try {
+    executeInstancesQuery(uri, minimalProjection, calendarId, account, nowMillis, signal)
+  } catch (cancelled: OperationCanceledException) {
+    throw cancelled
+  } catch (security: SecurityException) {
+    throw security
+  } catch (_: SQLiteBlobTooBigException) {
+    executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
+  } catch (_: SQLiteException) {
+    executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
+  } catch (_: IllegalStateException) {
+    executeInstancesQuery(uri, ultraMinimalProjection, calendarId, account, nowMillis, signal)
   }
 
   private fun executeInstancesQuery(
@@ -688,21 +985,32 @@ class DeviceCalendarSyncService internal constructor(
   ): CalendarQueryResult {
     val eventsById = LinkedHashMap<String, ExternalCalendarEvent>()
     var warning: String? = null
+    val selection = "${CalendarContract.Instances.CALENDAR_ID} = ?"
+    val selectionArgs = arrayOf(calendarId.toString())
+    val sortOrder = "${CalendarContract.Instances.BEGIN} ASC"
 
-    context.contentResolver.query(
+    val cursor = context.contentResolver.query(
       uri,
       projection,
-      "${CalendarContract.Instances.CALENDAR_ID} = ?",
-      arrayOf(calendarId.toString()),
-      "${CalendarContract.Instances.BEGIN} ASC",
+      selection,
+      selectionArgs,
+      sortOrder,
       signal
-    )?.use { cursor ->
-      while (cursor.moveToNext()) {
+    ) ?: context.contentResolver.query(
+      uri,
+      projection,
+      selection,
+      selectionArgs,
+      sortOrder
+    )
+
+    cursor?.use { c ->
+      while (c.moveToNext()) {
         if (signal.isCanceled) throw OperationCanceledException()
-        val beginMillis = cursor.getLongOrNull(CalendarContract.Instances.BEGIN) ?: continue
-        val rawEventId = cursor.getLongOrNull(CalendarContract.Instances.EVENT_ID)?.toString() ?: continue
-        val isAllDay = (runCatching { cursor.getIntOrNull(CalendarContract.Instances.ALL_DAY) }.getOrNull() ?: 0) == 1
-        val rawEndMillis = runCatching { cursor.getLongOrNull(CalendarContract.Instances.END) }.getOrNull()
+        val beginMillis = c.getLongOrNull(CalendarContract.Instances.BEGIN) ?: continue
+        val rawEventId = c.getLongOrNull(CalendarContract.Instances.EVENT_ID)?.toString() ?: continue
+        val isAllDay = (runCatching { c.getIntOrNull(CalendarContract.Instances.ALL_DAY) }.getOrNull() ?: 0) == 1
+        val rawEndMillis = runCatching { c.getLongOrNull(CalendarContract.Instances.END) }.getOrNull()
           ?: if (isAllDay) beginMillis + DAY_MS else beginMillis + DEFAULT_EVENT_DURATION_MS
         val (normalizedStart, normalizedEnd) = if (isAllDay) {
           normalizeAllDayToLocalRange(beginMillis, rawEndMillis)
@@ -716,34 +1024,34 @@ class DeviceCalendarSyncService internal constructor(
           break
         }
 
-        val title = runCatching { cursor.getStringOrNull(CalendarContract.Instances.TITLE) }
+        val title = runCatching { c.getStringOrNull(CalendarContract.Instances.TITLE) }
           .getOrNull()
           .orEmpty()
           .ifBlank { "(No title)" }
           .take(MAX_TITLE_LENGTH)
-        val description = runCatching { cursor.getStringOrNull(CalendarContract.Instances.DESCRIPTION) }
+        val description = runCatching { c.getStringOrNull(CalendarContract.Instances.DESCRIPTION) }
           .getOrNull()
           .orEmpty()
           .take(MAX_DESCRIPTION_LENGTH)
-        val location = runCatching { cursor.getStringOrNull(CalendarContract.Instances.EVENT_LOCATION) }
+        val location = runCatching { c.getStringOrNull(CalendarContract.Instances.EVENT_LOCATION) }
           .getOrNull()
           .orEmpty()
           .take(MAX_LOCATION_LENGTH)
-        val iCalUid = runCatching { cursor.getStringOrNull(CalendarContract.Instances.UID_2445) }
+        val iCalUid = runCatching { c.getStringOrNull(CalendarContract.Instances.UID_2445) }
           .getOrNull()
           ?.trim()
           ?.takeIf { it.isNotEmpty() }
-        val organizerEmail = runCatching { cursor.getStringOrNull(CalendarContract.Instances.ORGANIZER) }
+        val organizerEmail = runCatching { c.getStringOrNull(CalendarContract.Instances.ORGANIZER) }
           .getOrNull()
           ?.trim()
           ?.takeIf { it.isNotEmpty() }
         val availability = mapAvailability(
-          runCatching { cursor.getIntOrNull(CalendarContract.Instances.AVAILABILITY) }.getOrNull()
+          runCatching { c.getIntOrNull(CalendarContract.Instances.AVAILABILITY) }.getOrNull()
         )
         val responseStatus = mapResponseStatus(
-          runCatching { cursor.getIntOrNull(CalendarContract.Instances.SELF_ATTENDEE_STATUS) }.getOrNull()
+          runCatching { c.getIntOrNull(CalendarContract.Instances.SELF_ATTENDEE_STATUS) }.getOrNull()
         )
-        val displayColor = runCatching { cursor.getIntOrNull(CalendarContract.Instances.DISPLAY_COLOR) }
+        val displayColor = runCatching { c.getIntOrNull(CalendarContract.Instances.DISPLAY_COLOR) }
           .getOrNull()
           ?.let(::toHexColor)
           ?: account.colorHex
@@ -844,6 +1152,7 @@ class DeviceCalendarSyncService internal constructor(
     internal const val MAX_EMAIL_LENGTH = 255
     internal const val MAX_COLOR_HEX_LENGTH = 16
 
+    private const val TAG = "DeviceCalendarSync"
     private const val DAY_MS = 86_400_000L
     private const val HALF_DAY_MS = 43_200_000L
     private const val THIRTY_DAYS_MS = 30L * DAY_MS
@@ -851,6 +1160,7 @@ class DeviceCalendarSyncService internal constructor(
     private const val DEFAULT_EVENT_DURATION_MS = 60L * 60_000L
     private const val DEFAULT_COLOR_HEX = "#6366F1"
     private const val DEVICE_ACCOUNT_PREFIX = "device_"
+    private const val ENTERPRISE_ACCOUNT_PREFIX = "enterprise_"
     private const val LEGACY_ANDROID_ACCOUNT_ID = "android_local_calendar"
     private const val LEGACY_ANDROID_CAL_PREFIX = "android_cal_"
 
